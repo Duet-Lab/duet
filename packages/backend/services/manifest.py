@@ -4,7 +4,8 @@ A workspace is a folder with `context.json`. Its declarations live in two files:
 
 - `context.json`, schema v4: `meta`, `git_repos`, `reference_repos`,
   `description`, and the deployment declarations `skills` (a list of
-  @-paths) and `system_prompt` (a single @-path). All migration of this file
+  @-paths) and `system_prompt` (a single @-path), or a raw `agent` when neither
+  legacy key is present. Agent validation belongs to deployment, not scanning. All migration of this file
   (legacy v1 `business.json` / `stream.json` / `product.json`, v2→v3
   `git_url` → `git_repos`, v3→v4 drop of `workspace_config`) is owned by Host.
 - the YAML frontmatter of the workspace's `INDEX.md`: `name` (required),
@@ -50,6 +51,18 @@ class Manifest:
     system_prompt: str | None = None
     # `ticket-code` as written: a code (`DUE`), `inherit`, or None.
     ticket_code: str | None = None
+
+    # Raw agent data stays opaque to the registry, even when the build is invalid.
+    deploy_mode: str = "legacy"
+    agent: object = None
+    agent_ignored: bool = False
+
+    @property
+    def prompt_source(self) -> str | None:
+        if self.deploy_mode == "agent":
+            ref = self.agent.get("sysprompt") if isinstance(self.agent, dict) else None
+            return ref if isinstance(ref, str) else None
+        return self.system_prompt
 
     @property
     def own_ticket_code(self) -> str | None:
@@ -234,6 +247,8 @@ def read_manifest(
         return None
     name, icon, ticket_code = fields
 
+    legacy = "system_prompt" in data or "skills" in data
+    has_agent = "agent" in data
     return Manifest(
         version=version,
         name=name,
@@ -245,6 +260,9 @@ def read_manifest(
         skills=skills,
         system_prompt=system_prompt,
         ticket_code=ticket_code,
+        deploy_mode="agent" if has_agent and not legacy else "legacy",
+        agent=data.get("agent") if not legacy else None,
+        agent_ignored=has_agent and legacy,
     )
 
 

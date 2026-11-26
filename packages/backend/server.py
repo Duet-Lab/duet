@@ -43,6 +43,7 @@ from config import (
     get_timezone,
     get_version,
 )
+from services.agent_templates import AgentDeployError
 from instructions import merge_duet_instructions
 from db import DatabaseManager
 from watcher import ManifestWatcher
@@ -206,10 +207,10 @@ async def deploy_instructions_handler(request: Request) -> JSONResponse:
 
     Request body: {"workspace_paths": ["/path1", "/path2"]}: the folders of a
     window, first folder first. The first path must be a workspace folder
-    itself; the other paths take no part. Its `skills` / `system_prompt`
-    declarations are materialized into its Drive folder. Idempotent.
+    itself; other paths take no part. Legacy declarations or a compiled agent
+    are installed into its Drive folder. Agent errors return 422 (build) or 500 (install).
 
-    Response: {status, deployed: {...}, warnings: [...], errors: [...]}; `errors`
+    Response: {status, mode, notes, deployed: {...}, warnings: [...], errors: [...]}; `errors`
     lists the symlinks in the workspace folder that the deploy refused to follow.
     """
     try:
@@ -229,6 +230,8 @@ async def deploy_instructions_handler(request: Request) -> JSONResponse:
 
     try:
         result = get_orientation_service().deploy_instructions(workspace_paths)
+    except AgentDeployError as e:
+        return JSONResponse({"error": str(e), "code": e.code}, status_code=e.status)
     except ConfigError as e:
         return JSONResponse(
             {"error": str(e), "code": "CONFIG_ERROR"},

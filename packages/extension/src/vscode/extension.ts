@@ -144,6 +144,9 @@ export async function activate(context: vscode.ExtensionContext) {
             deployTimer = setTimeout(() => {
                 void apiClient.deployInstructions(workspacePaths)
                     .then(res => {
+                        for (const note of res.notes ?? []) {
+                            backendOutputChannel?.appendLine(`deploy-instructions: ${note}`);
+                        }
                         if (res.warnings?.length) {
                             backendOutputChannel?.appendLine(
                                 `deploy-instructions warnings: ${res.warnings.join('; ')}`

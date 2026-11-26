@@ -53,6 +53,8 @@ export interface WorkspacesResponse {
 }
 
 export interface DeployInstructionsResponse {
+    mode?: 'legacy' | 'agent';
+    notes?: string[];
     status: 'ok' | 'unknown';
     reason?: string;
     deployed?: Record<string, string[]>;

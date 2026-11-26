@@ -326,12 +326,14 @@ The intents runtime starts before this sequence, right after the pointer is read
 
 ### Deploy Instructions Trigger
 
-Extension asks Backend to deploy the instruction components (skills / system_prompt) of the window's workspace — its first folder; the other paths take no part — into its Drive folder via `apiClient.deployInstructions(workspacePaths)`. The call is **debounced** (500ms) and **fire-and-forget** — the response's `warnings` and `errors` (the symlinks the deploy refused to follow) and a failed call are logged to the "Duet Backend" output channel, never surfaced as blocking UI. Backend is idempotent and runs deploys one at a time.
+Extension asks Backend to deploy the selected instructions (legacy skills / system_prompt or a compiled workspace agent) of the window's workspace — its first folder; the other paths take no part — into its Drive folder via `apiClient.deployInstructions(workspacePaths)`. The call is **debounced** (500ms) and **fire-and-forget** — the response's `warnings` and `errors` (the symlinks the deploy refused to follow) and a failed call are logged to the "Duet Backend" output channel, never surfaced as blocking UI. Backend is idempotent and runs deploys one at a time.
 
 Fires on:
 - **Activation** — after the workspaces load, with the current workspace folder paths.
 - **`onDidChangeWorkspaceFolders`** — with the new folder paths.
 - **`duet.refresh`** — after the rescan.
+
+The Duet Backend output channel includes compatibility notes and the server diagnostic for failed agent builds (422) and installations (500). A build error leaves the installed set alone; an install error can leave a partial update.
 
 Implementation: `vscode/extension.ts` (`triggerDeployInstructions`).
 

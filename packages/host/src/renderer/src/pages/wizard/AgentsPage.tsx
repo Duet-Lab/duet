@@ -133,8 +133,7 @@ export function WizardAgentsPage({
               Clients get only the Duet MCP server, and the prompts Duet put into their home folders
               (such as{' '}
               <code className="text-[11px] bg-muted px-1 rounded">~/.gemini/GEMINI.md</code>) are
-              removed. A workspace&apos;s own{' '}
-              <code className="text-[11px] bg-muted px-1 rounded">system_prompt</code> is
+              removed. A workspace&apos;s own prompt is
               unaffected. Applied the next time Duet configures the clients: on &ldquo;Настроить
               все&rdquo;, or automatically after a backend deploy and during initial setup at
               startup.

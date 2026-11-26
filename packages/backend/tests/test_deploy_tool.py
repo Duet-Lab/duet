@@ -158,3 +158,34 @@ class TestEntries:
             mcp.call_tool("deploy_instructions", {"workspace_paths": ["@Root"]}),
         )
         assert peak == 1
+
+
+@pytest.mark.asyncio
+async def test_build_and_install_failures_match_across_transports(lab, client):
+    from mcp.types import CallToolResult
+    from tests.test_agent_deploy import put, snapshot
+
+    ws = lab["proj"]
+    config = json.loads((ws / "context.json").read_text())
+    config.pop("skills")
+    config["agent"] = {"name":"Test", "workspace":"@Proj", "sysprompt":"@Proj/msg.md",
+                       "boot-skill":{"path":"@Proj/task.md", "modules":["@Proj/unit"]}}
+    put(ws / "context.json", json.dumps(config))
+    put(ws / "msg.md", "# Test")
+    put(ws / "msg-calibration.md", "---\nkey: k\n---\nShared reading")
+    assert lab["service"]._calibration_file(str(ws)) == ("k", "Shared reading")
+    put(ws / "task.md", "---\nname: task\ndescription: boot\n---\nBoot")
+    put(ws / "unit/main.md", "oops")
+    args = {"workspace_paths": ["@Proj"]}
+    for status, code, text in [(422, "AGENT_BUILD_ERROR", "@Proj/unit/main.md"),
+                               (500, "AGENT_INSTALL_ERROR", "partial")]:
+        http = await client.post("/deploy-instructions", json=args)
+        assert http.status_code == status and http.json()["code"] == code
+        assert text in http.json()["error"]
+        result = await mcp.call_tool("deploy_instructions", args)
+        assert isinstance(result, CallToolResult) and result.isError
+        assert result.content[0].text == http.json()["error"]
+        if status == 422:
+            assert not snapshot(ws)
+            put(ws / "unit/main.md", "---\nread_when: testing\n---\nRead me")
+            put(ws / ".codex/config.toml", "invalid [")

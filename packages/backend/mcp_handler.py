@@ -20,6 +20,7 @@ from mcp.types import CallToolResult, ErrorData, INVALID_PARAMS, TextContent, To
 from pydantic import Field, ValidationError
 
 from config import get_duet_data_path, get_timezone, get_version
+from services.agent_templates import AgentDeployError
 from services.entities import EntitiesService
 from services.resolve_paths import render_markdown
 from services.tickets import TicketError, check_arguments
@@ -789,11 +790,15 @@ def deploy_instructions(workspace_paths: list[str]) -> dict:
             folder itself — the folder that holds `context.json` — not a folder inside one.
 
     Returns the same report as `POST /deploy-instructions`: `{status: "ok", deployed,
-    warnings, errors}`, or `{status: "unknown", reason}` when the first path is not a
+    warnings, errors, mode, notes}`. An active agent builds before client writes; a failed
+    build or partial installation returns an MCP error. Returns `{status: "unknown", reason}` when the first path is not a
     workspace folder (`not_a_workspace_folder`) or the workspace has no readable manifest
     (`no_workspace_manifest`).
     """
-    return _get_orientation_service().deploy_instructions(workspace_paths)
+    try:
+        return _get_orientation_service().deploy_instructions(workspace_paths)
+    except AgentDeployError as exc:
+        return _error_result(str(exc))
 
 
 @mcp.tool()

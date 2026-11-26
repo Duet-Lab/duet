@@ -122,6 +122,7 @@ Three entity types live in `entities.db`:
 | `reference_repos` | map | optional | `{name: url}` for read-only clones |
 | `description` | string | legacy | Accepted by the v4 reader for compatibility, but ignored by workspace listings. Author descriptions in `INDEX.md` frontmatter |
 | `skills` | list | optional | `@`-paths to skill dirs deployed into `<workspace>/.claude/skills/` and `<workspace>/.agents/skills/` (see [Deploy Instructions](#deploy-instructions)) |
+| `agent` | object | optional | Build a prompt and a boot skill from templates, only if neither legacy key is present. See [Workspace agent](#workspace-agent). |
 | `system_prompt` | string | optional | A single `@`-path to a Claude output-style file (frontmatter + body) that becomes the workspace's **system prompt** in Claude Code, Codex and Kimi Code, and a custom agent in Antigravity (see [Deploy Instructions](#deploy-instructions)). It replaces the client's default prompt |
 
 **Validation rules** (strict reader; implementation `packages/backend/services/manifest.py:read_manifest`):
@@ -347,7 +348,7 @@ DuetConfig/
 
 **Contract:** unresolved alias → error (fail fast, not silent fallback). All path comparisons normalize through NFC (macOS NFD vs NTFS NFC).
 
-**Deploy-time `@`-paths share one grammar with the agents' alpha paths, but not the ticket heads.** The `skills` / `system_prompt` declarations use `@<head>/<rest>` resolved by `packages/backend/services/at_paths.py`, the same code the `resolve_paths` tool stands on — `<head>` is a **repo dir** under `DuetData/repos` (e.g. `@anthropic-skills.git`) or a **workspace name** (e.g. `@DuetLab` → that workspace's Drive folder), drawn from the Backend's internal hierarchy, not from `{machine}.json`. A `.` or `..` segment anywhere in the address is rejected, as is a target that leaves the matched root (a symlink out of it); ticket numbers are not accepted here; an unresolvable `@`-path is skipped with a warning (not fatal — deploy is best-effort per declaration).
+**Deploy-time `@`-paths share one grammar with the agents' alpha paths, but not the ticket heads.** The `skills` / `system_prompt` declarations use `@<head>/<rest>` resolved by `packages/backend/services/at_paths.py`, the same code the `resolve_paths` tool stands on — `<head>` is a **repo dir** under `DuetData/repos` (e.g. `@anthropic-skills.git`) or a **workspace name** (e.g. `@DuetLab` → that workspace's Drive folder), drawn from the Backend's internal hierarchy, not from `{machine}.json`. A `.` or `..` segment anywhere in the address is rejected, as is a target that leaves the matched root (a symlink out of it); ticket numbers are not accepted here; in legacy mode an unresolvable `@`-path is skipped with a warning (not fatal — deploy is best-effort per declaration).
 
 **Agent alpha paths are resolved by the MCP tool `resolve_paths`.** It takes the `@<head>/<rest>` addresses agents write in notes, plans and chat. `<head>` is, in this order: a repo dir under `DuetData/repos` (`@Duet.git`), a workspace name exactly as registered in the entities DB (`@DuetLab`, `@МетаЛаб` — not the folder name `!МетаЛаб`; no aliases), or a ticket number (`@DUE009`, `@DUEX01`). A ticket resolves through its owner — the one workspace whose `INDEX.md` frontmatter declares the code as its own `ticket-code` (`inherit` is not a code, so a desk never owns tickets) — to the folder `<number>_*` wherever it lies inside that workspace's `work/` (active), `backlog/` (waiting) or `archive/` (closed), up to three grouping levels deep (`archive/202609/`, `archive/2026/09/`); so the short form stays valid when the ticket moves. Alpha paths keep their spaces and are always written in backticks. The tool answers in Markdown: the absolute path whenever one can be built (also for a file that does not exist yet, with the nearest existing folder), the ticket's type, number, state and owner workspace (with the archive month of a closed one), or the reason an address does not resolve and what to do — including the exact `ticket-code: XYZ` line to add to the frontmatter of the right `INDEX.md` when a code is not declared yet. Ticket heads are not part of the deploy-time alias space above: `skills` / `system_prompt` declarations do not accept them. Backend detail: [backend COMPONENT.md → Alpha-path resolution](../packages/backend/spec/COMPONENT.md#alpha-path-resolution-resolve_paths). Decisions: DUE009 (`@DUE009/Решения.md`).
 
@@ -505,18 +506,18 @@ Not a workspace folder: this path is inside a git-repo.
 
 **Anywhere else.** `Not a workspace folder: this path is outside Duet.`
 
-**Calibration.** A workspace's system prompt may ask its sessions to send their own reading of it with the `orientation` call, as two optional arguments: `key`, a value the prompt names, and `interpretation`, the session's reading in its own words. The common reading lives beside the prompt's source, in `<prompt stem>-calibration.md` next to the file the manifest's `system_prompt` names: frontmatter `key`, and the body, the common reading in Markdown. It is read from the source on every call, so editing it needs no deploy. The calibration file is found from the workspace of `path`.
+**Calibration.** A workspace's system prompt may ask its sessions to send their own reading of it with the `orientation` call, as two optional arguments: `key`, a value the prompt names, and `interpretation`, the session's reading in its own words. The common reading lives beside the prompt's source, in `<prompt stem>-calibration.md` next to the selected source (`system_prompt` or `agent.sysprompt`): frontmatter `key`, and the body, the common reading in Markdown. It is read from the source on every call, so editing it needs no deploy. The calibration file is found from the workspace of `path`.
 
 - No `interpretation` and no `key` (or blank ones): the answer is exactly the one above.
 - An `interpretation` is echoed at the end of every answer, under `**Your interpretation, as sent:**` as a quote, so the user can read it: tool arguments are not shown in the chat, the result is.
 - The common reading follows, under `**The common interpretation:**`, only when the `key` matches the calibration's, compared without regard to case, surrounding spaces or Unicode form, and an `interpretation` was sent. A matching key with no interpretation gets one line asking for it; a key that does not match changes nothing, so it gives no sign that a key exists.
-- Duet does not judge the reading: it compares the key and returns the prepared text. A workspace without `system_prompt`, a prompt without a calibration file, or a file without a `key` or a body gives no common reading.
+- Duet does not judge the reading: it compares the key and returns the prepared text. A workspace without a selected prompt, a prompt without a calibration file, or a file without a `key` or a body gives no common reading.
 
 [Deploy Instructions](#deploy-instructions) picks the workspace by the same folder → workspace rule, applied to the first folder. The exact texts are pinned by `packages/backend/tests/test_orientation.py`; backend internals: [`packages/backend/spec/COMPONENT.md` → Orientation](../packages/backend/spec/COMPONENT.md#orientation).
 
 ### Deploy Instructions
 
-A workspace can declare per-workspace AI artifacts that Duet materializes into its Drive folder. The Extension calls `POST /deploy-instructions` with the window's folders, first folder first (on activation, on workspace-folder change, and on `duet.refresh`); the Backend deploys for the workspace that the **first** path leads to, by the [Orientation](#orientation) rule — the window's first folder is the session's working directory, from which the session reads its prompt and skills. The other paths take no part, and there is no "meta wins" rule. Idempotent (atomic writes + prune), so safe to call on every trigger; Host is not involved. Agents deploy through the MCP tool `deploy_instructions`, a synchronous wrapper with the same `workspace_paths` and the same report. Paths are absolute or alpha paths (`@DuetDev`, `@DUE062/design.md`), resolved as `resolve_paths` resolves them. When the first path does not resolve, or leads to a repo folder or outside every root workspace, the answer is `{ status: "unknown", reason: "no_owning_workspace" }` — the second path never stands in for it.
+A workspace can declare per-workspace AI artifacts that Duet materializes into its Drive folder. The Extension calls `POST /deploy-instructions` with the window's folders, first folder first (on activation, on workspace-folder change, and on `duet.refresh`); the Backend deploys for the workspace that the **first** path leads to, by the [Orientation](#orientation) rule — the window's first folder is the session's working directory, from which the session reads its prompt and skills. The other paths take no part, and there is no "meta wins" rule. Idempotent (atomic writes + prune), so safe to call on every trigger; Host is not involved. Agents deploy through the MCP tool `deploy_instructions`, a synchronous wrapper with the same `workspace_paths` and the same report. Paths are absolute or alpha paths (`@DuetDev`, `@DUE062/design.md`), resolved as `resolve_paths` resolves them. When the first path does not resolve, or leads to a repo folder or outside every root workspace, the answer is `{ status: "unknown", reason: "not_a_workspace_folder" }` — the second path never stands in for it.
 
 | Component | `context.json` field | Target | Behavior |
 |-----------|---------------------|--------|----------|
@@ -526,6 +527,33 @@ A workspace can declare per-workspace AI artifacts that Duet materializes into i
 **The deploy never follows a symlink in the workspace folder.** Nothing is written, replaced, moved, pruned or deleted at a path that is a symlink or passes through one — a skills target, a deployed skill or anything inside it, a `.pruned` backup, a style or agent file and its `.bak`, `.claude/settings.json`, `.codex/config.toml`, and the directories on the way to them. A directory that holds a symlink is neither removed nor moved, so a skill holding one is not pruned to `.pruned` and is not replaced by a file of the same name, and every temporary file is created under a fresh name rather than at a fixed path that could already be a link. A symlink there can lead out of the workspace, for example into another workspace whose generated files carry the same banner, and replacing or deleting the link would destroy something the user made. Each such symlink is left as it is and reported once in the response's `errors`; the rest of the deploy goes on, except that Codex is not pointed at a Claude copy the deploy could not write, since its path would lead through the symlink — a Codex line from an earlier deploy stays as it was. Only the paths the deploy works on are checked, not the whole folder.
 
 Workspace rules are read from `INDEX.md` after `orientation`; they are not copied into client instruction files. `@`-paths resolve over repos ∪ workspace folders — see [@Alias Resolution](#alias-resolution). Implementation: `packages/backend/services/deploy_instructions.py`, `services/at_paths.py`. Normal deployment neither writes nor removes retired workspace instruction files; removing old generated copies is a one-time migration after the new backend is deployed.
+
+#### Workspace agent
+
+A top-level `skills` or `system_prompt` key selects legacy deployment by **presence**, including an empty list or null. If both formats are present, the report explains the choice; Duet does not inspect the ignored agent. Without either key, an `agent` declaration selects strict compilation. With none of the three keys, the old withdrawal behavior is unchanged.
+
+```json
+{
+  "agent": {
+    "name": "Midas",
+    "workspace": "@MidasTouch",
+    "sysprompt": "@MidasTouch/instructions/midas.md",
+    "boot-skill": {
+      "path": "@MidasTouch/instructions/onboarding.md",
+      "modules": ["@MidasTouch/instructions/helpers"]
+    },
+    "skills": []
+  }
+}
+```
+
+The name, registered workspace, prompt template and boot template are required. Both lists default to empty. The active window's workspace is the install destination; the agent's workspace may be a different one. The boot template filename, minus `.md`, names the skill folder: `onboarding.md` installs as `onboarding/SKILL.md`. The rendered skill needs the matching lowercase skill name, a description and a nonempty body. The rendered prompt follows the same rules as a legacy style. Ordinary skills are copied, not rendered.
+
+Templates see the complete JSON object as `agent` (including custom fields) and the ordered `boot_modules` list. Each row contains the module directory's `name`, the installed entry's relative `path` and the author's `read_when`. A module can live anywhere addressed by a deployment alpha path. Its required `main.md` has a YAML header with a nonblank string `read_when`; its rendered body is installed as `references/<name>.md`. Files under `references/` and `scripts/` are copied with their relative paths under the corresponding `<name>/` subdirectory; empty asset directories and development cache directories are not installed. Other entries, including `parts/`, `tests/` and `spec/`, are not copied.
+
+Mustache partials use explicit filenames, either alpha paths or names relative to the including file, never the server's working directory. Duet reads the whole static include graph, rejects cycles, strips a partial's leading YAML header and renders its body in the caller's context. The two root templates retain their rendered headers. Use double braces for HTML-escaped text and triple braces for literal Markdown. Unknown evaluated names fail; a present false, null or empty collection is not a missing name.
+
+Build errors leave every client file unchanged. Install errors, including an unusable target or client config, can leave a partial update. Both are MCP errors, not successful reports with warnings. The HTTP endpoint returns `{error, code}`: 422 / `AGENT_BUILD_ERROR` or 500 / `AGENT_INSTALL_ERROR`. Successful reports add `mode` (legacy or agent) and `notes` to `deployed`, `warnings` and `errors`. Open the Duet Backend output channel for automatic deploy diagnostics.
 
 #### System prompt (`system_prompt`)
 

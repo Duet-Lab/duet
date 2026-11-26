@@ -378,17 +378,17 @@ class OrientationService:
         """(normalized key, body) of the calibration beside the workspace's system prompt.
 
         The workspace is the one `path` resolves to; its manifest's
-        `system_prompt` is resolved like any deployment declaration, and the
+        selected prompt is resolved like any deployment declaration, and the
         calibration is read from that source on every call, so an edit to it
         needs no deploy. Anything missing or malformed gives None.
         """
         entity = self.resolve_workspace(path)
         folder = self._resolve_drive_path(entity) if entity else None
         manifest = read_manifest(folder) if folder else None
-        if not (manifest and manifest.system_prompt):
+        if not (manifest and manifest.prompt_source):
             return None
         prompt = resolve_at_path(
-            manifest.system_prompt, get_repos_path(), self._build_workspace_folders()
+            manifest.prompt_source, get_repos_path(), self._build_workspace_folders()
         )
         if prompt is None:
             return None
@@ -642,7 +642,7 @@ class OrientationService:
 
     @_one_registry
     def deploy_instructions(self, workspace_paths: list[str]) -> dict:
-        """Deploy the instruction components (skills / system_prompt) of the window's
+        """Deploy the legacy or agent instruction components of the window's
         workspace into its Drive folder.
 
         The first of `workspace_paths` — the first folder of the window, the
@@ -651,7 +651,8 @@ class OrientationService:
         (`@DuetDev`). A folder inside a workspace (`@DUE062`, `@DuetDev/notes`),
         a repo folder, or an alpha path that doesn't resolve deploys nothing.
 
-        Returns `{status, deployed, warnings, errors}` or `{status: "unknown", reason}`
+        Agent build and installation failures raise AgentDeployError.
+        Returns `{status, mode, notes, deployed, warnings, errors}` or `{status: "unknown", reason}`
         when the first path is no workspace folder (`not_a_workspace_folder`) or it has no
         readable manifest (`no_workspace_manifest`).
         """
