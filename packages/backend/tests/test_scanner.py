@@ -715,3 +715,46 @@ class TestScanErrors:
         result = Scanner(db).scan()
 
         assert result["errors"] == []
+
+
+class TestTicketShelves:
+    """Ticket folders are never workspaces, so their shelves are not searched (DUE068)."""
+
+    def _tree(self, tmp_path: Path, ticket_code: str | None) -> Path:
+        root = tmp_path / "Root"
+        root.mkdir()
+        ManifestBuilder.workspace(root, "Root", ticket_code=ticket_code)
+        for shelf in ("work", "backlog", "archive"):
+            snapshot = root / shelf / "ABC001_Review" / "cases" / "01-subject"
+            snapshot.mkdir(parents=True)
+            (snapshot / "context.json").write_text(json.dumps({"version": 4}))
+        nested = root / "Nested"
+        nested.mkdir()
+        ManifestBuilder.workspace(nested, "Nested")
+        return root
+
+    def test_a_manifest_on_a_ticket_shelf_registers_and_reports_nothing(
+        self, db: DatabaseManager, tmp_path: Path, monkeypatch
+    ) -> None:
+        root = self._tree(tmp_path, "ABC")
+        monkeypatch.setattr("scanner.get_root_workspace_folders", lambda: [str(root)])
+
+        result = Scanner(db).scan()
+
+        assert result["errors"] == []
+        assert sorted(e.name for e in db.get_all_entities()) == ["Nested", "Root"]
+
+    @pytest.mark.parametrize("ticket_code", [None, "inherit"])
+    def test_folders_of_those_names_are_searched_where_no_tickets_are_owned(
+        self, db: DatabaseManager, tmp_path: Path, monkeypatch, ticket_code
+    ) -> None:
+        root = self._tree(tmp_path, ticket_code)
+        inside = root / "work" / "Inner"
+        inside.mkdir()
+        ManifestBuilder.workspace(inside, "Inner")
+        monkeypatch.setattr("scanner.get_root_workspace_folders", lambda: [str(root)])
+
+        result = Scanner(db).scan()
+
+        assert "Inner" in {e.name for e in db.get_all_entities()}
+        assert {e["reason_code"] for e in result["errors"]} == {"missing_workspace_name"}

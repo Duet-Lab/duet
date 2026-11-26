@@ -167,7 +167,7 @@ Workspace folders have no README entry or redirect. Product repositories keep RE
 
 ### Tickets
 
-A ticket is a folder `<number>_<Name>` (or just `<number>`) on a shelf of the workspace that owns it: `work/` (in progress), `backlog/` (waiting) or `archive/` (closed, up to three grouping levels: `archive/202611/`). The number is the owner's own `ticket-code` and three characters, where a leading letter types the ticket: `DUE063` a project, `DUEX01` a program, `DUEA01` a routine. Ticket folders carry no `context.json` and are not workspaces. The ticket's metadata is the frontmatter of its `INDEX.md`:
+A ticket is a folder `<number>_<Name>` (or just `<number>`) on a shelf of the workspace that owns it: `work/` (in progress), `backlog/` (waiting) or `archive/` (closed, up to three grouping levels: `archive/202611/`). The number is the owner's own `ticket-code` and three characters, where a leading letter types the ticket: `DUE063` a project, `DUEX01` a program, `DUEA01` a routine. Ticket folders are not workspaces: the scanner does not search the shelves of a workspace with a `ticket-code` of its own, so a `context.json` inside a ticket — a review's snapshot of a manifest, say — registers nothing and is not reported. A desk (`inherit`) owns no tickets, and its folders of those names are searched as any other. The ticket's metadata is the frontmatter of its `INDEX.md`:
 
 ```yaml
 ---

@@ -24,6 +24,11 @@ Key behaviors:
   into the target with `DatabaseManager.replace_all` only when it completes:
   readers never see a half-built registry, and a failed walk leaves the
   previous one in place. Scans are serialized by `EntitiesService.run_scan`.
+- Ticket shelves are not searched: `work/`, `backlog/` and `archive/` of a
+  workspace with a `ticket-code` of its own hold ticket folders, which are
+  never workspaces, so a `context.json` there (a review's snapshot of a
+  manifest, say) registers and reports nothing. A desk (`inherit`) owns no
+  tickets, and its folders of those names are searched as any other.
 """
 
 import os
@@ -35,6 +40,7 @@ from config import get_root_workspace_folders, get_repos_path
 from normalization import normalize_path
 from description import frontmatter_block
 from services.manifest import INDEX_FILENAME, Manifest, read_manifest
+from services.tickets.model import SHELVES
 
 
 def make_scan_result(
@@ -315,8 +321,9 @@ class Scanner:
                     )
                 )
 
+        shelves = set(SHELVES) if manifest.own_ticket_code else set()
         for entry in self._readdir_sorted(folder_path):
-            if not entry.is_dir() or entry.name.startswith("."):
+            if not entry.is_dir() or entry.name.startswith(".") or entry.name in shelves:
                 continue
             self._scan_workspace(Path(entry.path), workspace_id)
 
