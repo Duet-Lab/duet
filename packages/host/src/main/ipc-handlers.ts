@@ -541,7 +541,12 @@ export const setupIpcHandlers = (context: IpcHandlersContext): void => {
 
   ipcMain.handle('root-workspaces:scan', async (): Promise<ScanResult> => {
     const port = readPort()
-    return triggerScan(port)
+    const result = await triggerScan(port)
+    // A skipped call (a scan finished moments ago, or ran while this call waited for it)
+    // carries no errors of its own: show the last completed scan, which does.
+    if (result.status !== 'skipped') return result
+    const state = context.getAppState()
+    return (state.duetDataPath ? readCachedScan(state.duetDataPath) : null) ?? result
   })
 
   ipcMain.handle('root-workspaces:get-cached-scan', (): ScanResult | null => {

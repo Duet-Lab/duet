@@ -9,6 +9,7 @@ import time
 from datetime import datetime
 from html import escape
 from pathlib import Path
+from collections.abc import Awaitable, Callable
 from typing import Annotated
 from zoneinfo import ZoneInfo
 
@@ -33,6 +34,8 @@ mcp = FastMCP("duet", json_response=True, streamable_http_path="/")
 _orientation_service: OrientationService | None = None
 _entities_service: EntitiesService | None = None
 _start_time: float = 0
+# The server's scan (`run_scan_with_cache`), set at startup; see set_scan_runner.
+_scan_runner: Callable[[], Awaitable[dict]] | None = None
 
 
 def init_services(
@@ -50,12 +53,24 @@ def init_services(
     _start_time = start_time
 
 
+def set_scan_runner(runner: Callable[[], Awaitable[dict]] | None) -> None:
+    """Route the MCP tool `scan` through the server's scan (`run_scan_with_cache`).
+
+    The server's scan also brings the manifest watcher in line with the root
+    workspace folders, which only the event loop may do. Without a runner (tests),
+    the tool runs the service's scan in a worker thread.
+    """
+    global _scan_runner
+    _scan_runner = runner
+
+
 def reset_services() -> None:
     """Reset services to uninitialized state. Used by test teardown."""
-    global _orientation_service, _entities_service, _start_time
+    global _orientation_service, _entities_service, _start_time, _scan_runner
     _orientation_service = None
     _entities_service = None
     _start_time = 0
+    _scan_runner = None
 
 
 def _get_orientation_service() -> OrientationService:
@@ -782,7 +797,7 @@ def deploy_instructions(workspace_paths: list[str]) -> dict:
 
 
 @mcp.tool()
-def scan() -> dict:
+async def scan() -> dict:
     """Rescan the root workspace folders and rebuild the workspace registry.
 
     Use when the file structure has changed (new folders, moved products)
@@ -790,8 +805,11 @@ def scan() -> dict:
 
     Returns scan statistics including entities_count.
     """
-    service = _get_entities_service()
-    return service.run_scan()
+    if _scan_runner is not None:
+        return await _scan_runner()
+    # Off the event loop: a scan walks cloud drives and may first wait for a
+    # running one, and the loop must keep answering /health meanwhile.
+    return await anyio.to_thread.run_sync(_get_entities_service().run_scan)
 
 
 @mcp.tool()

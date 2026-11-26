@@ -340,14 +340,16 @@ A source-read failure (`core_prompt_read_error`) or prompt-write failure (`promp
 - Reads `root_workspace_folders` from `DuetConfig/settings.json` in declared order (Host renamed the key from `root_context_folders` in settings schema v3; Backend reads only the new one).
 - Resolves `@aliases` via `{machine}.json` (see /spec/PRODUCT.md → @Alias Resolution).
 - Strict reader: never writes manifests; a workspace is a folder with `context.json` v4 whose `INDEX.md` frontmatter gives `name`. `name`, `icon` and `ticket-code` are read only from that frontmatter, never from `context.json`; `ticket-code` is three uppercase Latin letters, `inherit`, or absent, and is stored in the `ticket_code` column as written. Folders without `context.json` are traversed silently; `version != 4` produces `unrecognized_manifest_version`; a folder with `context.json` whose `INDEX.md` is missing, has no frontmatter or no `name` produces `missing_workspace_name` and is not registered (its subfolders are still scanned). `folder-type: workspace` is not checked.
-- Stores results in `DuetData/data/entities.db` (native sqlite3).
+- Stores results in `DuetData/data/entities.db` (native sqlite3). The walk builds the registry in an in-memory staging database and, once it completes, swaps it in with `DatabaseManager.replace_all`: one transaction under the connection's lock, with fresh ids from the table's sequence and remapped `parent_id` links. A single read therefore sees the previous registry or the new one, never a half-built one, and a walk that fails leaves the previous registry in place. Every row gets a new id on each swap, so an operation that reads several times — a workspace, then its chain of parents by id — must not straddle a swap: the public `OrientationService` operations (`get_orientation`, `resolve_paths`, `ticket_action`, `deploy_instructions`) run inside `DatabaseManager.snapshot()`, which pins that thread's reads to a private copy of the registry (SQLite online backup, taken under the lock) and holds no lock while the operation reads files.
 - Deterministic order: `readdir` results sorted by name for reproducible scans.
 
 **`/scan` behavior:**
+- **One scan at a time.** Every scan — `POST /scan`, the MCP tool `scan`, the manifest watcher, the initial scan at startup — goes through `EntitiesService.run_scan`, which holds a lock for the whole scan and its cache write. Before DUE067 the initial scan and a `POST /scan` arriving during it ran together on one table, each found the other's rows, and `scan.json` filled with false `name_collision` errors. A call made while a scan runs waits for it, then: if a scan that started after the call has completed, it returns that scan's result, because that scan saw everything the call asked for; otherwise the debounce below applies; otherwise it scans.
 - **Debounce:** if last scan completed < 5 seconds ago, returns `{ status: "skipped", reason: "recent_scan", entities_count: 0, errors: [] }`. All scan responses conform to `ScanResult` shape (via `make_scan_result()` factory).
-- **Blocking:** scan runs synchronously. During scan, backend does NOT respond to other requests. Typical duration: 1-5 seconds. OK because single-user local app.
+- **Off the event loop.** HTTP, the watcher and startup run the scan through `asyncio.to_thread`, and the MCP tool `scan` through `anyio.to_thread`, so `/health` and other requests are answered while a scan walks cloud drives (typically 1–5 seconds) or waits for the running one.
 - **Scan errors** in response: `{path, reason_code, description}`. Codes: `name_collision`, `repo_collision` (one repo name declared with different addresses; the same name with the same address is one shared clone, registered once under its first declarer), `invalid_manifest`, `unrecognized_manifest_version`, `missing_workspace_name` (path: the `INDEX.md`), `invalid_workspace_index` (unreadable or invalid frontmatter, or a `name` that is not a non-empty string: not registered; an `icon` that is not a string: field dropped, workspace kept), `invalid_ticket_code` (field dropped, workspace kept), `ticket_code_collision` (one per code declared by 2+ workspaces; `inherit` is not a code and never collides; all stay registered). Backend never writes manifests; Host owns missing-file creation and version upgrades.
-- **`run_scan_with_cache()`** (in `server.py`): shared function that runs scan + writes JSON cache (`scan.json`, `workspaces.json`). Used by both `POST /scan` and ManifestWatcher.
+- **Cache.** A completed scan writes `scan.json` and `workspaces.json` into `DuetData/data/` inside `run_scan`, under the scan lock, so every scan path writes them, the MCP tool included (`EntitiesService(db, cache_dir=…)`). `workspaces.json` has a second writer, `GET /workspaces`; both go through `EntitiesService.publish_workspaces`, which reads the registry and writes the file under one publish lock, so an older registry never overwrites a newer one. `GET /workspaces` runs it in a worker thread, because descriptions are read from `INDEX.md` files.
+- **Watcher.** `run_scan_with_cache()` in `server.py` runs the scan in a worker thread and then brings the manifest watcher in line with the root workspace folders, after a completed and after a skipped call alike: a scan of new roots may have completed through another path. `POST /scan`, the watcher, startup and the MCP tool `scan` all go through it; the MCP tool reaches it through `mcp_handler.set_scan_runner`, registered at startup. It is the only place that starts the watcher: startup does not start it again with the roots it read before its scan, which would undo a change of roots made during that scan.
 
 ### Manifest Watcher
 
@@ -382,8 +384,8 @@ Backend writes operation results to `DuetData/data/` as JSON files (atomic). Hos
 |------|--------|----------|
 | `DuetData/duet.md` (shared platform session prompt) | `POST /merge-duet-instructions` | Host → Claude output-style + Codex/Antigravity system prompt |
 | `DuetData/data/duet-instructions-errors.json` | `POST /merge-duet-instructions` | Host wizard |
-| `DuetData/data/scan.json` | `POST /scan` | Host wizard |
-| `DuetData/data/workspaces.json` (`{ workspaces: [WorkspaceEntity] }`) | `GET /workspaces` / scan-completion sweep | Host wizard |
+| `DuetData/data/scan.json` | every completed scan (`EntitiesService.run_scan`) | Host wizard |
+| `DuetData/data/workspaces.json` (`{ workspaces: [WorkspaceEntity] }`) | `GET /workspaces` / every completed scan | Host wizard |
 
 **Atomic write:** all files written via `.new` → rename → `.old` → delete. File watcher never sees half-written file. Implementation: `fileio.py:atomic_write()`.
 
@@ -545,7 +547,8 @@ Backend has no standalone build — bundled into Host's `extraResources` (see [`
 | Workspace description, INDEX.md frontmatter | `description.py:read_workspace_description()`, `read_frontmatter()` |
 | Merge pipeline | `instructions.py:merge_duet_instructions()` |
 | Declaration watcher | `watcher.py:ManifestWatcher`, `needs_rescan()` |
-| Scan + cache (shared) | `server.py:run_scan_with_cache()` |
+| Scan serialization + cache | `services/entities.py:EntitiesService.run_scan()`; worker-thread wrapper `server.py:run_scan_with_cache()` |
+| Registry swap | `db.py:DatabaseManager.replace_all()`, staging in `scanner.py:Scanner.scan()` |
 | Atomic file write | `fileio.py:atomic_write()` |
 | SQLite schema | `db.py:_init_schema()` |
 | Config reading | `config.py` |

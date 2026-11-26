@@ -137,8 +137,13 @@ export function WorkspacesPage({
       {/* Scan result */}
       {scanResult && (
         <div className="bg-card rounded-xl border border-border p-6 space-y-4">
+          {scanResult.status === 'skipped' && (
+            <p className="text-sm text-muted-foreground">
+              No completed scan to show yet: a scan has just run. Try again in a few seconds.
+            </p>
+          )}
           <div className="flex items-center gap-2">
-            {scanResult.errors.length === 0 ? (
+            {scanResult.status === 'skipped' ? null : scanResult.errors.length === 0 ? (
               <CheckCircle className="w-5 h-5 text-green-600" />
             ) : (
               <AlertTriangle className="w-5 h-5 text-amber-500" />

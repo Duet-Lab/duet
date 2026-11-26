@@ -126,7 +126,7 @@ Host uses Electron `requestSingleInstanceLock()`. Second instance shows window o
 | `root-workspaces:get` | renderer → main | Get resolved root workspaces (raw alias + absolute path + isMeta) |
 | `root-workspaces:save` | renderer → main | Overwrite `root_workspace_folders` array in `settings.json` (used by remove/reorder); after save, enforces meta-required invariant |
 | `root-workspaces:add` | renderer → main | Alias-aware add: in a folder without a manifest creates the new workspace's `INDEX.md` + `context.json` first (failure → error, root not added), creates `@<basename>` in `{machine}.json`, appends to `root_workspace_folders`, enforces meta-required invariant, runs the schema-migration sweep |
-| `root-workspaces:scan` | renderer → main | Trigger `POST /scan` |
+| `root-workspaces:scan` | renderer → main | Trigger `POST /scan`; for a `skipped` answer, return the last completed scan from `scan.json` when there is one |
 | `root-workspaces:get-cached-scan` | renderer → main | Read cached `scan.json` from `DuetData/data/` |
 | `root-workspaces:scan-changed` | main → renderer | Push the cached scan of the current DuetData (`null` when none) when it changed |
 | `root-workspaces:get-cached-workspaces` | renderer → main | Read cached `workspaces.json` (workspace registry) from `DuetData/data/` |

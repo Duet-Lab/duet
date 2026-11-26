@@ -294,6 +294,12 @@ describe('core/wizard-status', () => {
       expect(scanResultToPageStatus({ status: 'ok', entities_count: 5, errors: [] })).toBe('ok')
     })
 
+    it('says nothing for a skipped call, which carries no errors of its own (DUE067)', () => {
+      expect(
+        scanResultToPageStatus({ status: 'skipped', entities_count: 0, errors: [] })
+      ).toBeNull()
+    })
+
     it('returns warning when only warning-codes (name_collision, repo_collision, ticket_code_collision)', () => {
       expect(
         scanResultToPageStatus({

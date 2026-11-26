@@ -16,11 +16,18 @@ Stores three entity kinds:
 Thread safety: scans run in worker threads (asyncio.to_thread) while HTTP
 handlers use the same connection from the event loop thread. The connection
 is created with check_same_thread=False and every operation is serialized
-through an RLock.
+through an RLock. A scan builds its registry in a separate in-memory database
+and swaps it in with `replace_all`, one transaction under that lock, so a
+single read sees the previous registry or the new one, never a half-built one.
+An operation that reads several times (an entity, then its chain by id) runs
+inside `snapshot()`: its reads on that thread go to a private copy of the
+registry taken at the start, so a swap in between cannot split them.
 """
 
 import sqlite3
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -54,6 +61,8 @@ class DatabaseManager:
         # Serializes all DB access across threads (reentrant: some methods
         # call other locked methods, e.g. get_entity_chain -> get_entity).
         self._lock = threading.RLock()
+        # Per-thread copy of the registry while that thread is inside snapshot().
+        self._pinned = threading.local()
 
     def init(self) -> None:
         """Initialize database connection and schema."""
@@ -111,6 +120,41 @@ class DatabaseManager:
                 f"ALTER TABLE {table} ADD COLUMN {column} {col_type}"
             )
 
+    @contextmanager
+    def snapshot(self) -> Iterator[None]:
+        """Pin this thread's reads to one copy of the registry for the block.
+
+        The copy is taken under the lock (SQLite's online backup, a moment for a
+        registry of this size) and read without it, so slow work in the block,
+        such as reading files on a cloud drive, holds up no other reader and no
+        scan. Writes still go to the live database. Nested calls reuse the
+        outer copy.
+        """
+        if getattr(self._pinned, "conn", None) is not None:
+            yield
+            return
+        with self._lock:
+            if not self.conn:
+                raise RuntimeError("Database not initialized")
+            copy = sqlite3.connect(":memory:", check_same_thread=False)
+            copy.row_factory = sqlite3.Row
+            self.conn.backup(copy)
+        self._pinned.conn = copy
+        try:
+            yield
+        finally:
+            self._pinned.conn = None
+            copy.close()
+
+    def _reader(self) -> sqlite3.Connection:
+        """The connection reads use: this thread's snapshot, else the live one."""
+        pinned = getattr(self._pinned, "conn", None)
+        if pinned is not None:
+            return pinned
+        if not self.conn:
+            raise RuntimeError("Database not initialized")
+        return self.conn
+
     def close(self) -> None:
         """Close database connection."""
         with self._lock:
@@ -125,6 +169,48 @@ class DatabaseManager:
                 raise RuntimeError("Database not initialized")
             self.conn.execute("DELETE FROM entities")
             self.conn.commit()
+
+    def replace_all(self, entities: list[Entity]) -> None:
+        """Replace every entity in one transaction.
+
+        `entities` come from another database (a scan's staging registry), where
+        every parent was inserted before its children, so ascending `id` is a
+        parent-first order. Rows get fresh ids from this database's sequence,
+        which never reuses an id, and `parent_id` links are remapped to them.
+        """
+        with self._lock:
+            if not self.conn:
+                raise RuntimeError("Database not initialized")
+
+            new_ids: dict[int, int] = {}
+            try:
+                self.conn.execute("DELETE FROM entities")
+                for entity in sorted(entities, key=lambda e: e.id or 0):
+                    if entity.parent_id is not None and entity.parent_id not in new_ids:
+                        raise ValueError(
+                            f"Parent {entity.parent_id} of {entity.drive_path} precedes no row"
+                        )
+                    cursor = self.conn.execute(
+                        """INSERT INTO entities
+                           (type, name, icon, drive_path, parent_id, git_url, meta, ticket_code)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (
+                            entity.type,
+                            entity.name,
+                            entity.icon,
+                            entity.drive_path,
+                            None if entity.parent_id is None else new_ids[entity.parent_id],
+                            entity.git_url,
+                            1 if entity.meta else 0,
+                            entity.ticket_code,
+                        ),
+                    )
+                    if entity.id is not None and cursor.lastrowid is not None:
+                        new_ids[entity.id] = cursor.lastrowid
+                self.conn.commit()
+            except Exception:
+                self.conn.rollback()
+                raise
 
     def insert_entity(self, entity: Entity) -> int:
         """Insert entity and return its ID.
@@ -167,7 +253,7 @@ class DatabaseManager:
             if not self.conn:
                 raise RuntimeError("Database not initialized")
 
-            cursor = self.conn.execute("SELECT * FROM entities")
+            cursor = self._reader().execute("SELECT * FROM entities")
             return [self._row_to_entity(row) for row in cursor.fetchall()]
 
     def get_entity(self, entity_id: int) -> Entity | None:
@@ -176,7 +262,7 @@ class DatabaseManager:
             if not self.conn:
                 raise RuntimeError("Database not initialized")
 
-            cursor = self.conn.execute(
+            cursor = self._reader().execute(
                 "SELECT * FROM entities WHERE id = ?", (entity_id,)
             )
             row = cursor.fetchone()
@@ -188,7 +274,7 @@ class DatabaseManager:
             if not self.conn:
                 raise RuntimeError("Database not initialized")
 
-            cursor = self.conn.execute(
+            cursor = self._reader().execute(
                 "SELECT * FROM entities WHERE name = ?", (name,)
             )
             row = cursor.fetchone()
@@ -200,7 +286,7 @@ class DatabaseManager:
             if not self.conn:
                 raise RuntimeError("Database not initialized")
 
-            cursor = self.conn.execute(
+            cursor = self._reader().execute(
                 "SELECT 1 FROM entities WHERE name = ? LIMIT 1", (name,)
             )
             return cursor.fetchone() is not None
@@ -226,14 +312,14 @@ class DatabaseManager:
 
             if exclude_types:
                 placeholders = ", ".join("?" * len(exclude_types))
-                cursor = self.conn.execute(
+                cursor = self._reader().execute(
                     f"""SELECT 1 FROM entities
                         WHERE parent_id = ? AND type NOT IN ({placeholders})
                         LIMIT 1""",
                     (parent_id, *exclude_types),
                 )
             else:
-                cursor = self.conn.execute(
+                cursor = self._reader().execute(
                     "SELECT 1 FROM entities WHERE parent_id = ? LIMIT 1",
                     (parent_id,),
                 )
@@ -246,7 +332,7 @@ class DatabaseManager:
             if not self.conn:
                 raise RuntimeError("Database not initialized")
 
-            cursor = self.conn.execute(
+            cursor = self._reader().execute(
                 "SELECT * FROM entities WHERE drive_path = ?", (drive_path,)
             )
             row = cursor.fetchone()
@@ -276,7 +362,7 @@ class DatabaseManager:
             if not self.conn:
                 raise RuntimeError("Database not initialized")
 
-            cursor = self.conn.execute(
+            cursor = self._reader().execute(
                 "SELECT COUNT(*) FROM entities WHERE parent_id = ?", (parent_id,)
             )
             row = cursor.fetchone()
@@ -292,7 +378,7 @@ class DatabaseManager:
             if not self.conn:
                 raise RuntimeError("Database not initialized")
 
-            cursor = self.conn.execute(
+            cursor = self._reader().execute(
                 "SELECT * FROM entities WHERE type = 'workspace'"
             )
             return [self._row_to_entity(row) for row in cursor.fetchall()]

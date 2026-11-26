@@ -4,11 +4,14 @@ Lists the registered workspaces (`GET /workspaces`, `workspace_tree`) and
 runs the hierarchy scan.
 """
 
+import logging
+import threading
 import time
 from pathlib import Path
 
 from config import get_repos_path, get_root_workspace_folders
 from db import DatabaseManager, Entity
+from fileio import atomic_write_json
 from description import read_workspace_description
 from scanner import Scanner, make_scan_result
 from services.manifest import read_manifest, read_reference_repos
@@ -17,13 +20,31 @@ from services.manifest import read_manifest, read_reference_repos
 # Minimum interval between scans (seconds)
 SCAN_DEBOUNCE_SECONDS = 5
 
+logger = logging.getLogger(__name__)
+
 
 class EntitiesService:
     """Service for entity operations."""
 
-    def __init__(self, db: DatabaseManager):
+    def __init__(self, db: DatabaseManager, cache_dir: Path | None = None):
+        """
+        Args:
+            db: The entity registry.
+            cache_dir: Where each completed scan writes `scan.json` and
+                `workspaces.json` (`DuetData/data`); None writes no cache.
+        """
         self.db = db
+        self.cache_dir = cache_dir
+        # One scan at a time: every caller (HTTP, MCP, watcher, startup) goes
+        # through run_scan, and concurrent scans would interleave their results.
+        self._scan_lock = threading.Lock()
+        # workspaces.json has two writers, a completed scan and GET /workspaces;
+        # each reads the registry and writes the file under this lock, so an
+        # older registry never overwrites a newer one.
+        self._publish_lock = threading.Lock()
         self._last_scan_time: float = 0
+        self._last_scan_started: float = 0
+        self._last_result: dict | None = None
         # INDEX.md path → raw frontmatter of every workspace the last
         # completed scan registered; the watcher compares against it.
         self.index_frontmatters: dict[str, str] = {}
@@ -61,22 +82,64 @@ class EntitiesService:
         return [self._entity_to_dict(e, path_lookup) for e in ordered]
 
     def run_scan(self) -> dict:
-        """Run full hierarchy scan.
+        """Run full hierarchy scan, one at a time. Blocking; run it in a worker thread.
 
-        Returns scan statistics. If scan was run < 5 seconds ago,
-        returns {"status": "skipped", "reason": "recent_scan"}.
+        A call made while another scan runs waits for it. Then, if a scan that
+        started after this call has completed, its result is returned: that scan
+        saw everything this call asked for. Otherwise, if the last scan ended
+        less than 5 seconds ago, returns {"status": "skipped", "reason":
+        "recent_scan"}; else it scans. A completed scan writes the cache files
+        before the next scan can start, so they always describe the registry.
+
+        Returns scan statistics with `duration_ms` for a scan that ran.
         """
-        now = time.time()
-        if now - self._last_scan_time < SCAN_DEBOUNCE_SECONDS:
-            return make_scan_result("skipped", reason="recent_scan")
+        requested_at = time.time()
+        with self._scan_lock:
+            if self._last_result is not None and self._last_scan_started >= requested_at:
+                return {**self._last_result, "errors": list(self._last_result["errors"])}
+            if time.time() - self._last_scan_time < SCAN_DEBOUNCE_SECONDS:
+                return make_scan_result("skipped", reason="recent_scan")
 
-        scanner = Scanner(self.db)
-        result = scanner.scan()
-        self._last_scan_time = time.time()
-        if result.get("status") == "completed":
-            self.index_frontmatters = dict(scanner.index_frontmatters)
+            started = time.time()
+            scanner = Scanner(self.db)
+            result = scanner.scan()
+            self._last_scan_time = time.time()
+            result["duration_ms"] = int((self._last_scan_time - started) * 1000)
+            if result.get("status") == "completed":
+                self.index_frontmatters = dict(scanner.index_frontmatters)
+                self._last_scan_started = started
+                self._last_result = result
+                self._write_cache(result)
 
-        return result
+            return result
+
+    def publish_workspaces(self) -> list[dict]:
+        """Read the registered workspaces and write them to `workspaces.json`.
+
+        The read and the write happen under one lock shared with the scan's
+        cache write, so the file ends up describing the newest registry.
+        Blocking (the descriptions are read from INDEX.md files); run it in a
+        worker thread.
+        """
+        with self._publish_lock:
+            workspaces = self.get_workspaces()
+            self._write_json("workspaces.json", {"workspaces": workspaces})
+        return workspaces
+
+    def _write_cache(self, result: dict) -> None:
+        """Write `scan.json` and `workspaces.json` for the file-watching clients."""
+        if self.cache_dir is None:
+            return
+        self._write_json("scan.json", result)
+        self.publish_workspaces()
+
+    def _write_json(self, name: str, data: dict) -> None:
+        if self.cache_dir is None:
+            return
+        try:
+            atomic_write_json(self.cache_dir / name, data)
+        except Exception as e:
+            logger.warning(f"Failed to write the {name} cache: {e}")
 
     @staticmethod
     def _build_path_lookup() -> dict:

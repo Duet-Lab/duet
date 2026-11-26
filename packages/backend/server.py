@@ -43,7 +43,6 @@ from config import (
     get_timezone,
     get_version,
 )
-from fileio import atomic_write_json
 from instructions import merge_duet_instructions
 from db import DatabaseManager
 from watcher import ManifestWatcher
@@ -54,6 +53,7 @@ from mcp_handler import (
     get_orientation_service,
     init_services,
     mcp,
+    set_scan_runner,
 )
 from services.entities import EntitiesService
 from services.tickets import ACTIONS as TICKET_ACTIONS
@@ -160,55 +160,34 @@ async def duet_data_path_handler(request: Request) -> JSONResponse:
 
 
 async def workspaces_handler(request: Request) -> JSONResponse:
-    """GET /workspaces - Get all registered workspaces."""
-    result = get_entities_service().get_workspaces()
-    response = {"workspaces": result}
+    """GET /workspaces - Get all registered workspaces.
 
-    # JSON cache: write for file watcher consumers (Host, Extension)
-    try:
-        cache_path = get_duet_data_path() / "data" / "workspaces.json"
-        atomic_write_json(cache_path, response)
-    except Exception as e:
-        logger.warning(f"Failed to write workspaces cache: {e}")
-
-    return JSONResponse(response)
-
-
-def _scan_and_write_cache() -> dict:
-    """Run scan and write JSON cache files. Blocking; safe to run in a worker thread.
-
-    No event-loop APIs here — this runs via asyncio.to_thread so the HTTP
-    server (and /health) stays responsive during slow filesystem walks
-    (root workspace folders live on network-backed CloudStorage mounts).
+    Also refreshes the `workspaces.json` cache for the file-watching clients (Host,
+    Extension). Off the event loop: descriptions are read from INDEX.md files on
+    cloud drives, and the cache write may wait for a scan's.
     """
-    start = time.time()
-    result = get_entities_service().run_scan()
-    result["duration_ms"] = int((time.time() - start) * 1000)
-
-    # JSON cache: write scan result + fresh workspaces for file watcher consumers
-    if result.get("status") == "completed":
-        try:
-            data_dir = get_duet_data_path() / "data"
-            atomic_write_json(data_dir / "scan.json", result)
-            workspaces = get_entities_service().get_workspaces()
-            atomic_write_json(data_dir / "workspaces.json", {"workspaces": workspaces})
-        except Exception as e:
-            logger.warning(f"Failed to write scan cache: {e}")
-
-    return result
+    workspaces = await asyncio.to_thread(get_entities_service().publish_workspaces)
+    return JSONResponse({"workspaces": workspaces})
 
 
 async def run_scan_with_cache() -> dict:
     """Run scan (in a worker thread) and update the watcher.
 
     Shared by scan_handler (HTTP), ManifestWatcher (auto-rescan) and the
-    initial scan at startup. Returns scan result dict with duration_ms.
+    initial scan at startup. The worker thread keeps the HTTP server (and
+    /health) responsive during slow walks of CloudStorage mounts; the scan
+    itself serializes with every other scan and writes the JSON cache
+    (`EntitiesService.run_scan`). Returns scan result dict with duration_ms.
     """
-    result = await asyncio.to_thread(_scan_and_write_cache)
+    result = await asyncio.to_thread(get_entities_service().run_scan)
 
     # Restart watcher if root workspace folders changed (loop-only API —
     # must not run inside the worker thread)
-    if result.get("status") == "completed" and _watcher:
+    # The one place that starts the watcher and keeps it on the current roots:
+    # after every scan, a skipped call included, because a scan of new roots may
+    # have completed through another path and the watcher must follow the
+    # settings either way. maybe_restart starts a watcher that is not running.
+    if _watcher:
         try:
             _watcher.maybe_restart(get_root_workspace_folders())
         except Exception as e:
@@ -319,7 +298,7 @@ async def merge_instructions_handler(request: Request) -> JSONResponse:
 
 
 async def _initial_scan_and_watch() -> None:
-    """Initial scan in a worker thread, then start the manifest watcher.
+    """Initial scan in a worker thread; the shared scan path starts the watcher.
 
     Runs as a background task after the server starts listening: the scan
     walks all root workspace folders (CloudStorage mounts — seconds on a cold
@@ -340,8 +319,9 @@ async def _initial_scan_and_watch() -> None:
             result.get("entities_count", 0),
             result.get("duration_ms", "?"),
         )
-        if _watcher:
-            _watcher.start(folders)
+        # run_scan_with_cache has started the watcher on the roots read after the
+        # scan; starting it here on `folders`, read before, would undo a change
+        # of roots made during the scan.
     except asyncio.CancelledError:
         logger.info("Initial scan cancelled (shutdown)")
         raise
@@ -363,10 +343,11 @@ async def lifespan(app: Starlette):
 
     # Initialize services with DI
     orientation_service = OrientationService(db)
-    entities_service = EntitiesService(db)
+    entities_service = EntitiesService(db, cache_dir=get_duet_data_path() / "data")
 
     # Initialize services (shared between REST and MCP handlers)
     init_services(orientation_service, entities_service, _start_time)
+    set_scan_runner(run_scan_with_cache)
 
     logger.info(f"Duet backend started (version {get_version()})")
 

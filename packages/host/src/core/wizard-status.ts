@@ -67,6 +67,8 @@ export const SCAN_WARNING_CODES: ReadonlySet<string> = new Set([
  * behind review issue 5.
  */
 export function scanResultToPageStatus(scan: ScanResult): PageStatus {
+  // A skipped call with no completed scan behind it says nothing about the workspaces.
+  if (scan.status === 'skipped') return null
   if (scan.errors.length === 0) return 'ok'
   const hasRealError = scan.errors.some((e) => !SCAN_WARNING_CODES.has(e.reason_code))
   return hasRealError ? 'error' : 'warning'

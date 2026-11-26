@@ -20,6 +20,10 @@ Key behaviors:
 - The frontmatter of every registered workspace's `INDEX.md` is kept in
   `index_frontmatters`, so the watcher can tell a change of fields from an
   edit of the body.
+- The walk builds the registry in an in-memory staging database and swaps it
+  into the target with `DatabaseManager.replace_all` only when it completes:
+  readers never see a half-built registry, and a failed walk leaves the
+  previous one in place. Scans are serialized by `EntitiesService.run_scan`.
 """
 
 import os
@@ -79,6 +83,8 @@ class Scanner:
         on_error: Callable[[str], None] | None = None,
         repos_path: Path | None = None,
     ):
+        # The registry the scan replaces; during a scan `self.db` is the staging one.
+        self.target_db = db
         self.db = db
         self.on_error = on_error
         self.repos_path = repos_path or get_repos_path()
@@ -132,8 +138,8 @@ class Scanner:
             self.errors = []
             self._ticket_codes = {}
             self.index_frontmatters = {}
+            self.db = DatabaseManager(Path(":memory:"))
             self.db.init()
-            self.db.clear()
 
             for folder in get_root_workspace_folders():
                 path = Path(folder)
@@ -144,8 +150,13 @@ class Scanner:
 
             self._report_ticket_code_collisions()
             entities = self.db.get_all_entities()
+            self.target_db.init()
+            self.target_db.replace_all(entities)
             return make_scan_result("completed", entities_count=len(entities), errors=self.errors)
         finally:
+            if self.db is not self.target_db:
+                self.db.close()
+                self.db = self.target_db
             self._scan_in_progress = False
 
     def _find_available_name(self, base_name: str) -> str:

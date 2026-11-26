@@ -32,6 +32,7 @@ Deploying instructions uses the same rule (`resolve_workspace`), applied to
 the first folder of the window.
 """
 
+import functools
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -111,6 +112,20 @@ class _WindowTicket:
     index: Path | None = None
 
 
+def _one_registry(method):
+    """Run a public operation on one snapshot of the registry (`DatabaseManager.snapshot`).
+
+    An operation reads the registry several times — a workspace, then its chain
+    by id — and a scan may swap the registry in between, giving every row a new
+    id: the second read would then miss the first one's workspace.
+    """
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self.db.snapshot():
+            return method(self, *args, **kwargs)
+    return wrapper
+
+
 class OrientationService:
     """Service for orientation: folders → workspace, ticket, and what to read first."""
 
@@ -170,6 +185,7 @@ class OrientationService:
 
     # === Orientation answer ===
 
+    @_one_registry
     def get_orientation(
         self, path: str, additional_folders: list[str] | None = None,
         key: str | None = None, interpretation: str | None = None,
@@ -602,6 +618,7 @@ class OrientationService:
     def _ticket_env(self, today: date) -> TicketEnv:
         return TicketEnv(self._workspace_refs(), today, get_repos_path())
 
+    @_one_registry
     def resolve_paths(self, paths: list[str]) -> list[Resolution]:
         """Resolve agent-facing alpha paths (repos, workspaces, tickets).
 
@@ -610,6 +627,7 @@ class OrientationService:
         """
         return _resolve_paths(paths, get_repos_path(), self._workspace_refs())
 
+    @_one_registry
     def ticket_action(self, action: str, **arguments) -> TicketResult:
         """Run a ticket operation: `tickets`, `new_ticket`, `move_ticket`, `edit_ticket`,
         or `add_worktree`.
@@ -622,6 +640,7 @@ class OrientationService:
         return _run_ticket_action(action, self._workspace_refs(), today,
                                   repos=get_repos_path(), **arguments)
 
+    @_one_registry
     def deploy_instructions(self, workspace_paths: list[str]) -> dict:
         """Deploy the instruction components (skills / system_prompt) of the window's
         workspace into its Drive folder.
