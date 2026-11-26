@@ -1,5 +1,7 @@
 /** Configure AI clients with the platform session prompt and Duet MCP.
  * Role-specific behavior belongs to explicitly invoked skills, not custom agents.
+ * With the "Do Not Deploy Global Prompts" option on, clients get MCP only, and the
+ * prompt files Host deployed earlier are withdrawn (see `PLATFORM_PROMPT_BANNER`).
  * This module has no Electron imports; tests use isolated home directories.
  */
 import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'fs'
@@ -59,11 +61,12 @@ function expectedOutputStyleContent(sessionBody: string): string {
 // CLAUDE CODE
 // =============================================================================
 
-/** Configure the platform output style and HTTP MCP server for Claude Code. */
+/** Configure the platform output style (or withdraw it) and HTTP MCP server for Claude Code. */
 export const configureClaudeCode = (
   sessionPrompt: string | null,
   duetDataPath: string,
-  port: number
+  port: number,
+  doNotDeployGlobalPrompts: boolean
 ): AgentInfo => {
   const claudeDir = join(homedir(), '.claude')
   const claudeJson = join(homedir(), '.claude.json')
@@ -80,12 +83,24 @@ export const configureClaudeCode = (
   }
 
   try {
-    // 1. Output style directory
-    const stylesDir = join(claudeDir, 'output-styles')
-    mkdirSync(stylesDir, { recursive: true })
-
     // MCP server configuration in ~/.claude.json
     configureClaudeJsonMcp(claudeJson, port)
+
+    if (doNotDeployGlobalPrompts) {
+      withdrawClaudeGlobalPrompt(claudeDir)
+      const cleanup = cleanupLegacyClaudeFiles(duetDataPath)
+      return {
+        id: 'claude-code',
+        name: 'Claude Code',
+        status: cleanup.failed.length > 0 ? 'needs_setup' : 'configured',
+        details:
+          cleanup.failed.length > 0
+            ? `${GLOBAL_PROMPT_OFF_DETAILS}. Cannot remove retired files: ${cleanup.failed
+                .map((f) => f.path)
+                .join(', ')}`
+            : GLOBAL_PROMPT_OFF_DETAILS
+      }
+    }
 
     if (sessionPrompt === null) {
       return {
@@ -97,6 +112,8 @@ export const configureClaudeCode = (
     }
 
     // Select the new style only after its file is ready; retire old files last.
+    const stylesDir = join(claudeDir, 'output-styles')
+    mkdirSync(stylesDir, { recursive: true })
     const styleDest = join(stylesDir, 'duet-core.md')
     writeFileSync(styleDest, expectedOutputStyleContent(sessionPrompt), 'utf-8')
     configureClaudeSettings(claudeDir)
@@ -175,7 +192,8 @@ function configureClaudeJsonMcp(claudeJsonPath: string, port: number): void {
 export const configureCodex = (
   sessionPrompt: string | null,
   duetDataPath: string,
-  port: number
+  port: number,
+  doNotDeployGlobalPrompts: boolean
 ): AgentInfo => {
   const codexDir = getCodexDir()
 
@@ -211,13 +229,32 @@ export const configureCodex = (
       if (Object.keys(config.mcp as object).length === 0) delete config.mcp
     }
 
-    // 2. Instructions (require merged content from DuetData)
-    if (sessionPrompt !== null) {
+    // 2. Instructions (require merged content from DuetData), or their withdrawal:
+    // the config stops pointing at Duet's file before the file goes. An unreadable
+    // file keeps its key, and the removal below reports it.
+    const instructionsState = doNotDeployGlobalPrompts
+      ? promptFileState(instructionsPath).kind
+      : null
+    const withdrawInstructions = instructionsState === 'absent' || instructionsState === 'duet'
+    if (withdrawInstructions && config.model_instructions_file === instructionsPath) {
+      delete config.model_instructions_file
+    }
+    if (!doNotDeployGlobalPrompts && sessionPrompt !== null) {
       writeFileSync(instructionsPath, sessionPrompt, 'utf-8')
       config.model_instructions_file = instructionsPath
     }
 
     writeFileSync(configPath, stringifyToml(config) + '\n', 'utf-8')
+
+    if (doNotDeployGlobalPrompts) {
+      removePlatformPromptFile(instructionsPath)
+      return {
+        id: 'codex',
+        name: 'Codex',
+        status: 'configured',
+        details: GLOBAL_PROMPT_OFF_DETAILS
+      }
+    }
 
     if (sessionPrompt === null) {
       return {
@@ -263,7 +300,8 @@ export const configureCodex = (
 export const configureAntigravity = (
   sessionPrompt: string | null,
   duetDataPath: string,
-  port: number
+  port: number,
+  doNotDeployGlobalPrompts: boolean
 ): AgentInfo => {
   const geminiDir = getGeminiDir()
 
@@ -300,6 +338,16 @@ export const configureAntigravity = (
       serverURL: `http://127.0.0.1:${port}/mcp`
     }
     writeFileSync(mcpConfigPath, JSON.stringify(mcpConfig, null, 2) + '\n', 'utf-8')
+
+    if (doNotDeployGlobalPrompts) {
+      removePlatformPromptFile(instructionsPath)
+      return {
+        id: 'antigravity',
+        name: 'Antigravity',
+        status: 'configured',
+        details: GLOBAL_PROMPT_OFF_DETAILS
+      }
+    }
 
     // 2. Instructions (require merged content from DuetData)
     if (sessionPrompt === null) {
@@ -366,7 +414,8 @@ function expectedKimiSystemContent(sessionBody: string): string {
 export const configureKimi = (
   sessionContent: string | null,
   duetDataPath: string,
-  port: number
+  port: number,
+  doNotDeployGlobalPrompts: boolean
 ): AgentInfo => {
   const kimiDir = getKimiDir()
 
@@ -400,6 +449,16 @@ export const configureKimi = (
       url: `http://127.0.0.1:${port}/mcp`
     }
     writeFileSync(mcpConfigPath, JSON.stringify(mcpConfig, null, 2) + '\n', 'utf-8')
+
+    if (doNotDeployGlobalPrompts) {
+      removePlatformPromptFile(instructionsPath)
+      return {
+        id: 'kimi',
+        name: 'Kimi Code',
+        status: 'configured',
+        details: GLOBAL_PROMPT_OFF_DETAILS
+      }
+    }
 
     // 2. System prompt (require merged content from DuetData)
     if (sessionContent === null) {
@@ -552,7 +611,8 @@ export const configureClaudeDesktop = (duetDataPath: string, port: number): Agen
 function positAssistantStatus(
   sessionPrompt: string | null,
   port: number,
-  action: 'check' | 'configure'
+  action: 'check' | 'configure',
+  doNotDeployGlobalPrompts: boolean
 ): AgentInfo {
   const client = { id: 'posit-assistant', name: 'Posit Assistant (Positron)' }
   const dir = join(homedir(), '.posit', 'assistant')
@@ -602,7 +662,12 @@ function positAssistantStatus(
   }
 
   try {
-    if (sessionPrompt === null) {
+    if (doNotDeployGlobalPrompts) {
+      if (action === 'configure') removePlatformPromptFile(instructions)
+      const problem = promptFileProblem(instructions)
+      if (problem) problems.push(problem)
+      else checkedFiles[1].ok = true
+    } else if (sessionPrompt === null) {
       problems.push('The Duet session prompt is unavailable.')
     } else if (action === 'configure') {
       writeFileSync(instructions, sessionPrompt, 'utf8')
@@ -618,10 +683,14 @@ function positAssistantStatus(
   return {
     ...client,
     status: problems.length ? 'needs_setup' : 'configured',
+    // While global prompts are off, a withdrawn AGENTS.md is not listed (see promptOffStatus).
+    checkedFiles:
+      doNotDeployGlobalPrompts && checkedFiles[1].ok ? checkedFiles.slice(0, 1) : checkedFiles,
     details: problems.length
       ? problems.join(' ')
-      : 'Duet MCP and platform instructions configured.',
-    checkedFiles
+      : doNotDeployGlobalPrompts
+        ? GLOBAL_PROMPT_OFF_DETAILS
+        : 'Duet MCP and platform instructions configured.'
   }
 }
 
@@ -630,25 +699,33 @@ function positAssistantStatus(
 // =============================================================================
 
 /**
- * Обнаружить все AI клиенты (без конфигурации).
- * Reads the platform session prompt from DuetData/duet.md.
+ * Detect all AI clients without configuring them.
+ * Reads the platform session prompt from DuetData/duet.md. With
+ * `doNotDeployGlobalPrompts`, a client's prompt is in order when no prompt file
+ * Host deployed is left, and duet.md is not read.
  */
-export const detectAgents = (duetDataPath: string, port: number): AgentInfo[] => {
-  const sessionPrompt = readSessionPrompt(duetDataPath)
+export const detectAgents = (
+  duetDataPath: string,
+  port: number,
+  doNotDeployGlobalPrompts: boolean
+): AgentInfo[] => {
+  const sessionPrompt = doNotDeployGlobalPrompts ? null : readSessionPrompt(duetDataPath)
+  const off = doNotDeployGlobalPrompts
   return [
-    detectClaudeCode(sessionPrompt, duetDataPath, port),
-    detectCodex(sessionPrompt, duetDataPath, port),
-    detectAntigravity(sessionPrompt, duetDataPath, port),
-    detectKimi(sessionPrompt, duetDataPath, port),
+    detectClaudeCode(sessionPrompt, duetDataPath, port, off),
+    detectCodex(sessionPrompt, duetDataPath, port, off),
+    detectAntigravity(sessionPrompt, duetDataPath, port, off),
+    detectKimi(sessionPrompt, duetDataPath, port, off),
     detectClaudeDesktop(duetDataPath, port),
-    positAssistantStatus(sessionPrompt, port, 'check')
+    positAssistantStatus(sessionPrompt, port, 'check', off)
   ]
 }
 
 function detectClaudeCode(
   sessionPrompt: string | null,
   duetDataPath: string,
-  port: number
+  port: number,
+  doNotDeployGlobalPrompts: boolean
 ): AgentInfo {
   const claudeDir = join(homedir(), '.claude')
   if (!existsSync(claudeDir)) {
@@ -662,6 +739,27 @@ function detectClaudeCode(
   const stylePresent = existsSync(stylePath)
   const hasMcp = claudeJsonHasDuetMcp(claudeJsonPath, port)
   const hasOutputStyleSetting = claudeSettingsHasOutputStyle(settingsPath)
+
+  if (doNotDeployGlobalPrompts) {
+    // Withdrawn: no Duet style file, and `outputStyle` selects no style Host deployed.
+    const styleProblem = promptFileProblem(stylePath)
+    const settingsProblem = claudeSettingsProblem(claudeDir, settingsPath)
+    const rawIssues = checkClaudeCodeIssues(settingsPath)
+    return promptOffStatus(
+      { id: 'claude-code', name: 'Claude Code' },
+      duetDataPath,
+      {
+        problems: [styleProblem, settingsProblem],
+        mcpOk: hasMcp,
+        mcpFiles: [{ path: claudeJsonPath, ok: hasMcp }],
+        promptFiles: [
+          { path: stylePath, ok: styleProblem === null },
+          { path: settingsPath, ok: settingsProblem === null }
+        ]
+      },
+      rawIssues.length > 0 ? rawIssues : undefined
+    )
+  }
 
   // Per-file freshness: each compares against its own expected (frontmatter + body).
   const styleFresh =
@@ -765,7 +863,12 @@ function checkClaudeCodeIssues(settingsPath: string): AgentIssue[] {
   return issues
 }
 
-function detectCodex(sessionPrompt: string | null, duetDataPath: string, port: number): AgentInfo {
+function detectCodex(
+  sessionPrompt: string | null,
+  duetDataPath: string,
+  port: number,
+  doNotDeployGlobalPrompts: boolean
+): AgentInfo {
   const codexDir = getCodexDir()
   if (!existsSync(codexDir)) {
     return { id: 'codex', name: 'Codex', status: 'not_found', details: 'Не установлен' }
@@ -794,6 +897,18 @@ function detectCodex(sessionPrompt: string | null, duetDataPath: string, port: n
       config.model_instructions_file === instructionsPath
 
     const instructionsExist = existsSync(instructionsPath)
+
+    if (doNotDeployGlobalPrompts) {
+      // Withdrawn: no Duet instructions file, and the config does not point at a missing one.
+      const fileProblem = promptFileProblem(instructionsPath)
+      const keyWithdrawn = instructionsExist || config.model_instructions_file !== instructionsPath
+      return promptOffStatus({ id: 'codex', name: 'Codex' }, duetDataPath, {
+        problems: [fileProblem, keyWithdrawn ? null : GLOBAL_PROMPT_LEFT_DETAILS],
+        mcpOk: hasMcp,
+        mcpFiles: [{ path: configPath, ok: hasMcp && keyWithdrawn }],
+        promptFiles: [{ path: instructionsPath, ok: fileProblem === null }]
+      })
+    }
 
     // Check content freshness against platform session prompt
     let contentFresh = false
@@ -839,7 +954,8 @@ function detectCodex(sessionPrompt: string | null, duetDataPath: string, port: n
 function detectAntigravity(
   sessionPrompt: string | null,
   duetDataPath: string,
-  port: number
+  port: number,
+  doNotDeployGlobalPrompts: boolean
 ): AgentInfo {
   const geminiDir = getGeminiDir()
   if (!existsSync(geminiDir)) {
@@ -856,6 +972,16 @@ function detectAntigravity(
 
   const hasInstructions = existsSync(instructionsPath)
   const hasMcp = geminiHasDuetMcp(mcpConfigPath, port)
+
+  if (doNotDeployGlobalPrompts) {
+    const problem = promptFileProblem(instructionsPath)
+    return promptOffStatus({ id: 'antigravity', name: 'Antigravity' }, duetDataPath, {
+      problems: [problem],
+      mcpOk: hasMcp,
+      mcpFiles: [{ path: mcpConfigPath, ok: hasMcp }],
+      promptFiles: [{ path: instructionsPath, ok: problem === null }]
+    })
+  }
 
   // Check content freshness against platform session prompt
   let contentFresh = false
@@ -895,7 +1021,12 @@ function detectAntigravity(
   }
 }
 
-function detectKimi(sessionContent: string | null, duetDataPath: string, port: number): AgentInfo {
+function detectKimi(
+  sessionContent: string | null,
+  duetDataPath: string,
+  port: number,
+  doNotDeployGlobalPrompts: boolean
+): AgentInfo {
   const kimiDir = getKimiDir()
   if (!existsSync(kimiDir)) {
     return {
@@ -911,6 +1042,16 @@ function detectKimi(sessionContent: string | null, duetDataPath: string, port: n
 
   const hasInstructions = existsSync(instructionsPath)
   const hasMcp = kimiHasDuetMcp(mcpConfigPath, port)
+
+  if (doNotDeployGlobalPrompts) {
+    const problem = promptFileProblem(instructionsPath)
+    return promptOffStatus({ id: 'kimi', name: 'Kimi Code' }, duetDataPath, {
+      problems: [problem],
+      mcpOk: hasMcp,
+      mcpFiles: [{ path: mcpConfigPath, ok: hasMcp }],
+      promptFiles: [{ path: instructionsPath, ok: problem === null }]
+    })
+  }
 
   // Check content freshness against expected SYSTEM.md (session prompt + ${base_prompt})
   let contentFresh = false
@@ -1069,31 +1210,47 @@ function kimiHasDuetMcp(mcpConfigPath: string, port: number): boolean {
   }
 }
 
-/** Rebuild the platform prompt, then deploy it and MCP settings to AI clients. */
+/**
+ * Rebuild the platform prompt, then deploy it and MCP settings to AI clients.
+ * With `doNotDeployGlobalPrompts`, clients get MCP only and Host withdraws the
+ * prompt files it deployed before. The prompt is still rebuilt, so duet.md stays current
+ * and Backend refreshes the build-error cache on every build it handles; a failed build
+ * no longer blocks the setup and goes to the Host log instead.
+ */
 export const configureAllAgents = async (
   duetDataPath: string,
-  port: number
+  port: number,
+  doNotDeployGlobalPrompts: boolean
 ): Promise<AgentInfo[]> => {
   const build = await triggerMerge(port)
-  if (build.status !== 'ok') {
+  if (build.status !== 'ok' && doNotDeployGlobalPrompts) {
+    // No client receives the prompt, so its build failure blocks nothing; keep it in the log.
+    console.warn(
+      `Cannot build the Duet session prompt; clients are configured without it: ${build.errors
+        .map((error) => error.description)
+        .join('; ')}`
+    )
+  }
+  if (build.status !== 'ok' && !doNotDeployGlobalPrompts) {
     const details = `Cannot build the Duet session prompt: ${build.errors
       .map((error) => error.description)
       .join('; ')}`
-    return detectAgents(duetDataPath, port).map((client) =>
+    return detectAgents(duetDataPath, port, doNotDeployGlobalPrompts).map((client) =>
       client.status === 'not_found' ? client : { ...client, status: 'needs_setup', details }
     )
   }
-  const sessionPrompt = readSessionPrompt(duetDataPath)
+  const off = doNotDeployGlobalPrompts
+  const sessionPrompt = off ? null : readSessionPrompt(duetDataPath)
   const configured = [
-    configureClaudeCode(sessionPrompt, duetDataPath, port),
-    configureCodex(sessionPrompt, duetDataPath, port),
-    configureAntigravity(sessionPrompt, duetDataPath, port),
-    configureKimi(sessionPrompt, duetDataPath, port),
+    configureClaudeCode(sessionPrompt, duetDataPath, port, off),
+    configureCodex(sessionPrompt, duetDataPath, port, off),
+    configureAntigravity(sessionPrompt, duetDataPath, port, off),
+    configureKimi(sessionPrompt, duetDataPath, port, off),
     configureClaudeDesktop(duetDataPath, port),
-    positAssistantStatus(sessionPrompt, port, 'configure')
+    positAssistantStatus(sessionPrompt, port, 'configure', off)
   ]
   // Keep write/cleanup failures visible even when the new files pass detection.
-  return detectAgents(duetDataPath, port).map((detected, index) => {
+  return detectAgents(duetDataPath, port, off).map((detected, index) => {
     const result = configured[index]
     return result.status === 'needs_setup'
       ? { ...detected, status: result.status, details: result.details }
@@ -1166,12 +1323,7 @@ export function cleanupLegacyClaudeFiles(duetDataPath: string): LegacyCleanupRes
   for (const path of targets) {
     if (!existsSync(path)) continue
     try {
-      if (
-        !readFileSync(path, 'utf-8').includes(
-          'AUTO-GENERATED by Duet from @Duet.git/packages/instructions/'
-        )
-      )
-        continue
+      if (!readFileSync(path, 'utf-8').includes(PLATFORM_PROMPT_BANNER)) continue
       unlinkSync(path)
       removed.push(path)
     } catch (e) {
@@ -1179,6 +1331,168 @@ export function cleanupLegacyClaudeFiles(duetDataPath: string): LegacyCleanupRes
     }
   }
   return { removed, failed }
+}
+
+// =============================================================================
+// GLOBAL PROMPTS OFF ("Do Not Deploy Global Prompts")
+// =============================================================================
+
+/**
+ * Marks every prompt file Host deploys from the platform bundle: Backend opens
+ * duet.md with it, and Host copies duet.md into each client's home folder. A file
+ * without it is the user's and is never removed.
+ */
+const PLATFORM_PROMPT_BANNER = 'AUTO-GENERATED by Duet from @Duet.git/packages/instructions/'
+
+const GLOBAL_PROMPT_OFF_DETAILS = 'MCP configured; global prompt not deployed'
+const GLOBAL_PROMPT_LEFT_DETAILS =
+  'The Duet global prompt is still deployed; click «Настроить все» to remove it.'
+
+/**
+ * What lies at a prompt path: nothing, the user's own file, Host's copy (a regular
+ * file carrying the banner), or a file Host cannot read and so cannot judge.
+ */
+type PromptFileState =
+  | { kind: 'absent' }
+  | { kind: 'user' }
+  | { kind: 'duet' }
+  | { kind: 'unreadable'; error: string }
+
+function promptFileState(path: string): PromptFileState {
+  try {
+    const stat = statSync(path, { throwIfNoEntry: false })
+    if (!stat) return { kind: 'absent' }
+    if (!stat.isFile()) return { kind: 'user' }
+    return readFileSync(path, 'utf-8').includes(PLATFORM_PROMPT_BANNER)
+      ? { kind: 'duet' }
+      : { kind: 'user' }
+  } catch (e) {
+    return { kind: 'unreadable', error: e instanceof Error ? e.message : String(e) }
+  }
+}
+
+/** Remove `path` if Host deployed it; the user's file stays. Throws when it cannot judge or remove. */
+function removePlatformPromptFile(path: string): void {
+  const state = promptFileState(path)
+  if (state.kind === 'unreadable') throw new Error(`Cannot read ${path}: ${state.error}`)
+  if (state.kind === 'duet') unlinkSync(path)
+}
+
+/** What a prompt path still needs while global prompts are off, or null when nothing. */
+function promptFileProblem(path: string): string | null {
+  const state = promptFileState(path)
+  if (state.kind === 'duet') return GLOBAL_PROMPT_LEFT_DETAILS
+  if (state.kind === 'unreadable') return `Cannot read ${path}: ${state.error}`
+  return null
+}
+
+/**
+ * Output styles Host deployed into `~/.claude/output-styles/` under these names: the
+ * current `duet-core` and the retired ones `cleanupLegacyClaudeFiles` removes.
+ */
+const DUET_OUTPUT_STYLES = ['duet-core', 'duet', 'duet-executor']
+
+type ClaudeSettingsRead =
+  | { kind: 'missing' }
+  | { kind: 'ok'; data: Record<string, unknown> }
+  | { kind: 'unreadable'; error: string }
+
+function readClaudeSettings(settingsPath: string): ClaudeSettingsRead {
+  const read = readJsonStrict(settingsPath)
+  if (read.kind === 'missing') return { kind: 'missing' }
+  if (read.kind === 'ok') {
+    return isPlainObject(read.data)
+      ? { kind: 'ok', data: read.data }
+      : { kind: 'unreadable', error: 'settings must be a JSON object' }
+  }
+  return { kind: 'unreadable', error: read.error }
+}
+
+/**
+ * Whether `outputStyle` selects a style Host deployed: one of `DUET_OUTPUT_STYLES` whose
+ * file is Host's copy or already gone. A hand-written file of that name is the user's
+ * style, and its selection stays. Throws when the style file cannot be read.
+ */
+function selectsDuetStyle(claudeDir: string, outputStyle: unknown): boolean {
+  if (typeof outputStyle !== 'string' || !DUET_OUTPUT_STYLES.includes(outputStyle)) return false
+  const path = join(claudeDir, 'output-styles', `${outputStyle}.md`)
+  const state = promptFileState(path)
+  if (state.kind === 'unreadable') throw new Error(`Cannot read ${path}: ${state.error}`)
+  return state.kind !== 'user'
+}
+
+/**
+ * Withdraw the Duet output style: deselect it in `~/.claude/settings.json`, then
+ * remove `duet-core.md` (retired styles go with `cleanupLegacyClaudeFiles`). The
+ * settings file is written in place, as `configureClaudeSettings` does, so a symlink
+ * stays a symlink. An unreadable settings file is left untouched and reported.
+ */
+function withdrawClaudeGlobalPrompt(claudeDir: string): void {
+  const settingsPath = join(claudeDir, 'settings.json')
+  const settings = readClaudeSettings(settingsPath)
+  if (settings.kind === 'unreadable') {
+    throw new Error(`Cannot read ${settingsPath}; left unchanged: ${settings.error}`)
+  }
+  if (settings.kind === 'ok' && selectsDuetStyle(claudeDir, settings.data.outputStyle)) {
+    const rest: Record<string, unknown> = { ...settings.data }
+    delete rest.outputStyle
+    writeFileSync(settingsPath, JSON.stringify(rest, null, 2) + '\n', 'utf-8')
+  }
+  removePlatformPromptFile(join(claudeDir, 'output-styles', 'duet-core.md'))
+}
+
+/** What `~/.claude/settings.json` still needs while global prompts are off, or null. */
+function claudeSettingsProblem(claudeDir: string, settingsPath: string): string | null {
+  const settings = readClaudeSettings(settingsPath)
+  if (settings.kind === 'unreadable') return `Cannot read ${settingsPath}: ${settings.error}`
+  if (settings.kind === 'missing') return null
+  try {
+    return selectsDuetStyle(claudeDir, settings.data.outputStyle)
+      ? GLOBAL_PROMPT_LEFT_DETAILS
+      : null
+  } catch (e) {
+    return e instanceof Error ? e.message : String(e)
+  }
+}
+
+/**
+ * Status of a client while global prompts are off: configured when its Duet MCP entry
+ * is in place (`mcpOk`) and its prompt paths need nothing (`problems` is empty).
+ * The card lists the MCP files, and a prompt path only while it still needs something:
+ * a ticked prompt path would read as a deployed prompt.
+ */
+function promptOffStatus(
+  client: { id: string; name: string },
+  duetDataPath: string,
+  check: {
+    problems: (string | null)[]
+    mcpOk: boolean
+    mcpFiles: AgentCheckedFile[]
+    promptFiles: AgentCheckedFile[]
+  },
+  issues?: AgentIssue[]
+): AgentInfo {
+  const { mcpOk } = check
+  const checkedFiles = [...check.promptFiles.filter((f) => !f.ok), ...check.mcpFiles]
+  const problems = [...new Set(check.problems.filter((p): p is string => p !== null))]
+  if (problems.length > 0 || !mcpOk) {
+    return {
+      ...client,
+      status: 'needs_setup',
+      details: problems.length > 0 ? problems.join(' ') : 'Duet MCP is not configured.',
+      checkedFiles,
+      issues
+    }
+  }
+  const version = readDeployedVersion(duetDataPath)
+  return {
+    ...client,
+    status: issues ? 'needs_setup' : 'configured',
+    details: issues ? 'Конфигурация настроена, но есть проблемы' : GLOBAL_PROMPT_OFF_DETAILS,
+    version: version ?? undefined,
+    checkedFiles,
+    issues
+  }
 }
 
 // =============================================================================

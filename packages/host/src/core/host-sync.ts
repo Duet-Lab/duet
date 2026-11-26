@@ -31,9 +31,15 @@ export interface HostSyncDeps {
   readPort: () => number
   readDeployedVersion: (duetDataPath: string) => string | null
   readCachedScan: (duetDataPath: string) => ScanResult | null
+  /** The "Do Not Deploy Global Prompts" option from the shared settings. */
+  readDoNotDeployGlobalPrompts: () => boolean
   detectAgents: DetectAgents
   /** Configure all clients (`configureAllAgents`); may run long (HTTP merge, file writes). */
-  configureAgents: (duetDataPath: string, port: number) => Promise<AgentInfo[]>
+  configureAgents: (
+    duetDataPath: string,
+    port: number,
+    doNotDeployGlobalPrompts: boolean
+  ) => Promise<AgentInfo[]>
   /** Send a payload to every open window. */
   publish: (channel: string, payload: unknown) => void
   updateTray: (status: AppStatus, severity: Severity | null) => void
@@ -86,7 +92,8 @@ export const createHostSync = (deps: HostSyncDeps): HostSync => {
       return {
         duetDataPath: appState.duetDataPath,
         port: deps.readPort(),
-        version: deps.readDeployedVersion(appState.duetDataPath)
+        version: deps.readDeployedVersion(appState.duetDataPath),
+        doNotDeployGlobalPrompts: deps.readDoNotDeployGlobalPrompts()
       }
     } catch {
       // Port not configured yet: agent status cannot be determined.
@@ -140,14 +147,20 @@ export const createHostSync = (deps: HostSyncDeps): HostSync => {
     },
 
     configureAgents: async (duetDataPath, port) => {
-      // VERSION is read now, right before the operation: a deploy that preceded it has
-      // already written the new one, and nothing between here and the call can change it.
+      // VERSION and the option are read now, right before the operation: a deploy that
+      // preceded it has already written the new VERSION. If the option changes while the
+      // operation runs, `record` sees different inputs and marks the result stale.
       const startedWith: AgentInputs = {
         duetDataPath,
         port,
-        version: deps.readDeployedVersion(duetDataPath)
+        version: deps.readDeployedVersion(duetDataPath),
+        doNotDeployGlobalPrompts: deps.readDoNotDeployGlobalPrompts()
       }
-      const result = await deps.configureAgents(duetDataPath, port)
+      const result = await deps.configureAgents(
+        duetDataPath,
+        port,
+        startedWith.doNotDeployGlobalPrompts
+      )
       agents.record(startedWith, result, inputsFor(lastAppState))
       return result
     }

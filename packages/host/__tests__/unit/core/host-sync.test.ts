@@ -16,6 +16,7 @@ const readyState = (duetDataPath = '/data'): AppState => ({
   machine: 'mac',
   userName: 'Andrei',
   userNameError: null,
+  doNotDeployGlobalPrompts: true,
   pathExists: true,
   deployChannel: 'prod',
   pythonPath: '/usr/bin/python3',
@@ -72,6 +73,7 @@ describe('host sync', () => {
       readPort: () => 19680,
       readDeployedVersion: () => '0.1.28',
       readCachedScan: (path: string) => scans[path] ?? null,
+      readDoNotDeployGlobalPrompts: () => true,
       detectAgents: vi.fn(() => detected),
       configureAgents: vi.fn(),
       publish: vi.fn(),
@@ -169,7 +171,7 @@ describe('host sync', () => {
     sync.recompute(input(readyState('/b')))
     sync.recompute(input(readyState('/b')))
     expect(deps.detectAgents).toHaveBeenCalledOnce()
-    expect(deps.detectAgents).toHaveBeenCalledWith('/b', 19680)
+    expect(deps.detectAgents).toHaveBeenCalledWith('/b', 19680, true)
     expect(sync.getAgents()).toEqual(agents('needs_setup'))
   })
 
@@ -184,7 +186,7 @@ describe('host sync', () => {
     detected = agents('needs_setup')
 
     await sync.configureAgents('/data', 19680)
-    expect(deps.configureAgents).toHaveBeenCalledWith('/data', 19680)
+    expect(deps.configureAgents).toHaveBeenCalledWith('/data', 19680, true)
     sync.recompute(input(readyState('/b')))
     expect(deps.detectAgents).toHaveBeenCalledOnce()
     expect(sync.getAgents()).toEqual(agents('needs_setup'))
@@ -204,6 +206,29 @@ describe('host sync', () => {
     sync.recompute(input())
     expect(deps.detectAgents).not.toHaveBeenCalled()
     expect(sync.getAgents()).toEqual(agents('needs_setup'))
+  })
+
+  it('detects again, without configuring, when the global prompts option changes', () => {
+    let doNotDeploy = true
+    deps.readDoNotDeployGlobalPrompts = () => doNotDeploy
+    const sync = createHostSync(deps)
+    sync.recompute(input())
+    doNotDeploy = false
+    sync.recompute(input())
+    expect(deps.detectAgents).toHaveBeenCalledTimes(2)
+    expect(deps.detectAgents).toHaveBeenLastCalledWith('/data', 19680, false)
+    expect(deps.configureAgents).not.toHaveBeenCalled()
+  })
+
+  it('configures with the option read when the configure starts', async () => {
+    let doNotDeploy = false
+    deps.readDoNotDeployGlobalPrompts = () => doNotDeploy
+    const sync = createHostSync(deps)
+    sync.recompute(input())
+    deps.configureAgents.mockResolvedValue(agents('configured'))
+    doNotDeploy = true
+    await sync.configureAgents('/data', 19680)
+    expect(deps.configureAgents).toHaveBeenCalledWith('/data', 19680, true)
   })
 
   it('does not detect agents or compute settings severity before the port is configured', () => {

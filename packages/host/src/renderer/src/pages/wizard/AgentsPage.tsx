@@ -4,6 +4,10 @@
  * The page keeps no copy of the status and never detects on its own: main owns the status
  * (core/host-sync.ts) and App passes it down. The "Check" button is the only way to see
  * client edits made outside Host.
+ *
+ * The "Do Not Deploy Global Prompts" checkbox only saves the option (shared settings.json);
+ * clients change on the next configure ("Настроить все", startup or post-deploy), because a
+ * prompt change reaches every running session.
  */
 import { useState } from 'react'
 import { Button } from '@renderer/components/ui/button'
@@ -24,11 +28,31 @@ import type { AgentInfo, AgentIssue } from '../../../../preload/index.d'
 interface WizardAgentsPageProps {
   /** Status stored by main; null until Host has determined it. */
   agents: AgentInfo[] | null
+  /** The "Do Not Deploy Global Prompts" option from AppState. */
+  doNotDeployGlobalPrompts: boolean
 }
 
-export function WizardAgentsPage({ agents }: WizardAgentsPageProps): React.ReactElement {
+export function WizardAgentsPage({
+  agents,
+  doNotDeployGlobalPrompts
+}: WizardAgentsPageProps): React.ReactElement {
   const [configuring, setConfiguring] = useState(false)
   const [checking, setChecking] = useState(false)
+  const [savingOption, setSavingOption] = useState(false)
+  const [optionError, setOptionError] = useState<string | null>(null)
+
+  // The checkbox follows AppState: main pushes the saved value back after the write.
+  const handleOptionChange = async (value: boolean): Promise<void> => {
+    setSavingOption(true)
+    setOptionError(null)
+    try {
+      await window.api.setDoNotDeployGlobalPrompts(value)
+    } catch (e) {
+      setOptionError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setSavingOption(false)
+    }
+  }
 
   // Each action updates the status in main, which pushes the new status back through App.
   const handleConfigure = async (): Promise<void> => {
@@ -89,6 +113,40 @@ export function WizardAgentsPage({ agents }: WizardAgentsPageProps): React.React
           </div>
         )}
 
+        <div className="flex items-start gap-2">
+          <input
+            id="do-not-deploy-global-prompts"
+            type="checkbox"
+            checked={doNotDeployGlobalPrompts}
+            onChange={(event) => void handleOptionChange(event.target.checked)}
+            disabled={savingOption || configuring}
+            className="mt-0.5 h-4 w-4 accent-primary"
+          />
+          <div className="min-w-0">
+            <label
+              htmlFor="do-not-deploy-global-prompts"
+              className="text-sm font-medium text-foreground"
+            >
+              Do Not Deploy Global Prompts
+            </label>
+            <p className="text-xs text-muted-foreground">
+              Clients get only the Duet MCP server, and the prompts Duet put into their home folders
+              (such as{' '}
+              <code className="text-[11px] bg-muted px-1 rounded">~/.gemini/GEMINI.md</code>) are
+              removed. A workspace&apos;s own{' '}
+              <code className="text-[11px] bg-muted px-1 rounded">system_prompt</code> is
+              unaffected. Applied the next time Duet configures the clients: on &ldquo;Настроить
+              все&rdquo;, or automatically after a backend deploy and during initial setup at
+              startup.
+            </p>
+            {optionError && (
+              <p role="alert" className="text-xs text-red-500 mt-1 break-words">
+                Cannot save the option: {optionError}
+              </p>
+            )}
+          </div>
+        </div>
+
         {hasFoundAgents && (
           <Button className="w-full" onClick={handleConfigure} disabled={configuring}>
             {configuring ? (
@@ -127,6 +185,12 @@ export function WizardAgentsPage({ agents }: WizardAgentsPageProps): React.React
       {/* Help */}
       <div className="bg-card rounded-xl border border-border p-6">
         <h3 className="text-sm font-medium text-foreground mb-2">Что настраивается?</h3>
+        {doNotDeployGlobalPrompts && (
+          <p className="text-xs text-muted-foreground mb-2">
+            Do Not Deploy Global Prompts is on: of the items below, only the Duet MCP server is
+            configured, and no client gets a platform prompt.
+          </p>
+        )}
         <ul className="text-xs text-muted-foreground space-y-1">
           <li>
             <strong>Claude Code:</strong> the{' '}

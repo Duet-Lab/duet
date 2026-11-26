@@ -6,6 +6,7 @@ const inputs = (overrides: Partial<AgentInputs> = {}): AgentInputs => ({
   duetDataPath: '/data',
   port: 19680,
   version: '0.1.28',
+  doNotDeployGlobalPrompts: true,
   ...overrides
 })
 
@@ -28,14 +29,20 @@ describe('agent status store', () => {
   it.each([
     ['port', { port: 19681 }],
     ['backend VERSION', { version: '0.1.29' }],
-    ['DuetData path', { duetDataPath: '/other' }]
+    ['DuetData path', { duetDataPath: '/other' }],
+    ['Do Not Deploy Global Prompts option', { doNotDeployGlobalPrompts: false }]
   ])('detects again when the %s changes', (_name, change) => {
     const detect = vi.fn(() => agent('configured'))
     const store = createAgentStatusStore(detect)
     store.ensureFresh(inputs())
     store.ensureFresh(inputs(change))
     expect(detect).toHaveBeenCalledTimes(2)
-    expect(detect).toHaveBeenLastCalledWith(inputs(change).duetDataPath, inputs(change).port)
+    const next = inputs(change)
+    expect(detect).toHaveBeenLastCalledWith(
+      next.duetDataPath,
+      next.port,
+      next.doNotDeployGlobalPrompts
+    )
   })
 
   it('refresh detects even when the inputs are unchanged', () => {
@@ -66,7 +73,7 @@ describe('agent status store', () => {
     store.ensureFresh(after)
     store.ensureFresh(after)
     expect(detect).toHaveBeenCalledOnce()
-    expect(detect).toHaveBeenCalledWith('/other', 19680)
+    expect(detect).toHaveBeenCalledWith('/other', 19680, true)
     expect(store.get()).toEqual(agent('needs_setup'))
   })
 

@@ -14,7 +14,8 @@ import {
   setMachineConfigKey,
   ensureConfigDefaults,
   isValidMachineName,
-  saveUserName
+  saveUserName,
+  saveDoNotDeployGlobalPrompts
 } from '../core/config'
 import {
   resolveDeployStatus,
@@ -245,6 +246,17 @@ export const setupIpcHandlers = (context: IpcHandlersContext): void => {
     const critical = context.getMigrationStatus().critical
     if (critical) throw new Error(`Cannot save user name: ${critical.description}`)
     saveUserName(name)
+    context.updateAppState()
+    return context.getAppState()
+  })
+
+  // Saves the option only; clients change on the next configure: "Настроить все", the
+  // configure after a backend deploy, or the startup one.
+  ipcMain.handle('config:set-do-not-deploy-global-prompts', (_event, value: unknown) => {
+    const critical = context.getMigrationStatus().critical
+    if (critical)
+      throw new Error(`Cannot save Do Not Deploy Global Prompts: ${critical.description}`)
+    saveDoNotDeployGlobalPrompts(value)
     context.updateAppState()
     return context.getAppState()
   })

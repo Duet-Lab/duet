@@ -12,7 +12,7 @@ This package supplies the shared Duet session prompt. These are product sources,
 
 ## Delivery
 
-Backend's `instructions.py` builds `DuetData/duet.md` from `duet-core.md`. Host deploys that single platform prompt to supported AI clients; Claude Code uses the `duet-core` output style. Backend separately deploys skills and optional system-prompt overrides from `context.json`. Workspace rules and knowledge stay in `INDEX.md` and its linked files; `orientation` tells the agent to read them. There are no workspace-level instruction templates or generated `CLAUDE.md`, `AGENTS.md`, or `gemini.md` files.
+Backend's `instructions.py` builds `DuetData/duet.md` from `duet-core.md`. Host deploys that single platform prompt to supported AI clients, unless the "Do Not Deploy Global Prompts" option in Host is on, which it is by default; Claude Code uses the `duet-core` output style. Backend separately deploys skills and optional system-prompt overrides from `context.json`. Workspace rules and knowledge stay in `INDEX.md` and its linked files; `orientation` tells the agent to read them. There are no workspace-level instruction templates or generated `CLAUDE.md`, `AGENTS.md`, or `gemini.md` files.
 
 Production packaging and DEV deployment copy the Markdown sources next to Backend, excluding this README. There is no agent registry, core insertion marker, or role-specific prompt generation.
 

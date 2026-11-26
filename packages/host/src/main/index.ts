@@ -22,6 +22,7 @@ import { checkAppState, createInitialState, type AppState } from '../core/app-st
 import {
   getConfigFile,
   readPort,
+  readDoNotDeployGlobalPrompts,
   readMachineConfig,
   readPointerStrict,
   isValidMachineName
@@ -90,6 +91,7 @@ const hostSync = createHostSync({
   readPort,
   readDeployedVersion,
   readCachedScan,
+  readDoNotDeployGlobalPrompts,
   detectAgents,
   configureAgents: configureAllAgents,
   publish: publishToWindows,

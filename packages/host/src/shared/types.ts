@@ -40,6 +40,8 @@ export interface AppState {
   userName: string
   /** Rule violation of the stored `user_name`, when present but invalid; null otherwise. */
   userNameError: string | null
+  /** The "Do Not Deploy Global Prompts" option (`settings.json`); true when absent. */
+  doNotDeployGlobalPrompts: boolean
   pathExists: boolean
   deployChannel: DeployChannel
   /** Python interpreter path from machine.json (null if not configured). */

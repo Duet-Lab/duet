@@ -2,7 +2,7 @@
  * Agent status store: the single owner of the last known AI-client status.
  *
  * The status is recomputed only when Host-owned inputs change (DuetData path, backend port,
- * deployed backend VERSION), when Host configures or fixes clients itself, or when the user
+ * deployed backend VERSION, the "Do Not Deploy Global Prompts" option), when Host configures or fixes clients itself, or when the user
  * asks for a check. Edits made to client files outside Host are seen only on an explicit
  * check: watching them is a deliberate non-goal.
  *
@@ -20,9 +20,15 @@ export interface AgentInputs {
   duetDataPath: string
   port: number
   version: string | null
+  /** The option decides what detection expects: a deployed prompt, or none left. */
+  doNotDeployGlobalPrompts: boolean
 }
 
-export type DetectAgents = (duetDataPath: string, port: number) => AgentInfo[]
+export type DetectAgents = (
+  duetDataPath: string,
+  port: number,
+  doNotDeployGlobalPrompts: boolean
+) => AgentInfo[]
 
 export interface AgentStatusStore {
   /** Last known status; null until the first detection. */
@@ -40,11 +46,19 @@ export interface AgentStatusStore {
 }
 
 export const agentInputsKey = (inputs: AgentInputs): string =>
-  JSON.stringify([inputs.duetDataPath, inputs.port, inputs.version])
+  JSON.stringify([
+    inputs.duetDataPath,
+    inputs.port,
+    inputs.version,
+    inputs.doNotDeployGlobalPrompts
+  ])
 
 export const createAgentStatusStore = (detect: DetectAgents): AgentStatusStore => {
   let status: AgentInfo[] | null = null
   let statusKey: string | null = null
+
+  const detectFor = (inputs: AgentInputs): AgentInfo[] =>
+    detect(inputs.duetDataPath, inputs.port, inputs.doNotDeployGlobalPrompts)
 
   const store = (inputs: AgentInputs, result: AgentInfo[]): AgentInfo[] => {
     status = result
@@ -57,10 +71,10 @@ export const createAgentStatusStore = (detect: DetectAgents): AgentStatusStore =
 
     ensureFresh: (inputs) => {
       if (status !== null && statusKey === agentInputsKey(inputs)) return status
-      return store(inputs, detect(inputs.duetDataPath, inputs.port))
+      return store(inputs, detectFor(inputs))
     },
 
-    refresh: (inputs) => store(inputs, detect(inputs.duetDataPath, inputs.port)),
+    refresh: (inputs) => store(inputs, detectFor(inputs)),
 
     record: (startedWith, result, current) => {
       if (current !== null && agentInputsKey(current) === agentInputsKey(startedWith)) {

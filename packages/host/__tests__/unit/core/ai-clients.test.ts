@@ -1,7 +1,17 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { existsSync, mkdirSync, writeFileSync, readFileSync, statSync, utimesSync } from 'fs'
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+  readFileSync,
+  statSync,
+  utimesSync
+} from 'fs'
 import { join } from 'path'
-import { stringify as stringifyToml } from 'smol-toml'
+import { parse as parseToml, stringify as stringifyToml } from 'smol-toml'
 import { createTestContext, type TestContext } from '../../helpers'
 import { venvPythonPath } from '../../../src/core/backend'
 
@@ -35,6 +45,10 @@ import {
 // Test port for MCP URL
 const TEST_PORT = 19680
 const MCP_URL = `http://127.0.0.1:${TEST_PORT}/mcp`
+
+// Values of the `doNotDeployGlobalPrompts` argument.
+const DEPLOY_GLOBAL_PROMPTS = false
+const WITHDRAW_GLOBAL_PROMPTS = true
 
 // Thin session prompt written to DuetData/duet.md (output-style + Codex/Antigravity body).
 const SESSION_BODY = '# Duet session prompt\ncore-platform-instructions'
@@ -131,7 +145,7 @@ describe('core/ai-clients', () => {
 
   describe('detectAgents', () => {
     it('returns not_found when no agents installed', () => {
-      const agents = detectAgents(ctx.duetDataDir, TEST_PORT)
+      const agents = detectAgents(ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
 
       expect(agents).toHaveLength(6)
       expect(agents[0]).toMatchObject({ id: 'claude-code', status: 'not_found' })
@@ -144,19 +158,19 @@ describe('core/ai-clients', () => {
 
     it('returns needs_setup when ~/.claude exists but not configured', () => {
       mkdirSync(join(homeDir, '.claude'), { recursive: true })
-      const agents = detectAgents(ctx.duetDataDir, TEST_PORT)
+      const agents = detectAgents(ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
       expect(agents[0]).toMatchObject({ id: 'claude-code', status: 'needs_setup' })
     })
 
     it('returns needs_setup when ~/.codex exists but not configured', () => {
       mkdirSync(join(homeDir, '.codex'), { recursive: true })
-      const agents = detectAgents(ctx.duetDataDir, TEST_PORT)
+      const agents = detectAgents(ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
       expect(agents[1]).toMatchObject({ id: 'codex', status: 'needs_setup' })
     })
 
     it('returns needs_setup when ~/.gemini exists but not configured', () => {
       mkdirSync(join(homeDir, '.gemini'), { recursive: true })
-      const agents = detectAgents(ctx.duetDataDir, TEST_PORT)
+      const agents = detectAgents(ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
       expect(agents[2]).toMatchObject({ id: 'antigravity', status: 'needs_setup' })
     })
 
@@ -165,7 +179,7 @@ describe('core/ai-clients', () => {
       mkdirSync(customCodexDir, { recursive: true })
       process.env.CODEX_HOME = customCodexDir
 
-      const agents = detectAgents(ctx.duetDataDir, TEST_PORT)
+      const agents = detectAgents(ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
       expect(agents[1]).toMatchObject({ id: 'codex', status: 'needs_setup' })
     })
 
@@ -174,13 +188,13 @@ describe('core/ai-clients', () => {
       mkdirSync(customGeminiDir, { recursive: true })
       process.env.GEMINI_HOME = customGeminiDir
 
-      const agents = detectAgents(ctx.duetDataDir, TEST_PORT)
+      const agents = detectAgents(ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
       expect(agents[2]).toMatchObject({ id: 'antigravity', status: 'needs_setup' })
     })
 
     it('returns needs_setup when ~/.kimi-code exists but not configured', () => {
       mkdirSync(join(homeDir, '.kimi-code'), { recursive: true })
-      const agents = detectAgents(ctx.duetDataDir, TEST_PORT)
+      const agents = detectAgents(ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
       expect(agents[3]).toMatchObject({ id: 'kimi', status: 'needs_setup' })
     })
 
@@ -189,7 +203,7 @@ describe('core/ai-clients', () => {
       mkdirSync(customKimiDir, { recursive: true })
       process.env.KIMI_CODE_HOME = customKimiDir
 
-      const agents = detectAgents(ctx.duetDataDir, TEST_PORT)
+      const agents = detectAgents(ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
       expect(agents[3]).toMatchObject({ id: 'kimi', status: 'needs_setup' })
     })
 
@@ -215,7 +229,7 @@ describe('core/ai-clients', () => {
         JSON.stringify({ mcpServers: { duet: { type: 'http', url: MCP_URL } } })
       )
 
-      const agents = detectAgents(ctx.duetDataDir, TEST_PORT)
+      const agents = detectAgents(ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
 
       expect(agents[0]).toMatchObject({ id: 'claude-code', status: 'configured' })
       expect(agents[0].checkedFiles).toBeDefined()
@@ -248,7 +262,7 @@ describe('core/ai-clients', () => {
         JSON.stringify({ mcpServers: { duet: { type: 'http', url: MCP_URL } } })
       )
 
-      const agents = detectAgents(ctx.duetDataDir, TEST_PORT)
+      const agents = detectAgents(ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
       const claude = agents[0]
       expect(claude.status).toBe('needs_setup')
       const styleFile = claude.checkedFiles!.find((f) =>
@@ -265,7 +279,7 @@ describe('core/ai-clients', () => {
         JSON.stringify({ mcpServers: { duet: { type: 'http', url: MCP_URL } } })
       )
 
-      const agents = detectAgents(ctx.duetDataDir, TEST_PORT)
+      const agents = detectAgents(ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
       expect(agents[0]).toMatchObject({ id: 'claude-code', status: 'needs_setup' })
       expect(agents[0].details).toContain('MCP настроен')
     })
@@ -285,7 +299,7 @@ describe('core/ai-clients', () => {
         }) + '\n'
       )
 
-      const agents = detectAgents(ctx.duetDataDir, TEST_PORT)
+      const agents = detectAgents(ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
       expect(agents[1]).toMatchObject({ id: 'codex', status: 'configured' })
     })
 
@@ -299,7 +313,7 @@ describe('core/ai-clients', () => {
         stringifyToml({ mcp_servers: { duet: { url: MCP_URL } } }) + '\n'
       )
 
-      const agents = detectAgents(ctx.duetDataDir, TEST_PORT)
+      const agents = detectAgents(ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
       expect(agents[1]).toMatchObject({ id: 'codex', status: 'needs_setup' })
       expect(agents[1].details).toContain('MCP настроен')
     })
@@ -315,7 +329,7 @@ describe('core/ai-clients', () => {
         JSON.stringify({ mcpServers: { duet: { type: 'http', serverURL: MCP_URL } } })
       )
 
-      const agents = detectAgents(ctx.duetDataDir, TEST_PORT)
+      const agents = detectAgents(ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
       expect(agents[2]).toMatchObject({ id: 'antigravity', status: 'configured' })
       expect(agents[2].checkedFiles).toBeDefined()
       expect(agents[2].checkedFiles!.every((f) => f.ok)).toBe(true)
@@ -332,7 +346,7 @@ describe('core/ai-clients', () => {
         JSON.stringify({ mcpServers: { duet: { url: MCP_URL } } })
       )
 
-      const agents = detectAgents(ctx.duetDataDir, TEST_PORT)
+      const agents = detectAgents(ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
       expect(agents[3]).toMatchObject({ id: 'kimi', status: 'configured' })
       expect(agents[3].checkedFiles).toBeDefined()
       expect(agents[3].checkedFiles!.every((f) => f.ok)).toBe(true)
@@ -348,7 +362,7 @@ describe('core/ai-clients', () => {
         JSON.stringify({ mcpServers: { duet: { url: MCP_URL } } })
       )
 
-      const agents = detectAgents(ctx.duetDataDir, TEST_PORT)
+      const agents = detectAgents(ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
       expect(agents[3]).toMatchObject({ id: 'kimi', status: 'needs_setup' })
       expect(agents[3].details).toContain('MCP настроен')
     })
@@ -365,21 +379,21 @@ describe('core/ai-clients', () => {
       // First configure. configureAllAgents now triggers a merge first (HTTP); no
       // backend in tests → triggerMerge degrades gracefully and the pre-seeded
       // duet-*.md files on disk are used as-is.
-      const r1 = await configureAllAgents(ctx.duetDataDir, TEST_PORT)
+      const r1 = await configureAllAgents(ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
       expect(r1[0].status).toBe('configured')
       expect(r1[1].status).toBe('configured')
       expect(r1[2].status).toBe('configured')
       expect(r1[3].status).toBe('configured')
 
       // Second configure (idempotency)
-      const r2 = await configureAllAgents(ctx.duetDataDir, TEST_PORT)
+      const r2 = await configureAllAgents(ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
       expect(r2[0].status).toBe('configured')
       expect(r2[1].status).toBe('configured')
       expect(r2[2].status).toBe('configured')
       expect(r2[3].status).toBe('configured')
 
       // Detect agrees
-      const detect = detectAgents(ctx.duetDataDir, TEST_PORT)
+      const detect = detectAgents(ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
       expect(detect[0].status).toBe('configured')
       expect(detect[1].status).toBe('configured')
       expect(detect[2].status).toBe('configured')
@@ -391,7 +405,7 @@ describe('core/ai-clients', () => {
       // No DuetData/duet-*.md files
 
       mkdirSync(join(homeDir, '.claude'), { recursive: true })
-      const agents = detectAgents(ctx.duetDataDir, TEST_PORT)
+      const agents = detectAgents(ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
       expect(agents[0].status).toBe('needs_setup')
       // Should not crash
     })
@@ -414,9 +428,9 @@ describe('core/ai-clients', () => {
         JSON.stringify({ outputStyle: name, permissions: { allow: ['Read'] } })
       )
 
-      expect(configureClaudeCode(SESSION_BODY, ctx.duetDataDir, TEST_PORT).status).toBe(
-        'configured'
-      )
+      expect(
+        configureClaudeCode(SESSION_BODY, ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS).status
+      ).toBe('configured')
       expect(existsSync(previous)).toBe(false)
       expect(readFileSync(join(styles, 'duet-core.md'), 'utf-8')).toBe(
         expectedOutputStyleFrontmatter() + SESSION_BODY
@@ -425,15 +439,17 @@ describe('core/ai-clients', () => {
         outputStyle: 'duet-core',
         permissions: { allow: ['Read'] }
       })
-      expect(detectAgents(ctx.duetDataDir, TEST_PORT)[0].status).toBe('configured')
+      expect(detectAgents(ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)[0].status).toBe(
+        'configured'
+      )
       expect(cleanupLegacyClaudeFiles(ctx.duetDataDir)).toEqual({ removed: [], failed: [] })
     })
 
     it('writes the shared style without creating a custom agent directory', () => {
       mkdirSync(join(homeDir, '.claude'), { recursive: true })
-      expect(configureClaudeCode(SESSION_BODY, ctx.duetDataDir, TEST_PORT).status).toBe(
-        'configured'
-      )
+      expect(
+        configureClaudeCode(SESSION_BODY, ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS).status
+      ).toBe('configured')
       expect(readFileSync(join(homeDir, '.claude', 'output-styles', 'duet-core.md'), 'utf-8')).toBe(
         expectedOutputStyleFrontmatter() + SESSION_BODY
       )
@@ -441,7 +457,7 @@ describe('core/ai-clients', () => {
     })
 
     it('returns not_found when ~/.claude does not exist', () => {
-      const result = configureClaudeCode(null, ctx.duetDataDir, TEST_PORT)
+      const result = configureClaudeCode(null, ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
 
       expect(result.status).toBe('not_found')
       expect(result.id).toBe('claude-code')
@@ -450,7 +466,7 @@ describe('core/ai-clients', () => {
     it('returns needs_setup when merged content is null', () => {
       mkdirSync(join(homeDir, '.claude'), { recursive: true })
 
-      const result = configureClaudeCode(null, ctx.duetDataDir, TEST_PORT)
+      const result = configureClaudeCode(null, ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
 
       expect(result.status).toBe('needs_setup')
       expect(result.details).toContain('not been generated')
@@ -470,7 +486,7 @@ describe('core/ai-clients', () => {
         JSON.stringify({ outputStyle: 'Duet', permissions: { allow: ['Edit'] } })
       )
 
-      configureClaudeCode(SESSION_BODY, ctx.duetDataDir, TEST_PORT)
+      configureClaudeCode(SESSION_BODY, ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
 
       const config = JSON.parse(readFileSync(join(homeDir, '.claude', 'settings.json'), 'utf-8'))
       expect(config.outputStyle).toBe('duet-core')
@@ -481,7 +497,7 @@ describe('core/ai-clients', () => {
     it('writes outputStyle "duet-core" to ~/.claude/settings.json', () => {
       mkdirSync(join(homeDir, '.claude'), { recursive: true })
 
-      configureClaudeCode(SESSION_BODY, ctx.duetDataDir, TEST_PORT)
+      configureClaudeCode(SESSION_BODY, ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
 
       const settingsPath = join(homeDir, '.claude', 'settings.json')
       expect(existsSync(settingsPath)).toBe(true)
@@ -496,7 +512,7 @@ describe('core/ai-clients', () => {
         JSON.stringify({ permissions: { allow: ['Edit'] } })
       )
 
-      configureClaudeCode(SESSION_BODY, ctx.duetDataDir, TEST_PORT)
+      configureClaudeCode(SESSION_BODY, ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
 
       const config = JSON.parse(readFileSync(join(homeDir, '.claude', 'settings.json'), 'utf-8'))
       expect(config.outputStyle).toBe('duet-core')
@@ -506,7 +522,7 @@ describe('core/ai-clients', () => {
     it('writes HTTP MCP config to ~/.claude.json', () => {
       mkdirSync(join(homeDir, '.claude'), { recursive: true })
 
-      configureClaudeCode(SESSION_BODY, ctx.duetDataDir, TEST_PORT)
+      configureClaudeCode(SESSION_BODY, ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
 
       const claudeJsonPath = join(homeDir, '.claude.json')
       expect(existsSync(claudeJsonPath)).toBe(true)
@@ -528,7 +544,7 @@ describe('core/ai-clients', () => {
         })
       )
 
-      configureClaudeCode(SESSION_BODY, ctx.duetDataDir, TEST_PORT)
+      configureClaudeCode(SESSION_BODY, ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
 
       const config = JSON.parse(readFileSync(claudeJsonPath, 'utf-8'))
       expect(config.mcpServers['ai-kit']).toBeDefined()
@@ -546,7 +562,7 @@ describe('core/ai-clients', () => {
         })
       )
 
-      configureClaudeCode(SESSION_BODY, ctx.duetDataDir, TEST_PORT)
+      configureClaudeCode(SESSION_BODY, ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
 
       const config = JSON.parse(readFileSync(claudeJsonPath, 'utf-8'))
       expect(config.existingKey).toBe('keep-me')
@@ -558,7 +574,12 @@ describe('core/ai-clients', () => {
       mkdirSync(join(homeDir, '.claude'), { recursive: true })
       writeFileSync(join(homeDir, '.claude.json'), 'not json {{{')
 
-      const result = configureClaudeCode(SESSION_BODY, ctx.duetDataDir, TEST_PORT)
+      const result = configureClaudeCode(
+        SESSION_BODY,
+        ctx.duetDataDir,
+        TEST_PORT,
+        DEPLOY_GLOBAL_PROMPTS
+      )
 
       expect(result.status).toBe('configured')
       const config = JSON.parse(readFileSync(join(homeDir, '.claude.json'), 'utf-8'))
@@ -575,7 +596,7 @@ describe('core/ai-clients', () => {
       const legacyStyle = join(homeDir, '.claude', 'output-styles', 'duet.md')
       writeFileSync(legacyStyle, '# legacy')
 
-      const result = configureClaudeCode(null, ctx.duetDataDir, TEST_PORT)
+      const result = configureClaudeCode(null, ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
       expect(result.status).toBe('needs_setup')
       // Legacy preserved — uborka must not run on partial migration
       expect(existsSync(legacyStyle)).toBe(true)
@@ -587,7 +608,7 @@ describe('core/ai-clients', () => {
       const userVizir = join(homeDir, '.claude', 'agents', 'vizir.md')
       writeFileSync(userVizir, '# user content — keep me')
 
-      configureClaudeCode(SESSION_BODY, ctx.duetDataDir, TEST_PORT)
+      configureClaudeCode(SESSION_BODY, ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
 
       expect(existsSync(userVizir)).toBe(true)
       expect(readFileSync(userVizir, 'utf-8')).toBe('# user content — keep me')
@@ -600,7 +621,7 @@ describe('core/ai-clients', () => {
 
   describe('configureCodex', () => {
     it('returns not_found when ~/.codex does not exist', () => {
-      const result = configureCodex(null, ctx.duetDataDir, TEST_PORT)
+      const result = configureCodex(null, ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
 
       expect(result.status).toBe('not_found')
       expect(result.id).toBe('codex')
@@ -609,7 +630,7 @@ describe('core/ai-clients', () => {
     it('returns needs_setup when session prompt is null', () => {
       mkdirSync(join(homeDir, '.codex'), { recursive: true })
 
-      const result = configureCodex(null, ctx.duetDataDir, TEST_PORT)
+      const result = configureCodex(null, ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
 
       expect(result.status).toBe('needs_setup')
       expect(result.details).toContain('не сгенерированы')
@@ -624,7 +645,7 @@ describe('core/ai-clients', () => {
     it('configures config.toml and writes instructions when ~/.codex exists', () => {
       mkdirSync(join(homeDir, '.codex'), { recursive: true })
 
-      const result = configureCodex(SESSION_BODY, ctx.duetDataDir, TEST_PORT)
+      const result = configureCodex(SESSION_BODY, ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
 
       expect(result.status).toBe('configured')
 
@@ -643,7 +664,7 @@ describe('core/ai-clients', () => {
     it('adds HTTP MCP section to config.toml', () => {
       mkdirSync(join(homeDir, '.codex'), { recursive: true })
 
-      configureCodex(SESSION_BODY, ctx.duetDataDir, TEST_PORT)
+      configureCodex(SESSION_BODY, ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
 
       const content = readFileSync(join(homeDir, '.codex', 'config.toml'), 'utf-8')
       expect(content).toContain('[mcp_servers.duet]')
@@ -655,7 +676,7 @@ describe('core/ai-clients', () => {
       mkdirSync(codexDir, { recursive: true })
       writeFileSync(join(codexDir, 'config.toml'), 'model = "o3"\n')
 
-      configureCodex(SESSION_BODY, ctx.duetDataDir, TEST_PORT)
+      configureCodex(SESSION_BODY, ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
 
       const content = readFileSync(join(codexDir, 'config.toml'), 'utf-8')
       expect(content).toContain('model = "o3"')
@@ -668,7 +689,7 @@ describe('core/ai-clients', () => {
       mkdirSync(codexDir, { recursive: true })
       writeFileSync(join(codexDir, 'config.toml'), 'model_instructions_file = "/old/path"\n')
 
-      configureCodex(SESSION_BODY, ctx.duetDataDir, TEST_PORT)
+      configureCodex(SESSION_BODY, ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
 
       const content = readFileSync(join(codexDir, 'config.toml'), 'utf-8')
       expect(content).not.toContain('/old/path')
@@ -683,7 +704,7 @@ describe('core/ai-clients', () => {
         '[mcp_servers.duet]\ncommand = "old-command"\nargs = ["old"]\n'
       )
 
-      configureCodex(SESSION_BODY, ctx.duetDataDir, TEST_PORT)
+      configureCodex(SESSION_BODY, ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
 
       const content = readFileSync(join(codexDir, 'config.toml'), 'utf-8')
       expect(content).not.toContain('old-command')
@@ -698,7 +719,7 @@ describe('core/ai-clients', () => {
         'model = "o3"\n\n[mcp.duet]\ncommand = "old-command"\nargs = ["old"]\n'
       )
 
-      configureCodex(SESSION_BODY, ctx.duetDataDir, TEST_PORT)
+      configureCodex(SESSION_BODY, ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
 
       const content = readFileSync(join(codexDir, 'config.toml'), 'utf-8')
       expect(content).not.toContain('[mcp.duet]')
@@ -712,7 +733,7 @@ describe('core/ai-clients', () => {
       mkdirSync(codexDir, { recursive: true })
       writeFileSync(join(codexDir, 'config.toml'), '[mcp_servers.other]\ncommand = "other-cmd"\n')
 
-      configureCodex(SESSION_BODY, ctx.duetDataDir, TEST_PORT)
+      configureCodex(SESSION_BODY, ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
 
       const content = readFileSync(join(codexDir, 'config.toml'), 'utf-8')
       expect(content).toContain('[mcp_servers.duet]')
@@ -729,7 +750,7 @@ describe('core/ai-clients', () => {
         '[mcp_servers.duet]\ncommand = "old"\nargs = ["old-server.js", "--data-dir", "/old/path"]\n\n[mcp_servers.other]\ncommand = "keep-me"\n'
       )
 
-      configureCodex(SESSION_BODY, ctx.duetDataDir, TEST_PORT)
+      configureCodex(SESSION_BODY, ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
 
       const content = readFileSync(join(codexDir, 'config.toml'), 'utf-8')
       expect(content).not.toContain('old-server.js')
@@ -742,7 +763,7 @@ describe('core/ai-clients', () => {
       const codexDir = join(homeDir, '.codex')
       mkdirSync(codexDir, { recursive: true })
 
-      configureCodex(SESSION_BODY, ctx.duetDataDir, TEST_PORT)
+      configureCodex(SESSION_BODY, ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
 
       const content = readFileSync(join(codexDir, 'config.toml'), 'utf-8')
       const { parse } = await import('smol-toml')
@@ -757,7 +778,7 @@ describe('core/ai-clients', () => {
       mkdirSync(customCodexDir, { recursive: true })
       process.env.CODEX_HOME = customCodexDir
 
-      const result = configureCodex(SESSION_BODY, ctx.duetDataDir, TEST_PORT)
+      const result = configureCodex(SESSION_BODY, ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
 
       expect(result.status).toBe('configured')
       expect(existsSync(join(customCodexDir, 'config.toml'))).toBe(true)
@@ -767,7 +788,7 @@ describe('core/ai-clients', () => {
     it('does NOT write any custom agent files in ~/.codex/agents/', () => {
       mkdirSync(join(homeDir, '.codex'), { recursive: true })
 
-      configureCodex(SESSION_BODY, ctx.duetDataDir, TEST_PORT)
+      configureCodex(SESSION_BODY, ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
 
       const codexAgentsDir = join(homeDir, '.codex', 'agents')
       expect(existsSync(codexAgentsDir)).toBe(false)
@@ -780,7 +801,7 @@ describe('core/ai-clients', () => {
 
   describe('configureAntigravity', () => {
     it('returns not_found when ~/.gemini does not exist', () => {
-      const result = configureAntigravity(null, ctx.duetDataDir, TEST_PORT)
+      const result = configureAntigravity(null, ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
 
       expect(result.status).toBe('not_found')
       expect(result.id).toBe('antigravity')
@@ -789,7 +810,7 @@ describe('core/ai-clients', () => {
     it('returns needs_setup when session prompt is null', () => {
       mkdirSync(join(homeDir, '.gemini'), { recursive: true })
 
-      const result = configureAntigravity(null, ctx.duetDataDir, TEST_PORT)
+      const result = configureAntigravity(null, ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
 
       expect(result.status).toBe('needs_setup')
       expect(result.details).toContain('не сгенерированы')
@@ -803,7 +824,12 @@ describe('core/ai-clients', () => {
     it('configures GEMINI.md and MCP when ~/.gemini exists', () => {
       mkdirSync(join(homeDir, '.gemini'), { recursive: true })
 
-      const result = configureAntigravity(SESSION_BODY, ctx.duetDataDir, TEST_PORT)
+      const result = configureAntigravity(
+        SESSION_BODY,
+        ctx.duetDataDir,
+        TEST_PORT,
+        DEPLOY_GLOBAL_PROMPTS
+      )
 
       expect(result.status).toBe('configured')
 
@@ -829,7 +855,7 @@ describe('core/ai-clients', () => {
         })
       )
 
-      configureAntigravity(SESSION_BODY, ctx.duetDataDir, TEST_PORT)
+      configureAntigravity(SESSION_BODY, ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
 
       const config = JSON.parse(
         readFileSync(join(geminiDir, 'antigravity', 'mcp_config.json'), 'utf-8')
@@ -844,7 +870,12 @@ describe('core/ai-clients', () => {
       mkdirSync(customGeminiDir, { recursive: true })
       process.env.GEMINI_HOME = customGeminiDir
 
-      const result = configureAntigravity(SESSION_BODY, ctx.duetDataDir, TEST_PORT)
+      const result = configureAntigravity(
+        SESSION_BODY,
+        ctx.duetDataDir,
+        TEST_PORT,
+        DEPLOY_GLOBAL_PROMPTS
+      )
 
       expect(result.status).toBe('configured')
       expect(existsSync(join(customGeminiDir, 'GEMINI.md'))).toBe(true)
@@ -854,7 +885,7 @@ describe('core/ai-clients', () => {
     it('does NOT write any custom agent files in ~/.gemini/', () => {
       mkdirSync(join(homeDir, '.gemini'), { recursive: true })
 
-      configureAntigravity(SESSION_BODY, ctx.duetDataDir, TEST_PORT)
+      configureAntigravity(SESSION_BODY, ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
 
       const geminiAgentsDir = join(homeDir, '.gemini', 'agents')
       expect(existsSync(geminiAgentsDir)).toBe(false)
@@ -867,7 +898,7 @@ describe('core/ai-clients', () => {
 
   describe('configureKimi', () => {
     it('returns not_found when ~/.kimi-code does not exist', () => {
-      const result = configureKimi(null, ctx.duetDataDir, TEST_PORT)
+      const result = configureKimi(null, ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
 
       expect(result.status).toBe('not_found')
       expect(result.id).toBe('kimi')
@@ -876,7 +907,7 @@ describe('core/ai-clients', () => {
     it('returns needs_setup when session content is null', () => {
       mkdirSync(join(homeDir, '.kimi-code'), { recursive: true })
 
-      const result = configureKimi(null, ctx.duetDataDir, TEST_PORT)
+      const result = configureKimi(null, ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
 
       expect(result.status).toBe('needs_setup')
       expect(result.details).toContain('не сгенерированы')
@@ -890,7 +921,7 @@ describe('core/ai-clients', () => {
     it('configures SYSTEM.md and MCP when ~/.kimi-code exists', () => {
       mkdirSync(join(homeDir, '.kimi-code'), { recursive: true })
 
-      const result = configureKimi(SESSION_BODY, ctx.duetDataDir, TEST_PORT)
+      const result = configureKimi(SESSION_BODY, ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
 
       expect(result.status).toBe('configured')
 
@@ -917,7 +948,7 @@ describe('core/ai-clients', () => {
         })
       )
 
-      configureKimi(SESSION_BODY, ctx.duetDataDir, TEST_PORT)
+      configureKimi(SESSION_BODY, ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
 
       const config = JSON.parse(readFileSync(join(kimiDir, 'mcp.json'), 'utf-8'))
       expect(config.existingKey).toBe('keep')
@@ -930,7 +961,7 @@ describe('core/ai-clients', () => {
       mkdirSync(kimiDir, { recursive: true })
       writeFileSync(join(kimiDir, 'mcp.json'), 'not json {{{')
 
-      const result = configureKimi(SESSION_BODY, ctx.duetDataDir, TEST_PORT)
+      const result = configureKimi(SESSION_BODY, ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
 
       expect(result.status).toBe('configured')
       const config = JSON.parse(readFileSync(join(kimiDir, 'mcp.json'), 'utf-8'))
@@ -942,7 +973,7 @@ describe('core/ai-clients', () => {
       mkdirSync(customKimiDir, { recursive: true })
       process.env.KIMI_CODE_HOME = customKimiDir
 
-      const result = configureKimi(SESSION_BODY, ctx.duetDataDir, TEST_PORT)
+      const result = configureKimi(SESSION_BODY, ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
 
       expect(result.status).toBe('configured')
       expect(existsSync(join(customKimiDir, 'SYSTEM.md'))).toBe(true)
@@ -951,7 +982,7 @@ describe('core/ai-clients', () => {
     it('does NOT write any custom agent files in ~/.kimi-code/agents/', () => {
       mkdirSync(join(homeDir, '.kimi-code'), { recursive: true })
 
-      configureKimi(SESSION_BODY, ctx.duetDataDir, TEST_PORT)
+      configureKimi(SESSION_BODY, ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
 
       const kimiAgentsDir = join(homeDir, '.kimi-code', 'agents')
       expect(existsSync(kimiAgentsDir)).toBe(false)
@@ -1102,7 +1133,7 @@ describe('core/ai-clients', () => {
       deployBridge(ctx.duetDataDir)
 
       const configured = configureClaudeDesktop(ctx.duetDataDir, TEST_PORT)
-      const detected = detectAgents(ctx.duetDataDir, TEST_PORT)[4]
+      const detected = detectAgents(ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)[4]
 
       expect(detected.status).toBe(configured.status)
       expect(detected.checkedFiles).toEqual(configured.checkedFiles)
@@ -1113,7 +1144,7 @@ describe('core/ai-clients', () => {
       deployBridge(ctx.duetDataDir)
       configureClaudeDesktop(ctx.duetDataDir, TEST_PORT + 1)
 
-      const detected = detectAgents(ctx.duetDataDir, TEST_PORT)[4]
+      const detected = detectAgents(ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)[4]
 
       expect(detected.status).toBe('needs_setup')
       expect(detected.checkedFiles?.[0].ok).toBe(false)
@@ -1137,7 +1168,7 @@ describe('core/ai-clients', () => {
         })
       )
 
-      const agents = detectAgents(ctx.duetDataDir, TEST_PORT)
+      const agents = detectAgents(ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
 
       expect(agents[0].issues).toBeDefined()
       expect(agents[0].issues).toHaveLength(1)
@@ -1167,7 +1198,7 @@ describe('core/ai-clients', () => {
         JSON.stringify({ mcpServers: { duet: { type: 'http', url: MCP_URL } } })
       )
 
-      const agents = detectAgents(ctx.duetDataDir, TEST_PORT)
+      const agents = detectAgents(ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
 
       expect(agents[0].status).toBe('configured')
       expect(agents[0].issues).toBeUndefined()
@@ -1182,7 +1213,7 @@ describe('core/ai-clients', () => {
         JSON.stringify({ outputStyle: 'duet-core', additionalDirectories: [] })
       )
 
-      const agents = detectAgents(ctx.duetDataDir, TEST_PORT)
+      const agents = detectAgents(ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
       expect(agents[0].issues).toBeUndefined()
     })
   })
@@ -1241,9 +1272,11 @@ describe('core/ai-clients', () => {
     let instructions: string
     const expected = { type: 'remote', url: MCP_URL }
     const check = (): AgentInfo =>
-      detectAgents(ctx.duetDataDir, TEST_PORT).find((a) => a.id === 'posit-assistant')!
+      detectAgents(ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS).find(
+        (a) => a.id === 'posit-assistant'
+      )!
     const configure = async (): Promise<AgentInfo> =>
-      (await configureAllAgents(ctx.duetDataDir, TEST_PORT)).find(
+      (await configureAllAgents(ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)).find(
         (a) => a.id === 'posit-assistant'
       )!
 
@@ -1301,7 +1334,7 @@ describe('core/ai-clients', () => {
       async (original) => {
         writeSessionPrompt(ctx.duetDataDir)
         writeFileSync(settings, original)
-        const clients = await configureAllAgents(ctx.duetDataDir, TEST_PORT)
+        const clients = await configureAllAgents(ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
         expect(clients.filter((a) => a.status === 'needs_setup').map((a) => a.id)).toEqual([
           'posit-assistant'
         ])
@@ -1328,7 +1361,7 @@ describe('core/ai-clients', () => {
     it('reports a write failure on the right card even after rechecking', async () => {
       writeSessionPrompt(ctx.duetDataDir)
       mkdirSync(settings + '.tmp')
-      const clients = await configureAllAgents(ctx.duetDataDir, TEST_PORT)
+      const clients = await configureAllAgents(ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
       expect(clients[5]).toMatchObject({ id: 'posit-assistant', status: 'needs_setup' })
       expect(clients[5].details).toContain('settings.json.tmp')
       expect(clients.slice(0, 5).every((a) => a.status === 'not_found')).toBe(true)
@@ -1340,7 +1373,7 @@ describe('core/ai-clients', () => {
       writeSessionPrompt(ctx.duetDataDir)
       const blocked = join(homeDir, '.claude', 'agents', 'duet-vizir.md')
       mkdirSync(blocked, { recursive: true })
-      const results = await configureAllAgents(ctx.duetDataDir, TEST_PORT)
+      const results = await configureAllAgents(ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
       expect(results[0].status).toBe('needs_setup')
       expect(results[0].details).toContain(blocked)
       expect(results[0].checkedFiles!.every((file) => file.ok)).toBe(true)
@@ -1365,7 +1398,7 @@ describe('core/ai-clients', () => {
           ]
         })
       } as Response)
-      const results = await configureAllAgents(ctx.duetDataDir, TEST_PORT)
+      const results = await configureAllAgents(ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
       expect(results[0].status).toBe('needs_setup')
       expect(results[0].details).toContain('Missing source')
       expect(results[5].status).toBe('needs_setup')
@@ -1376,7 +1409,7 @@ describe('core/ai-clients', () => {
     })
 
     it('returns results for all agents', async () => {
-      const results = await configureAllAgents(ctx.duetDataDir, TEST_PORT)
+      const results = await configureAllAgents(ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
 
       expect(results).toHaveLength(6)
       expect(results[0].id).toBe('claude-code')
@@ -1399,7 +1432,7 @@ describe('core/ai-clients', () => {
       mkdirSync(join(homeDir, '.posit', 'assistant'), { recursive: true })
       deployBridge(ctx.duetDataDir)
 
-      const results = await configureAllAgents(ctx.duetDataDir, TEST_PORT)
+      const results = await configureAllAgents(ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
 
       expect(results[0].status).toBe('configured')
       expect(results[1].status).toBe('configured')
@@ -1407,6 +1440,289 @@ describe('core/ai-clients', () => {
       expect(results[3].status).toBe('configured')
       expect(results[4].status).toBe('configured')
       expect(results[5].status).toBe('configured')
+    })
+  })
+
+  // ===========================================================================
+  // Do Not Deploy Global Prompts
+  // ===========================================================================
+
+  describe('with Do Not Deploy Global Prompts on', () => {
+    // A real duet.md opens with the platform banner; that banner marks Host's copies.
+    const BANNERED_BODY =
+      '<!-- AUTO-GENERATED by Duet from @Duet.git/packages/instructions/duet-core.md — edit the source, not this file -->\n\n# Duet Core'
+
+    const paths = (): Record<string, string> => ({
+      claudeStyle: join(homeDir, '.claude', 'output-styles', 'duet-core.md'),
+      claudeSettings: join(homeDir, '.claude', 'settings.json'),
+      codexConfig: join(homeDir, '.codex', 'config.toml'),
+      codexInstructions: join(homeDir, '.codex', 'duet_instructions.md'),
+      gemini: join(homeDir, '.gemini', 'GEMINI.md'),
+      kimi: join(homeDir, '.kimi-code', 'SYSTEM.md'),
+      posit: join(homeDir, '.posit', 'assistant', 'AGENTS.md')
+    })
+
+    const installClients = (): void => {
+      for (const dir of [
+        '.claude',
+        '.codex',
+        '.gemini',
+        '.kimi-code',
+        join('.posit', 'assistant')
+      ]) {
+        mkdirSync(join(homeDir, dir), { recursive: true })
+      }
+    }
+
+    const readToml = (path: string): Record<string, unknown> =>
+      parseToml(readFileSync(path, 'utf-8')) as Record<string, unknown>
+
+    it('withdraws every global prompt Host deployed and keeps MCP', async () => {
+      installClients()
+      writeSessionPrompt(ctx.duetDataDir, BANNERED_BODY)
+      await configureAllAgents(ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
+      const p = paths()
+      for (const file of [p.claudeStyle, p.codexInstructions, p.gemini, p.kimi, p.posit]) {
+        expect(existsSync(file), file).toBe(true)
+      }
+
+      const results = await configureAllAgents(ctx.duetDataDir, TEST_PORT, WITHDRAW_GLOBAL_PROMPTS)
+
+      for (const file of [p.claudeStyle, p.codexInstructions, p.gemini, p.kimi, p.posit]) {
+        expect(existsSync(file), file).toBe(false)
+      }
+      expect(JSON.parse(readFileSync(p.claudeSettings, 'utf-8'))).not.toHaveProperty('outputStyle')
+      const codex = readToml(p.codexConfig)
+      expect(codex).not.toHaveProperty('model_instructions_file')
+      expect(codex.mcp_servers).toEqual({ duet: { url: MCP_URL } })
+      expect(
+        JSON.parse(readFileSync(join(homeDir, '.claude.json'), 'utf-8')).mcpServers.duet
+      ).toEqual({
+        type: 'http',
+        url: MCP_URL
+      })
+      const prompted = results.filter((a) => a.id !== 'claude-desktop')
+      expect(prompted.map((a) => [a.id, a.status])).toEqual([
+        ['claude-code', 'configured'],
+        ['codex', 'configured'],
+        ['antigravity', 'configured'],
+        ['kimi', 'configured'],
+        ['posit-assistant', 'configured']
+      ])
+      expect(prompted.every((a) => a.details.includes('global prompt not deployed'))).toBe(true)
+    })
+
+    it('lists only MCP files once the prompts are withdrawn', async () => {
+      installClients()
+      writeSessionPrompt(ctx.duetDataDir, BANNERED_BODY)
+      await configureAllAgents(ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
+      const p = paths()
+
+      const results = await configureAllAgents(ctx.duetDataDir, TEST_PORT, WITHDRAW_GLOBAL_PROMPTS)
+
+      const listed = results.flatMap((a) => a.checkedFiles ?? [])
+      expect(listed.every((f) => f.ok)).toBe(true)
+      expect(listed.map((f) => f.path)).toEqual([
+        join(homeDir, '.claude.json'),
+        p.codexConfig,
+        join(homeDir, '.gemini', 'antigravity', 'mcp_config.json'),
+        join(homeDir, '.kimi-code', 'mcp.json'),
+        join(homeDir, '.posit', 'assistant', 'settings.json')
+      ])
+    })
+
+    it('lists a prompt path, unticked, while a deployed prompt is left there', async () => {
+      installClients()
+      writeSessionPrompt(ctx.duetDataDir, BANNERED_BODY)
+      await configureAllAgents(ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
+      const p = paths()
+      const detected = detectAgents(ctx.duetDataDir, TEST_PORT, WITHDRAW_GLOBAL_PROMPTS)
+      const listed = detected.flatMap((a) => a.checkedFiles ?? [])
+      for (const path of [p.claudeStyle, p.codexInstructions, p.gemini, p.kimi, p.posit]) {
+        expect(listed).toContainEqual({ path, ok: false })
+      }
+    })
+
+    it('leaves hand-written files at the prompt paths and their settings alone', async () => {
+      installClients()
+      const p = paths()
+      mkdirSync(join(homeDir, '.claude', 'output-styles'), { recursive: true })
+      for (const file of [p.claudeStyle, p.codexInstructions, p.gemini, p.kimi, p.posit]) {
+        writeFileSync(file, '# my own prompt')
+      }
+      writeFileSync(p.claudeSettings, JSON.stringify({ outputStyle: 'duet-core', theme: 'dark' }))
+      writeFileSync(p.codexConfig, stringifyToml({ model_instructions_file: p.codexInstructions }))
+
+      const results = await configureAllAgents(ctx.duetDataDir, TEST_PORT, WITHDRAW_GLOBAL_PROMPTS)
+
+      for (const file of [p.claudeStyle, p.codexInstructions, p.gemini, p.kimi, p.posit]) {
+        expect(readFileSync(file, 'utf-8'), file).toBe('# my own prompt')
+      }
+      expect(JSON.parse(readFileSync(p.claudeSettings, 'utf-8'))).toEqual({
+        outputStyle: 'duet-core',
+        theme: 'dark'
+      })
+      expect(readToml(p.codexConfig).model_instructions_file).toBe(p.codexInstructions)
+      expect(results.filter((a) => a.status === 'needs_setup')).toEqual([])
+    })
+
+    it('keeps the rest of ~/.claude/settings.json and a style the user chose', async () => {
+      installClients()
+      const p = paths()
+      writeFileSync(p.claudeSettings, JSON.stringify({ outputStyle: 'Explanatory', theme: 'dark' }))
+      await configureAllAgents(ctx.duetDataDir, TEST_PORT, WITHDRAW_GLOBAL_PROMPTS)
+      expect(JSON.parse(readFileSync(p.claudeSettings, 'utf-8'))).toEqual({
+        outputStyle: 'Explanatory',
+        theme: 'dark'
+      })
+    })
+
+    it('drops a dangling duet-core selection', async () => {
+      installClients()
+      const p = paths()
+      writeFileSync(p.claudeSettings, JSON.stringify({ outputStyle: 'duet-core' }))
+      await configureAllAgents(ctx.duetDataDir, TEST_PORT, WITHDRAW_GLOBAL_PROMPTS)
+      expect(JSON.parse(readFileSync(p.claudeSettings, 'utf-8'))).toEqual({})
+    })
+
+    it('reports unreadable Claude settings, leaves them and the style alone', async () => {
+      installClients()
+      writeSessionPrompt(ctx.duetDataDir, BANNERED_BODY)
+      await configureAllAgents(ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
+      const p = paths()
+      writeFileSync(p.claudeSettings, '{"outputStyle":"duet-core",}')
+
+      const [configured] = await configureAllAgents(
+        ctx.duetDataDir,
+        TEST_PORT,
+        WITHDRAW_GLOBAL_PROMPTS
+      )
+
+      expect(configured.status).toBe('needs_setup')
+      expect(configured.details).toContain(p.claudeSettings)
+      expect(readFileSync(p.claudeSettings, 'utf-8')).toBe('{"outputStyle":"duet-core",}')
+      expect(existsSync(p.claudeStyle)).toBe(true)
+      const [detected] = detectAgents(ctx.duetDataDir, TEST_PORT, WITHDRAW_GLOBAL_PROMPTS)
+      expect(detected.status).toBe('needs_setup')
+      expect(detected.checkedFiles).toContainEqual({ path: p.claudeSettings, ok: false })
+    })
+
+    it('deselects the style through a symlinked settings file, keeping the link', async () => {
+      installClients()
+      writeSessionPrompt(ctx.duetDataDir, BANNERED_BODY)
+      await configureAllAgents(ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
+      const p = paths()
+      const shared = join(ctx.tmpDir, 'shared-settings.json')
+      writeFileSync(
+        shared,
+        JSON.stringify({ outputStyle: 'duet-core', permissions: { allow: [] } })
+      )
+      unlinkSync(p.claudeSettings)
+      symlinkSync(shared, p.claudeSettings)
+
+      await configureAllAgents(ctx.duetDataDir, TEST_PORT, WITHDRAW_GLOBAL_PROMPTS)
+
+      expect(lstatSync(p.claudeSettings).isSymbolicLink()).toBe(true)
+      expect(JSON.parse(readFileSync(shared, 'utf-8'))).toEqual({ permissions: { allow: [] } })
+    })
+
+    it.each(['duet', 'duet-executor'])(
+      'deselects the retired %s style it removes, and keeps a hand-written one',
+      async (style) => {
+        installClients()
+        const p = paths()
+        const stylesDir = join(homeDir, '.claude', 'output-styles')
+        const retired = join(stylesDir, `${style}.md`)
+        mkdirSync(stylesDir, { recursive: true })
+        writeFileSync(retired, GENERATED_BODY)
+        writeFileSync(p.claudeSettings, JSON.stringify({ outputStyle: style, theme: 'dark' }))
+
+        const [first] = await configureAllAgents(
+          ctx.duetDataDir,
+          TEST_PORT,
+          WITHDRAW_GLOBAL_PROMPTS
+        )
+        expect(existsSync(retired)).toBe(false)
+        expect(JSON.parse(readFileSync(p.claudeSettings, 'utf-8'))).toEqual({ theme: 'dark' })
+        expect(first.status).toBe('configured')
+        const [again] = await configureAllAgents(
+          ctx.duetDataDir,
+          TEST_PORT,
+          WITHDRAW_GLOBAL_PROMPTS
+        )
+        expect(again.status).toBe('configured')
+
+        writeFileSync(retired, '# my own style')
+        writeFileSync(p.claudeSettings, JSON.stringify({ outputStyle: style }))
+        await configureAllAgents(ctx.duetDataDir, TEST_PORT, WITHDRAW_GLOBAL_PROMPTS)
+        expect(readFileSync(retired, 'utf-8')).toBe('# my own style')
+        expect(JSON.parse(readFileSync(p.claudeSettings, 'utf-8'))).toEqual({ outputStyle: style })
+        expect(detectAgents(ctx.duetDataDir, TEST_PORT, WITHDRAW_GLOBAL_PROMPTS)[0].status).toBe(
+          'configured'
+        )
+      }
+    )
+
+    it('detection notices a retired Duet style still selected after its file is gone', () => {
+      installClients()
+      writeFileSync(paths().claudeSettings, JSON.stringify({ outputStyle: 'duet-executor' }))
+      const [claude] = detectAgents(ctx.duetDataDir, TEST_PORT, WITHDRAW_GLOBAL_PROMPTS)
+      expect(claude.status).toBe('needs_setup')
+      expect(claude.details).toContain('still deployed')
+    })
+
+    it('detection asks for setup while a deployed prompt is left, without removing it', async () => {
+      installClients()
+      writeSessionPrompt(ctx.duetDataDir, BANNERED_BODY)
+      await configureAllAgents(ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
+
+      const detected = detectAgents(ctx.duetDataDir, TEST_PORT, WITHDRAW_GLOBAL_PROMPTS)
+
+      const prompted = detected.filter((a) => a.id !== 'claude-desktop')
+      expect(prompted.every((a) => a.status === 'needs_setup')).toBe(true)
+      expect(prompted.every((a) => a.details.includes('still deployed'))).toBe(true)
+      const p = paths()
+      for (const file of [p.claudeStyle, p.codexInstructions, p.gemini, p.kimi, p.posit]) {
+        expect(existsSync(file), file).toBe(true)
+      }
+    })
+
+    it('detection reports a missing MCP entry, not a leftover prompt', () => {
+      installClients()
+      const [claude] = detectAgents(ctx.duetDataDir, TEST_PORT, WITHDRAW_GLOBAL_PROMPTS)
+      expect(claude.status).toBe('needs_setup')
+      expect(claude.details).toBe('Duet MCP is not configured.')
+    })
+
+    it('does not create the output-styles folder', async () => {
+      installClients()
+      await configureAllAgents(ctx.duetDataDir, TEST_PORT, WITHDRAW_GLOBAL_PROMPTS)
+      expect(existsSync(join(homeDir, '.claude', 'output-styles'))).toBe(false)
+    })
+
+    it('still configures MCP and withdraws prompts when the backend build fails', async () => {
+      installClients()
+      writeSessionPrompt(ctx.duetDataDir, BANNERED_BODY)
+      await configureAllAgents(ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
+      vi.mocked(fetch).mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          status: 'error',
+          output_style: null,
+          errors: [
+            { path: 'duet-core.md', reason_code: 'core_prompt_read_error', description: 'x' }
+          ]
+        })
+      } as Response)
+
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const results = await configureAllAgents(ctx.duetDataDir, TEST_PORT, WITHDRAW_GLOBAL_PROMPTS)
+
+      expect(existsSync(paths().gemini)).toBe(false)
+      expect(results[0].status).toBe('configured')
+      expect(warn).toHaveBeenCalledOnce()
+      expect(String(warn.mock.calls[0][0])).toContain('Cannot build the Duet session prompt')
+      warn.mockRestore()
     })
   })
 
@@ -1429,7 +1745,7 @@ describe('core/ai-clients', () => {
       }
       const personal = join(homeDir, '.claude', 'agents', 'vizir.md')
       writeFileSync(personal, '# Personal instructions')
-      configureClaudeCode(SESSION_BODY, ctx.duetDataDir, TEST_PORT)
+      configureClaudeCode(SESSION_BODY, ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS)
       for (const path of retired) expect(existsSync(path)).toBe(false)
       expect(readFileSync(personal, 'utf-8')).toBe('# Personal instructions')
       expect(readFileSync(join(homeDir, '.claude', 'output-styles', 'duet-core.md'), 'utf-8')).toBe(
@@ -1453,7 +1769,9 @@ describe('core/ai-clients', () => {
       writeFileSync(path, GENERATED_BODY)
       const settings = join(homeDir, '.claude', 'settings.json')
       writeFileSync(settings, JSON.stringify({ outputStyle: 'duet-executor' }))
-      expect(configureClaudeCode(null, ctx.duetDataDir, TEST_PORT).status).toBe('needs_setup')
+      expect(
+        configureClaudeCode(null, ctx.duetDataDir, TEST_PORT, DEPLOY_GLOBAL_PROMPTS).status
+      ).toBe('needs_setup')
       expect(readFileSync(path, 'utf-8')).toBe(GENERATED_BODY)
       expect(JSON.parse(readFileSync(settings, 'utf-8')).outputStyle).toBe('duet-executor')
     })

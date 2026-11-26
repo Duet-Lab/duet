@@ -28,6 +28,7 @@ describe('core/app-state', () => {
         machine: null,
         userName: 'Human',
         userNameError: null,
+        doNotDeployGlobalPrompts: true,
         pathExists: false,
         deployChannel: 'prod',
         pythonPath: null,
