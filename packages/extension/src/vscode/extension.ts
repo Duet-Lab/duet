@@ -30,6 +30,7 @@ import { WorkspaceViews } from './intents/workspaceViews';
 import { ChatChooser } from './chats/ChatChooser';
 import { watchWorktrees } from './intents/worktreeSync';
 import { WorktreeSync } from '../core/intents/worktreeSync';
+import { registerTitleBar } from './titlebar/titleBar';
 
 let backendOutputChannel: vscode.OutputChannel | null = null;
 let sidebarState: SidebarStateManager | null = null;
@@ -68,6 +69,16 @@ export async function activate(context: vscode.ExtensionContext) {
             } catch (e) {
                 console.error('[Duet] work view not started:', e);
             }
+        }
+    }
+
+    // Tabs in the title bar: the button and, while the patch stands, the channel to the page.
+    // Needs the pointer, not the backend; a failure here must not take the rest down
+    if (paths) {
+        try {
+            await registerTitleBar(context, intentsRuntime, paths);
+        } catch (e) {
+            console.error('[Duet] title bar not started:', e);
         }
     }
 

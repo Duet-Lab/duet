@@ -31,9 +31,11 @@ The intent views use stock side-bar features. Contracts: [Intents](#intents).
 
 Contracts: [Work view](#work-view).
 
+**Tabs in the title bar (DUE070).** One tab per row of «Активная Работа» and one Layout button with a popup, drawn into the title bar of the program's windows. The Extension API cannot draw there, so this is the only place where the Extension writes outside its own files: into the installed program, and only when the user presses the button in the title of «Активная Работа». Contracts: [Title Bar tabs](#title-bar-tabs-due070).
+
 **A local chat launcher.** The new-chat chooser opens provider-owned conversations in the current window, using bounded local history reads and a Codex preparation process with the full-access policy explicitly chosen by the user. It does not become a model chat client or own Backend lifecycle. Contracts: [Local chat chooser](#local-chat-chooser-due051).
 
-What the Extension still never does: write `settings.json`, `{machine}.json`, a manifest or the `INDEX.md` of a workspace, edit a ticket's `INDEX.md` (it only reads `parent`, `ticket-type`, `routine-type`, `icon`, `git-branch-name` and `default-workspace` from it; the user may rename or trash it through «Рабочая папка» like any file), delete user files for good — a deletion goes to the system trash or does not happen. Root-workspace editing, schema migrations, AI client configuration live in Host. Extension's correct response to «I want to add a root workspace» is to direct the user to the Host wizard.
+What the Extension still never does: write `settings.json`, `{machine}.json`, a manifest or the `INDEX.md` of a workspace, edit a ticket's `INDEX.md` (it only reads `parent`, `ticket-type`, `routine-type`, `icon`, `git-branch-name` and `default-workspace` from it; the user may rename or trash it through «Рабочая папка» like any file), delete user files for good — a deletion goes to the system trash or does not happen, touch the files of the program (`workbench.html`, `product.json`) without the title bar button. Root-workspace editing, schema migrations, AI client configuration live in Host. Extension's correct response to «I want to add a root workspace» is to direct the user to the Host wizard.
 
 ## Architecture
 
@@ -43,8 +45,64 @@ What the Extension still never does: write `settings.json`, `{machine}.json`, a 
 |-------|------|-----|
 | `core/` | No vscode imports | Testable with vitest, no VS Code runtime |
 | `vscode/` | Wraps `core/` with VS Code APIs | Thin glue layer |
+| `page/` | DOM only: no `vscode`, no Node. Imports only the browser-safe part of `core/titlebar/` (`protocol`, `fileUrl`, `layout`, `drag`) | The title bar page runs inside the window's renderer, not in the extension host. Its own `tsconfig.page.json` (DOM types, no Node types) makes the compiler hold the border |
 
-### Engineering Principles
+#### Title Bar tabs (DUE070)
+
+Tabs in the title bar of the program's windows, one per row of «Активная Работа», and one Layout button with a popup around it. Design and decisions: `@DUE070/design.md`. Everything else in the window stays as it is; without the patch the program looks as it does today.
+
+#### Parts
+
+| Part | Files | What it does |
+|------|-------|--------------|
+| The patch | `core/titlebar/patch.ts` (pure), `vscode/titlebar/patcher.ts` | Reads and writes `workbench.html` and `product.json` of `vscode.env.appRoot`; keeps the page files in the global storage |
+| The channel | `core/titlebar/protocol.ts`, `vscode/titlebar/channel.ts` | A WebSocket server of the extension in each window; tabs from `IntentsRuntime`, five actions on messages |
+| The page | `page/loader.ts`, `page/titlebar.ts` → `dist/page/` | Draws the bar and the popup, reads the visibility of the panels, sends clicks and drops |
+| The model | `core/titlebar/tabs.ts`, `layout.ts`, `drag.ts` | Labels and colours of the tabs, their widths and what is cut off, the drag |
+| The button | `vscode/titlebar/titleBar.ts` | Context keys, the four commands, the channel at activation |
+
+#### The patch
+
+- **Where.** `workbench.html` is looked for under `<appRoot>/out/` at `vs/code/electron-browser/workbench/` (VS Code, VSCodium, Positron, Antigravity IDE) and `vs/code/electron-sandbox/workbench/` (Cursor). The relative path is the key of its checksum in `product.json`; no key is written in the code. The button is shown (`duet.titlebar.supported`) on macOS and Windows when the file is found, and only where Duet is set up (`duet.hasPointer`): without the pointer the side bar asks to install and start Duet, and nothing of the title bar is registered; Windows is written by the same rules and has not been run.
+- **The line.** `<!-- duet-titlebar --><script type="module" src="vscode-file://vscode-app/<global storage>/titlebar/loader.js"></script>` right before `</html>`. All `vscode-file` addresses come from `core/titlebar/fileUrl.ts:vscodeFileUrl`: every segment percent-encoded, a Windows drive as `/c:/`. The line names one data folder: a run of the program with another `--user-data-dir` cannot load it and keeps the stock bar.
+- **The checksum.** SHA-256 of the file's UTF-8 bytes, base64 without `=`, put in place of the one old checksum in the text of `product.json`; the JSON is never written anew, and an old checksum found other than exactly once is refused. Taking the patch off gives back both files byte for byte, and with them the signature of the bundle (checked on a copy of VS Code 1.148 with `cmp` and `codesign --verify --deep --strict`).
+- **State** (`duet.titlebar.state`), read from the two files at activation and on every focus of the window, never stored:
+
+  | `workbench.html` | checksum matches it | State | Button |
+  |---|---|---|---|
+  | no Duet line | yes | `off` | `$(circle-large-outline)` «Включить вкладки в заголовке» |
+  | the Duet line | yes | `on` | `$(circle-large-filled)` «Выключить вкладки в заголовке» |
+  | the Duet line | no | `half-on` | `$(warning)` «Завершить включение…» |
+  | no Duet line | no | `half-off` | `$(warning)` «Завершить выключение…» |
+
+- **A command** runs in one critical section: the lock `DuetData/titlebar.lock`, one for the machine, so no two windows patch at once whatever their program or data folder (pid and a random mark, created exclusively; stale when its process is gone or it is older than 15 s, taken over by renaming it aside; released only by its holder; a command waits for it up to 20 s), then both files are read and the state decided anew, then `workbench.html` is written and then `product.json`, each through a temporary file and a rename, then both are read again. `enable` and `disable` need a consistent pair and do nothing when it already is in their state; `finish` writes the checksum of the `workbench.html` on disk and nothing else. There is no rollback: every state a cut-off command leaves is recognised and finished by one press. On success the window is reloaded, with no notice of Duet's own. The program's «installation is corrupt» warning in reloaded windows until a full restart (it keeps the checksums it read at start) is left as it is: neither hidden nor commented (decided by the user, D7 and the code review). On failure the window is not reloaded and one line names the state on disk and the reason: no rights to write `<file>`, the program run from outside Applications, the format of the program changed.
+- **Risks the user accepted (D8).** While the patch stands the signature of the bundle is broken. macOS checks it when an app is first run from a path; a copied, moved or migrated patched program may be refused. The way back is reinstalling the program; settings, extensions and Duet's data live outside the bundle. An update of the program replaces the bundle: the patch is gone and the button says «off».
+
+#### The page files and the loader
+
+The global storage folder `titlebar/` holds `loader.js`, the page versions `page-<hash>.js` and `current.json` (`{"page": "page-<hash>.js"}`). The extension writes the version it carries when the button enables the patch, before the line, and at every activation while the line stands; `current.json` last and atomically. Old versions are never removed: a live extension of another version in another window may name any of them.
+
+`loader.js` is a **frozen contract**: Chromium may serve it from cache for as long as the line stands, so no change of it may be relied upon. It reads `current.json` with `cache: 'no-store'`, imports the version, calls its `mount(ctx)`, which returns `dispose`; `ctx.upgrade(name)` replaces the running version — `dispose`, import, `mount`, one at a time. Starting is the call of `mount`, so A → B → A works without a reload.
+
+#### The channel
+
+- **Handshake.** Only while the line stands, the extension of each window with a folder opens a `WebSocketServer` on `127.0.0.1:0` (`ws`, bundled into `dist/extension.js`) and writes `{port, token}` to `<storageUri>/titlebar.json` (mode 600, atomically); it closes the server and removes the file on deactivation. The page takes `workspace.id` and `userDataDir` from `window.vscode.context.resolveConfiguration()`, reads `<userDataDir>/User/workspaceStorage/<id>/duet-org.duet/titlebar.json` and connects to `ws://127.0.0.1:<port>/?token=<token>`. It tries every 500 ms for 30 s, then every 5 s while the window lives, and after a lost connection keeps the tabs drawn and starts again. A window without a folder has no storage and no channel: its bar stays stock.
+- **Protection.** Only the origin `vscode-file://vscode-app` with the token (compared in constant time) is let in; messages over 64 KB and anything that does not parse are dropped. The extension does only five things: send the tabs, run `duet.intents.switch` for a key `getActive()` shows, write an order of exactly the shown keys, run one of the four layout commands, show once per window that the page found no places in the bar.
+- **Messages** (`type`): from the page `hello {page}`, `switch {key}`, `reorder {id, keys}`, `layout {action}` (`left`, `right`, `bottom`, `customize` → `workbench.action.toggleSidebarVisibility`, `toggleAuxiliaryBar`, `togglePanel`, `customizeLayout`), `status {ok, missing}`; from the extension `upgrade {page}`, `tabs {tabs}`, `reordered {id, ok, tabs}`. `hello` and `upgrade` are frozen: a page whose version differs from the one the extension carries is told to load it, and is answered nothing else. `tabs` go to every page on every `IntentsRuntime.onDidChange`; `reordered` answers exactly one `reorder`, after the order is written.
+
+#### The page
+
+It waits up to 20 s for `.part.titlebar > .titlebar-container` with `.titlebar-center` and `.titlebar-right`; without them it changes nothing and sends `status`. It builds its elements with `createElement`/`textContent` (the workbench enforces Trusted Types and allows no inline script), lays them over the drag layer of the bar (`z-index`, `-webkit-app-region: no-drag` on every interactive part, so a real click lands on them and the empty bar still moves the window), and only after the first `tabs` puts `duet-tabs-on` on `.monaco-workbench`, which hides the stock content of the centre and the right part (on macOS also of the left; on Windows the menu and the window buttons stay). Everything an instance owns is tied to its `AbortController` and goes in `dispose`.
+
+The visibility of the panels for the popup is read from `nosidebar`, `noauxiliarybar`, `nopanel` on `.monaco-workbench` and followed with a `MutationObserver`. The popup closes on a press outside it, on Escape, and when the window loses focus (a press in a webview never reaches the page).
+
+#### Tabs, layout and drag
+
+- **Tab** (`tabs.ts:titleBarTabs`): emoji, a space and the label of `activeRowText` — `🤖 1: New Claude Chat`, no ticket number, no red dot, no number past the ninth row. The tab of the own window is active: the saturated window colour, white text; the others the same colour at one fifth over the grey bar (`backdropColor`), dark text. A window without a colour is dark grey (`INCOGNITO_COLOR`, D4). A 3 px line of the active colour runs under the bar; in a window that has no row of its own it is the dark grey, and no tab is active.
+- **Layout** (`layout.ts:layoutTabs`, D3): tabs that fit keep their widths (at most 240 px) and the group is centred on the bar, moved only as far as needed to stay between the system buttons and the Layout button. Tabs that do not fit shrink, the widest first, to a common width; a narrow tab takes less padding so the emoji and the number show. When even 56 px each does not fit, the start of the order is shown and the rest is cut off on the right; the own tab is always shown, in the last place when it is beyond the start. The Layout button stands three button widths from the right edge (left of the window buttons on Windows).
+- **Drag** (`drag.ts`, D2): a press moved by more than 4 px is a drag, less is a click. The tab follows the pointer within the group, a neighbour gives way in 150 ms once the leading edge passes its middle, and the tab settles into its place on release. A drop is told by a neighbour (`dropPlace`), and the full order is built with the hidden keys in their order (`placeInFull`). Escape, a drop outside the group, a change of the set of windows or of the width of the bar cancels it. After a drop the page draws the new order and sends `reorder`; until `reordered` with that id it holds incoming tabs and starts no new drag, and a press then is neither a drag nor a click (`TabsFeed`). A refusal or a lost connection ends the wait with the last tabs the extension sent.
+
+## Engineering Principles
 
 | Principle | Rule |
 |-----------|------|
@@ -209,8 +267,9 @@ All hidden from the Command Palette (`commandPalette: when: false`): they act on
 | `duet.bin.refresh` | Корзина title | Restore Корзина to the window’s home workspace and Work to its window binding, then re-read |
 | `duet.bin.openHere`, `duet.bin.openNew` | inline on a bin ticket without an open window | Open the intent in the current / a new window — the same two buttons, icons and window behaviour as `duet.openInCurrentWindow` / `duet.openInNewWindow` for a workspace |
 | `duet.bin.toBacklog` | inline on a bin ticket from `work/` without an open window | Move the ticket folder to `backlog/` |
+| `duet.titlebar.enable` / `.disable` / `.finishOn` / `.finishOff` | «Активная Работа» title, the third button, `when: duet.hasPointer && duet.titlebar.supported` and one value of `duet.titlebar.state` each | Put the title bar patch on, take it off, or finish an operation that was cut short (see [Title Bar tabs](#title-bar-tabs-due070)) |
 
-`duet.intents.*` are registered as soon as the pointer is read; `duet.bin.*` after Backend has answered, with the rest of the backend-dependent commands — and `duet.intents.newTicket` with them: its button is in the «Активная Работа» title, but the workspace it needs comes from Backend, so the button is hidden until `duet.ready`. Bin commands run one at a time, and a command of a row first finds its ticket on disk by number (`intents/tickets.ts:resolveTicketNow`): a row is what the board read last, and no action runs on a stale path. Implementation: `vscode/commands/intents.ts`. Commands capture the row's workspace before entering the queue; a started operation never writes into a different preview. Drops carry provider identity and board generation, and recheck the generation after asynchronous reads. Order calculation retains the original tree and order across any later preview change.
+`duet.titlebar.*` are registered at activation once the pointer is read, whatever the backend; `duet.intents.*` are registered as soon as the pointer is read; `duet.bin.*` after Backend has answered, with the rest of the backend-dependent commands — and `duet.intents.newTicket` with them: its button is in the «Активная Работа» title, but the workspace it needs comes from Backend, so the button is hidden until `duet.ready`. Bin commands run one at a time, and a command of a row first finds its ticket on disk by number (`intents/tickets.ts:resolveTicketNow`): a row is what the board read last, and no action runs on a stale path. Implementation: `vscode/commands/intents.ts`. Commands capture the row's workspace before entering the queue; a started operation never writes into a different preview. Drops carry provider identity and board generation, and recheck the generation after asynchronous reads. Order calculation retains the original tree and order across any later preview change.
 
 #### Work view commands
 
@@ -374,6 +433,8 @@ The marker, its label and emoji, «Рабочая папка», the chat's ticke
 #### Switching to a window
 
 The API has no call that brings another window forward. Switching is opening the intent's workspace file again with `vscode.openFolder` — the call a workspace is opened with: the program brings forward the window that already has the file. Checked on VS Code 1.140: no second window opens with either value of `forceNewWindow`. The command passes `forceNewWindow: true`, so that if no window has the file after all, a new one opens instead of the current window being replaced.
+
+A tab of the title bar is another view of the same rows: a click on a tab runs the same `duet.intents.switch` with the row of its key, so «only «Активная Работа» switches windows» covers the tabs too.
 
 #### Intent workspace file
 
@@ -618,8 +679,10 @@ npm run vsix   # bump + build + package → dist/duet-{version}.vsix
 
 | Script | What |
 |--------|------|
-| `esbuild.js` | Bundle extension to `dist/extension.js` |
+| `esbuild.js` | Bundle extension to `dist/extension.js` (CJS for Node, `ws` inside); the title bar page to `dist/page/loader.js` and `dist/page/titlebar.js` (ESM for the browser, `platform: 'browser'`) |
 | `build-vsix.js` | Orchestrates: version bump + package + vsce |
+
+`check-types` runs `tsc` twice: the root `tsconfig.json` (Node, `src/page` excluded) and `tsconfig.page.json` (DOM, no Node types). `ws` and `@types/ws` are devDependencies: the VSIX is packed with `--no-dependencies`, so everything the runtime needs is inside the bundles.
 
 Extension is a thin UI client — no backend bundling. Host handles backend deployment via `deploy.ts`.
 
@@ -629,6 +692,7 @@ Extension is a thin UI client — no backend bundling. Host handles backend depl
 |-------|------|----------|
 | `core/` | vitest | Unit tests with mock `WorkspaceEntity[]` and `DuetApiClient`; the cases of DUE063 — the three rules, the windows of the design's examples, the identity of a window from its file, the second folder that follows, the bin and the new-ticket button of a desk — in `deskWorkspace.test.ts` |
 | `vscode/` providers and commands of the intent views and of the work view | vitest | Run against a stand-in for the `vscode` module: the intent views declare theirs in the test file; the work view uses `test/unit/helpers/fakeVscode.ts` — a tree view a test can play the person on — and `helpers/memDisk.ts`, a disk in memory. `workManifest.test.ts` reads `package.json`: a menu is all declaration |
+| The title bar | vitest | `titlebarPatch.test.ts` — the pair of files on the `workbench.html` and checksums of VS Code 1.148 (`test/unit/fixtures/titlebar/`), commands on a real temporary folder, the lock; `titlebarChannel.test.ts` — addresses, messages, the handshake, a `ws` server refusing a wrong origin or token; `titlebarServer.test.ts` — the production `TitleBarChannel` against real sockets, with `vscode` stood in: version handshake, a page that reconnects, reorder, the allowed actions; `titlebarTabs.test.ts` — labels, layout, drag, `TabsFeed`. What only a window shows — the bar, real clicks and drags, the popup, zoom, the warning, a full restart — is checked by hand on a copy of the program with its own profile |
 | `vscode/` in a real window | @vscode/test-electron | Integration tests (planned). What only a real window shows — a click, a drag, the keys, the trash, the cloud drive — is checked by hand |
 
 ### File Map
@@ -685,4 +749,9 @@ Extension is a thin UI client — no backend bundling. Host handles backend depl
 | Work view: commands on files, drop, import | `vscode/work/workCommands.ts` (`WorkActions`), `vscode/work/workDisk.ts` |
 | Work view: registration and the table of commands | `vscode/work/registerWorkView.ts` |
 | One-line notices | `vscode/notify.ts` (`say`, `inform`) |
+| Title bar: the pair of files, its state and the commands on it | `core/titlebar/patch.ts` (`readPair`, `planCommand`), `vscode/titlebar/patcher.ts` (`runCommand`, `installPage`, `locateWorkbench`) |
+| Title bar: `vscode-file` addresses, the protocol of the channel | `core/titlebar/fileUrl.ts`, `core/titlebar/protocol.ts` |
+| Title bar: tabs from rows, their layout, the drag | `core/titlebar/tabs.ts`, `core/titlebar/layout.ts`, `core/titlebar/drag.ts` |
+| Title bar: the button, the channel | `vscode/titlebar/titleBar.ts`, `vscode/titlebar/channel.ts` |
+| Title bar: the page and its loader | `page/titlebar.ts`, `page/loader.ts` |
 | Entity types in Extension | `core/api-client.ts` → `WorkspaceEntity` type |

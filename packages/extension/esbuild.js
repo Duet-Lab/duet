@@ -41,14 +41,28 @@ async function main() {
         ...commonOptions,
         entryPoints: ['src/vscode/extension.ts'],
         outfile: 'dist/extension.js',
-        external: ['vscode'],
+        // `ws` reaches for these optional native helpers and works without them
+        external: ['vscode', 'bufferutil', 'utf-8-validate'],
     });
 
+    // The title bar page runs in the window's page, not in Node: ES modules for the browser.
+    // The loader needs `import.meta.url`; each entry is one self-contained file
+    const pageCtx = await esbuild.context({
+        ...commonOptions,
+        format: 'esm',
+        platform: 'browser',
+        target: 'chrome120',
+        sourcemap: false,
+        entryPoints: { loader: 'src/page/loader.ts', titlebar: 'src/page/titlebar.ts' },
+        outdir: 'dist/page',
+    });
+
+    const contexts = [extCtx, pageCtx];
     if (watch) {
-        await extCtx.watch();
+        await Promise.all(contexts.map(ctx => ctx.watch()));
     } else {
-        await extCtx.rebuild();
-        await extCtx.dispose();
+        await Promise.all(contexts.map(ctx => ctx.rebuild()));
+        await Promise.all(contexts.map(ctx => ctx.dispose()));
     }
 }
 

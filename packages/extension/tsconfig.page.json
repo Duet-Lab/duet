@@ -1,0 +1,20 @@
+{
+    "compilerOptions": {
+        "module": "es2022",
+        "target": "es2022",
+        "lib": [
+            "es2022",
+            "dom",
+            "dom.iterable"
+        ],
+        "types": [],
+        "strict": true,
+        "moduleResolution": "bundler",
+        "noEmit": true,
+        "skipLibCheck": true,
+        "isolatedModules": true
+    },
+    "include": [
+        "src/page"
+    ]
+}

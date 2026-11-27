@@ -6,6 +6,7 @@ coverage/**
 .gitignore
 .npmrc
 tsconfig.json
+tsconfig.page.json
 tsconfig.tsbuildinfo
 vsc-extension-quickstart.md
 .mocharc.json

@@ -51,6 +51,14 @@ export class Paths {
         return path.join(this.dataFolder, 'views', 'work', 'windows', program, `${windowKey}.json`);
     }
 
+    /**
+     * `titlebar.lock` — held while a window puts the title bar patch on or takes it off. One for the
+     * machine, so no two windows patch at once, whatever their program or data folder.
+     */
+    get titleBarLockPath(): string {
+        return path.join(this.dataFolder, 'titlebar.lock');
+    }
+
     /** `workspaces/<owner>/<ticket folder>.code-workspace` — the workspace file of an intent. */
     intentWorkspacePath(ownerName: string, ticketFolder: string): string {
         return path.join(this.workspacesPath, ownerName, `${ticketFolder}.code-workspace`);

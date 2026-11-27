@@ -83,7 +83,7 @@ The rules that follow from it. Font colour: every row of «Активная Ра
 
 | Behavior | Why it matters |
 |----------|----------------|
-| At the very top of the Duet side bar; the title holds the name «Активная Работа» and two buttons — «новый тикет» and refresh — nothing else | The switcher is the first thing in the bar |
+| At the very top of the Duet side bar; the title holds the name «Активная Работа» and three buttons — «новый тикет», refresh and the title bar tabs (`○` off, `●` on, `⚠` to finish an operation cut short; shown where the program can be patched) — nothing else | The switcher is the first thing in the bar; the tabs are another view of its rows, so their switch is here |
 | «Новый тикет» (`+`, shown once Backend has answered) asks one thing — the name, in an input box — then makes the next ticket in the home of Корзина — the tickets workspace of the first folder, the owner in a ticket window — in `work/` and opens its window, where the notepad is waiting. The button sends the server only the name and the window's workspace; the server takes the code of the tickets workspace and, when the first folder is a desk of that workspace, writes `default-workspace` with the desk's name, so the ticket opens there. The number is never asked for: it is the next project number of that workspace. The typed name becomes the folder name after the number in strict PascalCase — `ui research` and `UI research` both give `DUE023_UiResearch`; Cyrillic stays Cyrillic. Enter on an empty box makes a ticket with the bare number; Escape makes nothing. Parent, a move, a rename are not asked — an agent does them later | Adding a ticket is starting active work on it, so the button is here and not in Корзина. One question keeps it one gesture; one strict rule gives the same name however carelessly it was typed |
 | Flat list from the markers of this program's windows: workspace windows and the active intents of all workspaces, in the order set by dragging. A new window, of a workspace or of an intent, always takes the last place, and the place is remembered; dragging changes it — as tabs in a browser. A window closed and opened again comes back to the place it had | One list to switch between everything that is open. Decided by the user: a workspace window is a tab like any other — the view shows open windows |
 | A workspace window is listed whether it was opened by its workspace file or as a plain folder; it is not mentioned in Корзина — it is opened from «Все воркспейсы» | The bin is the work of a workspace, not the workspace |
@@ -372,6 +372,19 @@ Built by `core/tree/workspacePanel.ts:buildWorkspacePanel` from `WorkspaceEntity
 | `info` | fallback when the first folder is not a workspace | none |
 
 Intermediate parents between the root and the current workspace are not shown. When the current workspace is itself a root, it is the root and its children hang directly under it.
+
+## Вкладки в заголовке — the title bar (DUE070)
+
+Shown only while the patch stands and the window has a folder; otherwise the title bar is the stock one. Contracts of the patch and the channel: [COMPONENT.md → Title Bar tabs](COMPONENT.md#title-bar-tabs-due070).
+
+| Behavior | Why it matters |
+|----------|----------------|
+| The bar is neutral grey; on the left only the system buttons, in the middle the tabs, on the right one Layout button with a free strip of about three buttons after it. Everything else of the stock bar is hidden — title, command center, chat and Sign In, navigation, the four layout buttons | The requirement: the bar is the tabs and the Layout button, nothing else |
+| One tab per row of «Активная Работа», in its order, with its number: `🤖 1: New Claude Chat`; the own window's tab saturated with white text, the others pastel with dark text; a 3 px line of the active colour under the bar, into which the active tab runs | The windows lie on top of each other with one frame, so a switch of windows looks like a switch of tabs; the colour identity stays, only the saturation changes |
+| A click on a tab switches to its window, as a click on the row; a click on the own tab does nothing | One switch, the same in both places |
+| A drag reorders, as in Chrome, and the order changes in «Активная Работа» and in the tabs of every window; the numbers follow once it is written | One order per program |
+| Too many tabs: they shrink alike, then the end of the order is cut off; the own tab always stays | No scrolling, as in Chrome (D3) |
+| The first click on Layout opens a dark popup around the button: left panel on its left, right panel on its right, bottom panel under it; a panel that is on is light on a lit background, one that is off is grey. The three buttons toggle and leave the popup open; the second click on Layout opens the stock Customize Layout; a click outside or Escape closes it. The button never moves, the popup moves nothing | The requirement and the mockup `@DUE070/mockup.png` |
 
 ## Future
 

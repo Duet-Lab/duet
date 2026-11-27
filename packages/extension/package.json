@@ -2,7 +2,7 @@
     "name": "duet",
     "displayName": "Duet",
     "description": "Life OS for VS Code",
-    "version": "0.0.80",
+    "version": "0.0.81",
     "publisher": "duet-org",
     "engines": {
         "vscode": "^1.104.0"
@@ -70,6 +70,30 @@
                 "icon": "$(refresh)",
                 "category": "Duet",
                 "shortTitle": "Обновить"
+            },
+            {
+                "command": "duet.titlebar.enable",
+                "title": "Включить вкладки в заголовке",
+                "icon": "$(circle-large-outline)",
+                "category": "Duet"
+            },
+            {
+                "command": "duet.titlebar.disable",
+                "title": "Выключить вкладки в заголовке",
+                "icon": "$(circle-large-filled)",
+                "category": "Duet"
+            },
+            {
+                "command": "duet.titlebar.finishOn",
+                "title": "Завершить включение вкладок в заголовке",
+                "icon": "$(warning)",
+                "category": "Duet"
+            },
+            {
+                "command": "duet.titlebar.finishOff",
+                "title": "Завершить выключение вкладок в заголовке",
+                "icon": "$(warning)",
+                "category": "Duet"
             },
             {
                 "command": "duet.intents.switch",
@@ -452,6 +476,26 @@
                     "group": "navigation@2"
                 },
                 {
+                    "command": "duet.titlebar.enable",
+                    "when": "view == duet.intents && duet.hasPointer && duet.titlebar.supported && duet.titlebar.state != on && duet.titlebar.state != half-on && duet.titlebar.state != half-off",
+                    "group": "navigation@3"
+                },
+                {
+                    "command": "duet.titlebar.disable",
+                    "when": "view == duet.intents && duet.hasPointer && duet.titlebar.supported && duet.titlebar.state == on",
+                    "group": "navigation@3"
+                },
+                {
+                    "command": "duet.titlebar.finishOn",
+                    "when": "view == duet.intents && duet.hasPointer && duet.titlebar.supported && duet.titlebar.state == half-on",
+                    "group": "navigation@3"
+                },
+                {
+                    "command": "duet.titlebar.finishOff",
+                    "when": "view == duet.intents && duet.hasPointer && duet.titlebar.supported && duet.titlebar.state == half-off",
+                    "group": "navigation@3"
+                },
+                {
                     "command": "duet.bin.refresh",
                     "when": "view == duet.bin",
                     "group": "navigation"
@@ -822,6 +866,22 @@
                 },
                 {
                     "command": "duet.bin.copyAtPath",
+                    "when": "false"
+                },
+                {
+                    "command": "duet.titlebar.enable",
+                    "when": "false"
+                },
+                {
+                    "command": "duet.titlebar.disable",
+                    "when": "false"
+                },
+                {
+                    "command": "duet.titlebar.finishOn",
+                    "when": "false"
+                },
+                {
+                    "command": "duet.titlebar.finishOff",
                     "when": "false"
                 }
             ],
@@ -1302,7 +1362,7 @@
             "activitybar": [
                 {
                     "id": "duet-explorer",
-                    "title": "Duet 0.0.80",
+                    "title": "Duet 0.0.81",
                     "icon": "resources/duet-icon.svg"
                 }
             ]
@@ -1482,7 +1542,7 @@
         "compile-tests": "tsc -p . --outDir out",
         "watch-tests": "tsc -p . -w --outDir out",
         "pretest": "npm run compile-tests && npm run compile && npm run lint",
-        "check-types": "tsc --noEmit",
+        "check-types": "tsc --noEmit && tsc --noEmit -p tsconfig.page.json",
         "lint": "eslint src --ext ts",
         "test": "vitest run",
         "test:watch": "vitest"
@@ -1490,6 +1550,7 @@
     "devDependencies": {
         "@types/node": "18.x",
         "@types/vscode": "^1.104.0",
+        "@types/ws": "^8.18.1",
         "@typescript-eslint/eslint-plugin": "^8.52.0",
         "@typescript-eslint/parser": "^8.52.0",
         "@vscode/vsce": "^3.7.1",
@@ -1497,7 +1558,8 @@
         "eslint": "^8.56.0",
         "npm-run-all": "^4.1.5",
         "typescript": "^5.3.3",
-        "vitest": "^1.0.4"
+        "vitest": "^1.0.4",
+        "ws": "^8.19.0"
     },
     "dependencies": {}
 }
