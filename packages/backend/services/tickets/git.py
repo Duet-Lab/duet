@@ -10,7 +10,8 @@ Nothing else in the backend starts a process. Every git call goes through
 - has a timeout: minutes for `fetch`, which goes over the network, and
   seconds for everything local;
 - turns every failure into a `TicketError` that names the command and the
-  last line git wrote to stderr. Git's output reaches the caller only there.
+  last line git wrote to stderr. Git's output reaches the caller only there,
+  and as the commit subjects of `commits_missing_from`.
 
 Branch names reach this module only after `branches.check_branch_name` or
 `branches.check_parked_name` accepted them.
@@ -113,6 +114,22 @@ def fetch_main(clone: Path) -> str:
         raise TicketError(f"`origin/main` doesn't exist in `{clone}` even after "
                           f"`git fetch origin main`.")
     return sha
+
+
+def commits_missing_from(clone: Path, tip: str, base: str) -> list[tuple[str, str]]:
+    """The commits reachable from `tip` but not from `base`, newest first: (sha, subject).
+
+    `--no-show-signature` keeps a user's `log.showSignature` from mixing gpg
+    output into the lines parsed here.
+    """
+    out = _git(clone, "log", "--no-show-signature", "--format=%H%x09%s",
+               f"{base}..{tip}").stdout
+    commits = []
+    for line in out.splitlines():
+        sha, _, subject = line.partition("\t")
+        if sha:
+            commits.append((sha, subject))
+    return commits
 
 
 def valid_ref_format(clone: Path, branch: str) -> bool:

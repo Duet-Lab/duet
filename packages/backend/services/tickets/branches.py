@@ -152,8 +152,13 @@ def _short(sha: str) -> str:
 # === add_worktree ===
 
 
-def add_worktree(env: TicketEnv, ticket: str, repo: str, branch: str) -> str:
+def add_worktree(env: TicketEnv, ticket: str, repo: str, branch: str,
+                 ignore_local_commits: bool = False) -> str:
     """Create the ticket's branch and worktree in one repo and record them.
+
+    A branch that would start from `origin/main` is refused while the local
+    `main` has commits that aren't in it, unless `ignore_local_commits`; see
+    `_base`.
 
     Idempotent: the same call after a success returns the existing worktree.
     Anything half there or contradictory is an error, never adopted.
@@ -182,7 +187,8 @@ def add_worktree(env: TicketEnv, ticket: str, repo: str, branch: str) -> str:
                 return "\n".join([f"### {item.title} already has a worktree in {alias}", "",
                                   *location_lines(item, env.repos), "", "No changes."])
             _check_nothing_there(clone, path, alias, branch, fields, existing)
-            base_name, base = _base(clone, alias, fields)
+            base_name, base, skipped = _base(clone, alias, branch, fields,
+                                             ignore_local_commits)
             try:
                 git.add_worktree(clone, path, branch, base)
             except TicketError as error:
@@ -203,6 +209,7 @@ def add_worktree(env: TicketEnv, ticket: str, repo: str, branch: str) -> str:
         *location_lines(item, env.repos), "",
         f"Branch `{branch}` starts from {base_name} at `{_short(base)}` and has no upstream.",
         "",
+        *_skipped_lines(clone, skipped),
         f"Work on this ticket in `{alias}` only in `{path}`. `@{alias}.git` stays the main "
         f"clone, on `main`.", "",
         *frontmatter_block(item.frontmatter, "Updated frontmatter:")])
@@ -268,8 +275,17 @@ def _check_nothing_there(clone: Path, path: Path, alias: str, branch: str,
             "and nothing was changed. Tell the user and sort it out with git first.")
 
 
-def _base(clone: Path, alias: str, fields: BranchFields) -> tuple[str, str]:
-    """Where the new branch starts: the parked branch of this repo, or fresh `origin/main`."""
+def _base(clone: Path, alias: str, branch: str, fields: BranchFields,
+          ignore_local_commits: bool) -> tuple[str, str, list[tuple[str, str]]]:
+    """Where the new branch starts, and the local commits of `main` it leaves out.
+
+    The base is the parked branch of this repo, or a fresh `origin/main`.
+    Branches are never based on unpushed work, which the user may still amend
+    or squash. When the local `main` has commits that aren't in `origin/main`,
+    the call is refused unless `ignore_local_commits`: the refusal is where
+    the user sees the unpushed work and decides whether to start this ticket
+    now. A local `main` that is only behind `origin/main` has nothing unpushed.
+    """
     parked = fields.parked.get(alias)
     if parked:
         sha = git.branch_sha(clone, parked)
@@ -278,12 +294,55 @@ def _base(clone: Path, alias: str, fields: BranchFields) -> tuple[str, str]:
                 f"`{PARKED_FIELD}` names `{parked}` for {alias}, but there is no such "
                 f"branch in `{clone}`. The resume would start from it, so nothing falls "
                 f"back to `main`. Tell the user. Nothing was changed.")
-        return f"the parked branch `{parked}`", sha
+        return f"the parked branch `{parked}`", sha, []
     try:
-        return "`origin/main`", git.fetch_main(clone)
+        origin = git.fetch_main(clone)
     except TicketError as error:
         raise TicketError(f"{error} A new branch starts from a fresh `origin/main`, so "
                           f"nothing was changed.") from error
+    local = git.branch_sha(clone, "main")
+    unpushed = git.commits_missing_from(clone, local, origin) if local else []
+    if unpushed and not ignore_local_commits:
+        raise TicketError("\n".join([
+            f"the local `main` of `{clone}` has {_count(unpushed)} that "
+            f"{'isn' if len(unpushed) == 1 else 'aren'}'t in `origin/main`:", "",
+            *_commit_lines(unpushed), "",
+            UNPUSHED_RULE + f" So `{branch}` would start from `origin/main` at "
+            f"`{_short(origin)}`, without them. Nothing was changed.", "",
+            "Show this to the user before doing anything else and wait for their "
+            "decision: push `main` and call again, put this ticket off, or call again "
+            "with `ignore_local_commits=true` to start the branch without these "
+            "commits. Don't push and don't pass `ignore_local_commits` without the "
+            "user's word."]))
+    return "`origin/main`", origin, unpushed
+
+
+UNPUSHED_RULE = ("Ticket branches are never based or rebased on unpushed work: it protects "
+                 "against local amend and squash.")
+
+# More lines than this would bury the decision the list is there for.
+_LISTED_COMMITS = 20
+
+
+def _count(commits: list) -> str:
+    return f"{len(commits)} commit" + ("" if len(commits) == 1 else "s")
+
+
+def _commit_lines(commits: list[tuple[str, str]]) -> list[str]:
+    lines = [f"* `{_short(sha)}` {subject}" for sha, subject in commits[:_LISTED_COMMITS]]
+    if len(commits) > _LISTED_COMMITS:
+        lines.append(f"* … and {len(commits) - _LISTED_COMMITS} more")
+    return lines
+
+
+def _skipped_lines(clone: Path, skipped: list[tuple[str, str]]) -> list[str]:
+    """The answer's note on the unpushed commits a branch was created without."""
+    if not skipped:
+        return []
+    return [f"Not in this branch (`ignore_local_commits`): {_count(skipped)} of the local "
+            f"`main` of `{clone}` that {'isn' if len(skipped) == 1 else 'aren'}'t in "
+            f"`origin/main`:", "", *_commit_lines(skipped), "",
+            "Tell the user which commits the branch doesn't have.", ""]
 
 
 def _after_failed_add(cause: TicketError, clone: Path, path: Path, alias: str,

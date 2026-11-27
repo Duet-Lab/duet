@@ -630,6 +630,11 @@ async def add_worktree(
         description="The branch name: the full ticket number, an underscore, and a short "
                     "English name in Latin letters and digits, e.g. `DUE054_TicketBranches`. "
                     "If the ticket already has a branch, pass that name.")],
+    ignore_local_commits: Annotated[bool, Field(
+        description="Create the branch from `origin/main` even though the local `main` "
+                    "has commits that aren't pushed; the branch won't have them. Pass "
+                    "true only on the user's word, after they have seen the commits in "
+                    "the refusal.")] = False,
 ) -> str:
     """Give a ticket in work its branch and worktree in one repo.
 
@@ -642,6 +647,14 @@ async def add_worktree(
     and records it in `git-branch-name` and `git-branch-repos`. Work on the
     ticket only in that worktree; `@<repo>.git` stays the main clone on `main`.
 
+    Ticket branches are never based or rebased on unpushed work: it protects
+    against local amend and squash. So when the local `main` has commits that
+    aren't in `origin/main`, the call is refused and lists them. Show that
+    refusal to the user before doing anything else: it is the moment they
+    decide whether to push `main` first, put this ticket off, or start the
+    branch without those commits with `ignore_local_commits=true`. Don't push
+    and don't pass the argument on your own.
+
     Safe to retry: the same call after a success returns "No changes". A
     branch or folder that is already there without being recorded is an
     error, never adopted.
@@ -651,7 +664,8 @@ async def add_worktree(
         returns a message starting with `Error:`; nothing is created unless
         the message says otherwise.
     """
-    return await _ticket_tool("add_worktree", ticket=ticket, repo=repo, branch=branch)
+    return await _ticket_tool("add_worktree", ticket=ticket, repo=repo, branch=branch,
+                              ignore_local_commits=ignore_local_commits)
 
 
 def _reject_unknown_arguments(names: tuple[str, ...]) -> None:

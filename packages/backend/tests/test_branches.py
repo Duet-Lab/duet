@@ -7,6 +7,7 @@ Git runs with an empty global config, so the user's hooks and signing
 settings never reach these repositories.
 """
 
+import asyncio
 import subprocess
 import sys
 import threading
@@ -18,6 +19,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
+import mcp_handler
 import services.tickets.branches as branches
 import services.tickets.git as git
 import services.tickets.writes as writes
@@ -26,6 +28,7 @@ from services.tickets import run
 from services.tickets.frontmatter import Frontmatter
 from services.tickets.views import find_for_orientation, ticket_orientation
 from services.tickets.model import TicketEnv
+from mcp.types import CallToolResult
 
 TODAY = date(2026, 11, 13)
 NUMBER = "DUE001"
@@ -340,6 +343,134 @@ class TestAddWorktree:
         text = world.error("add_worktree", ticket=NUMBER, repo="Duet", branch=BRANCH)
         assert "nothing falls back to `main`" in text
         assert snapshot(world) == before
+
+
+class TestUnpushedLocalMain:
+    """A branch never starts from unpushed work, and never silently without it."""
+
+    def test_local_commits_refuse_and_are_listed(self, world: World) -> None:
+        clone = world.clone("Duet")
+        first = commit(clone, "first.txt")
+        second = commit(clone, "second.txt")
+        origin = sh(clone, "rev-parse", "origin/main")
+        before = snapshot(world)
+        text = world.error("add_worktree", ticket=NUMBER, repo="Duet", branch=BRANCH)
+        assert text.startswith(f"Error: the local `main` of `{clone}` has 2 commits that "
+                               f"aren't in `origin/main`:")
+        # Newest first, one per line, short sha and subject.
+        assert f"\n* `{second[:12]}` add second.txt\n* `{first[:12]}` add first.txt\n" in text
+        assert branches.UNPUSHED_RULE in text
+        assert f"start from `origin/main` at `{origin[:12]}`" in text
+        assert "Nothing was changed." in text
+        assert "Show this to the user before doing anything else" in text
+        assert "`ignore_local_commits=true`" in text
+        assert snapshot(world) == before
+        assert world.frontmatter().get("git-branch-name") is None
+        assert not world.worktree("Duet").exists()
+        assert sh(clone, "rev-parse", "main") == second
+
+    def test_refusal_names_one_commit_in_the_singular(self, world: World) -> None:
+        commit(world.clone("Duet"), "local.txt")
+        text = world.error("add_worktree", ticket=NUMBER, repo="Duet", branch=BRANCH)
+        assert "has 1 commit that isn't in `origin/main`:" in text
+
+    def test_argument_starts_from_origin_main_and_names_what_is_left_out(
+            self, world: World) -> None:
+        clone = world.clone("Duet")
+        local = commit(clone, "local.txt")
+        origin = sh(clone, "rev-parse", "origin/main")
+        text = world.ok("add_worktree", ticket=NUMBER, repo="Duet", branch=BRANCH,
+                        ignore_local_commits=True)
+        path = world.worktree("Duet")
+        assert sh(path, "rev-parse", "HEAD") == origin
+        assert f"starts from `origin/main` at `{origin[:12]}`" in text
+        assert (f"Not in this branch (`ignore_local_commits`): 1 commit of the local `main` "
+                f"of `{clone}` that isn't in `origin/main`:") in text
+        assert f"* `{local[:12]}` add local.txt" in text
+        assert sh(clone, "rev-parse", "main") == local
+        assert world.frontmatter().get("git-branch-name") == BRANCH
+
+    def test_argument_is_quiet_when_nothing_is_unpushed(self, world: World) -> None:
+        text = world.ok("add_worktree", ticket=NUMBER, repo="Duet", branch=BRANCH,
+                        ignore_local_commits=True)
+        assert "Not in this branch" not in text
+
+    def test_local_main_equal_to_origin_main_is_unchanged(self, world: World) -> None:
+        clone = world.clone("Duet")
+        assert sh(clone, "rev-parse", "main") == sh(clone, "rev-parse", "origin/main")
+        text = world.ok("add_worktree", ticket=NUMBER, repo="Duet", branch=BRANCH)
+        assert sh(world.worktree("Duet"), "rev-parse", "HEAD") == sh(clone, "rev-parse", "main")
+        assert "Not in this branch" not in text and "ignore_local_commits" not in text
+
+    def test_local_main_behind_origin_main_is_not_unpushed(self, world: World) -> None:
+        clone = world.clone("Duet")
+        old = sh(clone, "rev-parse", "main")
+        newer = world.push_to_main("Duet", "newer.txt")
+        text = world.ok("add_worktree", ticket=NUMBER, repo="Duet", branch=BRANCH)
+        assert sh(world.worktree("Duet"), "rev-parse", "HEAD") == newer
+        assert sh(clone, "rev-parse", "main") == old  # The server never moves local `main`.
+        assert "Not in this branch" not in text
+
+    def test_diverged_main_lists_only_the_local_commits(self, world: World) -> None:
+        clone = world.clone("Duet")
+        local = commit(clone, "local.txt")
+        pushed = world.push_to_main("Duet", "pushed.txt")
+        before = snapshot(world)
+        text = world.error("add_worktree", ticket=NUMBER, repo="Duet", branch=BRANCH)
+        assert f"* `{local[:12]}` add local.txt" in text
+        assert pushed[:12] not in text.split("Ticket branches are never")[0]
+        assert "has 1 commit that isn't" in text
+        assert snapshot(world) == before
+
+    def test_long_list_is_cut(self, world: World) -> None:
+        clone = world.clone("Duet")
+        for i in range(branches._LISTED_COMMITS + 3):
+            commit(clone, f"local{i}.txt")
+        text = world.error("add_worktree", ticket=NUMBER, repo="Duet", branch=BRANCH)
+        assert text.count("\n* `") == branches._LISTED_COMMITS
+        assert "* … and 3 more" in text
+
+    def test_retry_after_success_is_no_changes_despite_new_local_commits(
+            self, world: World) -> None:
+        world.ok("add_worktree", ticket=NUMBER, repo="Duet", branch=BRANCH)
+        commit(world.clone("Duet"), "later.txt")
+        text = world.ok("add_worktree", ticket=NUMBER, repo="Duet", branch=BRANCH)
+        assert text.endswith("No changes.")
+
+    def test_parked_branch_base_is_not_checked(self, world: World) -> None:
+        clone = world.clone("Duet")
+        sh(clone, "branch", "DUE001_parked-saved-work", "origin/main")
+        commit(clone, "local.txt")
+        _write_parked(world, {"Duet": "DUE001_parked-saved-work"})
+        text = world.ok("add_worktree", ticket=NUMBER, repo="Duet", branch=BRANCH)
+        assert "the parked branch `DUE001_parked-saved-work`" in text
+        assert "Not in this branch" not in text
+
+    def test_argument_must_be_a_boolean(self, world: World) -> None:
+        commit(world.clone("Duet"), "local.txt")
+        text = world.error("add_worktree", ticket=NUMBER, repo="Duet", branch=BRANCH,
+                           ignore_local_commits="yes")
+        assert "`ignore_local_commits` must be true or false" in text
+        assert not world.worktree("Duet").exists()
+
+    def test_mcp_tool_publishes_and_passes_the_argument(self, world: World,
+                                                        monkeypatch) -> None:
+        class Service:
+            def ticket_action(self, action: str, **arguments):
+                return world.call(action, **arguments)
+
+        monkeypatch.setattr(mcp_handler, "_orientation_service", Service())
+        tool = {t.name: t for t in asyncio.run(mcp_handler.mcp.list_tools())}["add_worktree"]
+        assert tool.inputSchema["properties"]["ignore_local_commits"]["default"] is False
+        commit(world.clone("Duet"), "local.txt")
+        arguments = {"ticket": NUMBER, "repo": "Duet", "branch": BRANCH}
+        refused = asyncio.run(mcp_handler.mcp.call_tool("add_worktree", arguments))
+        assert isinstance(refused, CallToolResult) and refused.isError
+        assert branches.UNPUSHED_RULE in refused.content[0].text
+        done = asyncio.run(mcp_handler.mcp.call_tool(
+            "add_worktree", {**arguments, "ignore_local_commits": True}))
+        assert not isinstance(done, CallToolResult)
+        assert world.worktree("Duet").is_dir()
 
 
 def _write_parked(world: World, mapping: dict[str, str]) -> None:
