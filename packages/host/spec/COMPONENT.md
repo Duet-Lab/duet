@@ -9,7 +9,7 @@ Electron tray app that writes the pointer file, deploys backend to DuetData, and
 Host is the **single writer** of system configuration and the **owner of backend lifecycle**. Three responsibilities:
 
 1. **Pointer + config.** Writes `~/.org.ve68.duet`. Writes and migrates `DuetConfig/settings.json` and `{machine}.json`. Writes and migrates workspace manifests (`context.json`) on disk and creates the `INDEX.md` frontmatter of a new workspace. Enforces structural invariants (meta workspace at position 0).
-2. **Deployment.** Deploys backend Python code from bundled `extraResources` to `DuetData/backend/`, manages venv + dependencies, writes `VERSION`, owns process spawn / stop / health monitoring.
+2. **Deployment.** Deploys backend Python code from bundled `extraResources` to `DuetData/backend/`, manages venv + dependencies, installs the machine's Claude wrapper in `DuetData/bin/`, writes `VERSION`, owns process spawn / stop / health monitoring.
 3. **AI client integration.** Registers the Duet MCP server in Claude Code, Codex, Antigravity, Kimi Code, Posit Assistant and Claude Desktop. With the "Do Not Deploy Global Prompts" option off, also reads the platform session prompt (`DuetData/duet.md`) and writes it into the prompt-capable clients' config locations; with it on (the default), removes the prompts it deployed there.
 
 Everything in this file describes how Host fulfils these three roles. UI surfaces (tray, wizard, pages) — see [UI.md](UI.md).
@@ -21,7 +21,7 @@ Everything in this file describes how Host fulfils these three roles. UI surface
 | Layer | Responsibility | Files |
 |-------|----------------|-------|
 | `shared/` | Types crossing process boundary (IPC) + pure mappers | `types.ts` (single source of truth), `mappers.ts` |
-| `core/` | Config, app state, deploy, backend, AI clients, instructions, root workspaces, workspace files (manifest + `INDEX.md`), schema migrations, atomic JSON IO, wizard status, app registry | `config.ts`, `app-state.ts`, `deploy.ts`, `backend.ts`, `ai-clients.ts`, `instructions.ts`, `root-workspaces.ts`, `workspace-index.ts`, `schema-migrations.ts`, `json-io.ts`, `wizard-status.ts`, `apps.ts` |
+| `core/` | Config, app state, deploy, Claude wrapper install, backend, AI clients, instructions, root workspaces, workspace files (manifest + `INDEX.md`), schema migrations, atomic JSON IO, wizard status, app registry | `config.ts`, `app-state.ts`, `deploy.ts`, `claudeWrapper.ts`, `backend.ts`, `ai-clients.ts`, `instructions.ts`, `root-workspaces.ts`, `workspace-index.ts`, `schema-migrations.ts`, `json-io.ts`, `wizard-status.ts`, `apps.ts` |
 | `platform/` | Tray, autolaunch | `tray.ts`, `autolaunch.ts` |
 | `main/` | Window, IPC handlers, lifecycle | `index.ts`, `window.ts`, `ipc-handlers.ts` |
 | `preload/` | Bridge main ↔ renderer | `index.ts`, `index.d.ts` |
@@ -204,6 +204,7 @@ Deploys backend from bundled resources to DuetData.
 | Component | Source (extraResources) | Target | Method |
 |-----------|------------------------|--------|--------|
 | Backend | `backend/` | `DuetData/backend/` | Atomic swap (filtered): `.new` → rename → `.old` → delete |
+| Claude wrapper | `DuetData/backend/claude_wrapper.py` (deployed above), `resources/claude-wrapper/launcher.cs` | `DuetData/bin/` | Immutable release folder + launcher published by rename + description (see *Claude wrapper* below) |
 
 Platform instructions (`duet-core.md`) are product-bundled — they live inside the product at `packages/instructions/` (no external repo). In DEV mode `deployBackend()` copies `packages/instructions/*.md` (minus `README.md`) next to the deployed backend via the `copyPlatformInstructions()` helper; in PROD they ship via electron-builder.
 
@@ -215,7 +216,33 @@ Platform instructions (`duet-core.md`) are product-bundled — they live inside 
 
 **PROD deploy guard:** when `deployChannel === 'prod'` and Electron is not packaged (`!app.isPackaged`), deploy checks if bundled backend exists. If not → throws human-readable error: "PROD-деплой недоступен в dev-режиме. Соберите приложение или переключитесь на DEV." Prevents cryptic "Backend source not found" errors in development.
 
-**Flow:** PROD guard → VERSION check (semver) → skip if not newer → **stop backend** (POST `/stop` + grace sleep — no SIGTERM/SIGKILL because deploy has no process reference, see *Backend stop before deploy* below) → deploy backend (atomic swap; in DEV also copy platform instructions via `copyPlatformInstructions()`) → Python check → venv + pip → write VERSION (only on full success).
+**Flow:** PROD guard → VERSION check (semver) → skip if not newer → **stop backend** (POST `/stop` + grace sleep — no SIGTERM/SIGKILL because deploy has no process reference, see *Backend stop before deploy* below) → deploy backend (atomic swap; in DEV also copy platform instructions via `copyPlatformInstructions()`) → Python check → venv + pip → **Claude wrapper** (outcome logged, never fails the deploy) → write VERSION (only on full success).
+
+**Claude wrapper (DUE069).** The Claude Code extension for VS Code starts every `claude` process through the program in its machine-scoped setting `claudeCode.claudeProcessWrapper`; Duet's wrapper adds `--agent <name>` to agent chats (the logic is `backend/claude_wrapper.py`, see the Backend spec; the launch protocol and the setting are the Extension's, see the Extension spec, *Agent chats*). The wrapper is one per machine, shared by every VS Code fork, so Host installs it on every deploy, into `DuetData/bin/`:
+
+| Path | What |
+|------|------|
+| `claude-wrapper-releases/<release id>/` | `claude_wrapper.py` + `release.json` `{"protocol": <n>, "hostVersion": "<Host version>"}`, where `<n>` is the script's own `PROTOCOL = <n>` line, not a Host constant: a DEV source or a branch switch can bring a script of another protocol at the same Host version. The id is the first 16 lowercase hex chars of the SHA-256 of the script bytes, not the Host version, for the same reason. Immutable once published |
+| `claude-wrapper` (macOS, Linux) | POSIX shell launcher: if `DuetData/.venv/bin/python3` (the backend's interpreter, `core/backend.ts:venvPythonPath`, the one source of the venv path) is executable and the release script exists, it records its own `LC_CTYPE` in `DUET_WRAPPER_LC_CTYPE` (`set:<value>`, or empty when unset; the wrapper restores it after Python's C locale coercion, backend spec, *Claude wrapper*) and runs `exec <python> -I -S <release script> "$@"`; otherwise `exec "$@"`, which is `claude` unchanged and without the marker. The check precedes `exec`, since a shell does not continue after a failed `exec`. Paths are single-quoted (`'` → `'\''`), so spaces, Cyrillic and quotes are safe |
+| `claude-wrapper.exe` (Windows) | `resources/claude-wrapper/launcher.cs` compiled on the machine with the .NET Framework compiler that ships with Windows (`%WINDIR%\Microsoft.NET\Framework64\v4.*\csc.exe`, the highest `v4.*` with a `csc.exe`; arguments `/nologo /target:exe /optimize+ /codepage:65001 /out:<temp exe> <source>`). It must be an `.exe`: the extension starts the setting without a shell, and `.cmd` / `.ps1` fail there with `spawn EINVAL`. The two paths are embedded as C# literals with every non-ASCII char escaped as `\uXXXX`. The launcher takes `GetCommandLineW`, drops its own name and passes the rest on unchanged; if `DuetData\.venv\Scripts\python.exe` (from `venvPythonPath` too) and the release script exist it starts `<python> -I -S <release script> <rest>`, else (or if that process cannot be created) `<rest>` itself, which is `claude`. The child is created suspended and with `CREATE_NO_WINDOW` (the Claude extension starts the launcher hidden, so a console child must not get a window of its own), put into a job object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and then resumed; the job handle is not inherited and stays open until the launcher exits, so closing the chat ends the whole tree. Standard handles are inherited (`STARTF_USESTDHANDLES`), the working folder and environment are unchanged, the exit code is the child's. A job that cannot be created or assigned gives a warning on stderr and the launch goes on. `claude` is never started a second time after Python started |
+| `claude-wrapper.json` | `{"protocol": <n>, "hostVersion": "<Host version>", "release": "<release id>"}` — the set the launcher runs; `<n>` is the released script's protocol, as in its `release.json`. The Extension reads it for button readiness |
+
+Steps (`core/claudeWrapper.ts:installClaudeWrapper`, called by `runDeploy` after venv + pip):
+
+1. **Release.** Read `DuetData/backend/claude_wrapper.py` once; its id and its protocol (`core/claudeWrapper.ts:wrapperProtocolOf`, the line `^PROTOCOL = (\d+)$`, CRLF allowed) come from those bytes. A script without that line is not released: the step fails. A complete `claude-wrapper-releases/<id>/` (its `release.json` exists and its `claude_wrapper.py` hashes to the id) is reused and never rewritten. Otherwise an incomplete folder under the id (a removal that stopped partway) is first renamed aside to `.tmp-<id>-<random>`, and the same bytes and `release.json` are written into a temp folder `.tmp-<id>-<random>` next to it and renamed into place.
+2. **Launcher**, built on every deploy (it has its own source, and a launcher fix must reach the install even when the Python code did not change): into a temp file in `bin/` (`.claude-wrapper-<random>.tmp`, or `.tmp.exe` from `csc.exe`), `chmod 755` on POSIX, then one rename onto the permanent name. On Windows a rename failing with `EPERM`/`EBUSY`/`EACCES` is tried 5 times, 200 ms apart, since an antivirus scan of the new `.exe` holds it briefly. The published path always holds a finished executable that points at a finished release. Removing the temp files after the rename never fails the step (a leftover waits for cleanup), so once the launcher is replaced the description follows.
+3. **Description**, written (atomic JSON write) only after the launcher rename succeeded. Between the two the description is still the old one; that is not protected, because the protocol number inside each launch request protects the launch.
+4. **Cleanup** (after a successful step only): remove releases other than the one the description now names and one previous — the one the description named before this deploy, or, if that is the same release, no longer exists or there was none, the newest other by its `release.json` mtime (a running launch or a busy launcher may still use it) — plus leftover `.tmp-*` release folders and `.claude-wrapper-*` temp files in `bin/`. A release is renamed to `.tmp-<id>-<random>` before it is deleted, so a deletion that stops partway never leaves an incomplete folder under a release id. A removal that fails is left for the next deploy.
+
+Outcomes, logged as one deploy log line on the Backend page; none of them fails the deploy or the backend start:
+
+| Outcome | When | Log line |
+|---------|------|----------|
+| `updated` | Release, launcher and description describe the new set | «Обёртка Duet обновлена (выпуск <id>)» |
+| `kept` | The step failed before replacing an installed launcher: the launcher is busy (on Windows a running `.exe` cannot be replaced while a chat is open: `EPERM`/`EBUSY`/`EACCES` on every rename attempt while a launcher is installed gives «запускатель занят (открыт чат Claude)»; on POSIX the rename error itself is the reason), `csc.exe` failed, or the backend has no `claude_wrapper.py` or no `PROTOCOL` line in it. The previous launcher, its release and description stay untouched and consistent | «Обёртка Duet: сохранена прежняя рабочая версия — <reason>. Закройте чаты Claude и повторите деплой» (the deploy button works at the same Host version too) |
+| `not_installed` | No working set: the first install failed (no `csc.exe`, no `launcher.cs`, no `claude_wrapper.py` or no `PROTOCOL` line in it, a rename error — with no launcher installed the OS error is the reason), or the description could not be written after the launcher was published | «Обёртка Duet не установлена: <reason>» |
+
+`launcher.cs` ships as a file: `electron-builder.yml` copies `resources/` to `<resourcesPath>/resources/` (extraResources), so packaged `runDeploy` reads `<resourcesPath>/resources/claude-wrapper/launcher.cs`; in dev `main/ipc-handlers.ts` passes `packages/host/resources/claude-wrapper/launcher.cs` (relative to `out/main/`, as `platform/tray.ts` resolves tray icons) in `DeployPaths.claudeWrapperLauncherSource`. Only Windows reads it.
 
 **Post-deploy configure:** after `runDeploy()` completes, the deploy IPC handler calls `configureAllAgents(...)` so `duet.md` is rebuilt and redeployed — `duet.md` never goes stale after a backend upgrade.
 
@@ -229,7 +256,7 @@ Platform instructions (`duet-core.md`) are product-bundled — they live inside 
 
 SHA (PROD): `git rev-parse --short HEAD` at build time → `resources/BUILD_SHA` → baked into bundle. Timestamp (DEV): `YYMMDDHHMM` at deploy time.
 
-VERSION is NOT written if any step fails (Python not found, pip failed, etc.).
+VERSION is NOT written if any step fails (Python not found, pip failed, etc.). The Claude wrapper step is the exception: its outcome is only logged, and VERSION is written after it whatever it is.
 
 **Deploy warning** (`isDeployWarning`): channel-aware staleness check for tray icon.
 - PROD: warns on dev version deployed, SHA mismatch, or semver upgrade needed.
@@ -245,8 +272,9 @@ VERSION is NOT written if any step fails (Python not found, pip failed, etc.).
 - `readBuildSha(resourcesPath)` → `string | null` — read bundled BUILD_SHA
 - `formatDeployTimestamp(date?)` / `parseDeployTimestamp(ts)` — YYMMDDHHMM format
 - `isSourceNewer(dirPath, since)` → boolean — check if `.py` files changed after deploy (DEV mode)
+- Claude wrapper plan (`core/claudeWrapper.ts`): `claudeWrapperLayout(duetDataPath, platform)` (interpreter from `core/backend.ts:venvPythonPath`), `releaseIdOf(bytes)`, `wrapperProtocolOf(text)`, `shellQuote` / `posixLauncherText(python, script)`, `csharpStringLiteral` / `launcherCSharpSource(template, python, script)`, `findCsc(windir, listDir, exists)` / `cscArgs(source, out)`, `releasesToRemove(entries, current, previouslyDescribed)`, `claudeWrapperLogLine(result)`; `installClaudeWrapper(install, deps)` runs the step with injectable platform, rename, retry pause and compiler. `CLAUDE_WRAPPER_PROTOCOL` is the protocol of the wrapper this Host version ships; the install never writes it, and a unit test checks it equals the Extension's `LAUNCH_PROTOCOL` and the script's `PROTOCOL`
 
-Implementation: `core/deploy.ts`.
+Implementation: `core/deploy.ts`, `core/claudeWrapper.ts`.
 
 ### Backend Lifecycle
 
@@ -581,7 +609,7 @@ Config: `electron-builder.yml`.
 - `appId`: `org.ve68.duet`.
 - macOS: DMG, no code signing, no notarize.
 - Windows: NSIS installer.
-- `extraResources`: `resources/` (tray icons), `backend/` (bundled Python backend deployed at runtime).
+- `extraResources`: `resources/` (tray icons, `claude-wrapper/launcher.cs`), `backend/` (bundled Python backend deployed at runtime).
 
 **CI:** `build-host.yml` builds all 3 platforms on push to main (if `packages/host/` changed). No auto-publish — artifacts downloaded manually from Actions → GitHub Release.
 
@@ -594,7 +622,7 @@ npm run typecheck    # tsc
 
 | Suite | Files | What |
 |-------|-------|------|
-| Unit | `__tests__/unit/core/`, `__tests__/unit/main/`, `__tests__/unit/platform/`, `__tests__/unit/shared/`, `__tests__/unit/renderer/` | core-flow, config, app-state, deploy, backend, backend start, apps, ai-clients, agent-status, host-sync, instructions, root-workspaces, workspace-index, schema-migrations, wizard-status, agents IPC, user-name IPC, global-prompts IPC, preload channels, Idle structure, tray updates, App idle (jsdom), user name and global prompts on the pages, mappers, navigation |
+| Unit | `__tests__/unit/core/`, `__tests__/unit/main/`, `__tests__/unit/platform/`, `__tests__/unit/shared/`, `__tests__/unit/renderer/` | core-flow, config, app-state, deploy, Claude wrapper (real POSIX install into a temp DuetData with a space, Cyrillic and `'` in its path, a fake claude run through the published launcher incl. missing interpreter / script, protocol read from the script, release reuse and rebuild of an incomplete release folder, publish order, busy launcher, cleanup through `.tmp-` renames, a launch across the backend folder swap; Windows build with an injected compiler incl. rename retries and a build leftover after publication; one launch protocol across Extension, Backend and Host), backend, backend start, apps, ai-clients, agent-status, host-sync, instructions, root-workspaces, workspace-index, schema-migrations, wizard-status, agents IPC, user-name IPC, global-prompts IPC, preload channels, Idle structure, tray updates, App idle (jsdom), user name and global prompts on the pages, mappers, navigation |
 | E2E | Disabled (CI) | WebdriverIO, monorepo symlink issues |
 
 **Testability:**
@@ -614,6 +642,8 @@ npm run typecheck    # tsc
 | All IPC types (single source of truth) | `shared/types.ts` |
 | Severity type, StatusItem, PageStatus | `shared/types.ts` (types), `core/wizard-status.ts` (functions) |
 | VERSION metadata parsing + writing | `core/deploy.ts` (`parseVersionMeta`, `writeVersion`, `readBuildSha`) |
+| Claude wrapper install (release, launcher, description, cleanup, outcomes) | `core/claudeWrapper.ts`, called from `core/deploy.ts:runDeploy()` |
+| Windows wrapper launcher source | `resources/claude-wrapper/launcher.cs` |
 | Deploy warning logic (channel-aware) | `core/deploy.ts:isDeployWarning()` |
 | Pointer file path / machine config | `core/config.ts` |
 | What triggers tray icon change | `main/index.ts:updateAppState()` → `core/host-sync.ts:recompute()` |

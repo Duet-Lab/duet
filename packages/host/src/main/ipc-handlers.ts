@@ -366,7 +366,8 @@ export const setupIpcHandlers = (context: IpcHandlersContext): void => {
           duetDataPath: state.duetDataPath,
           appVersion,
           backendSourcePath,
-          deployChannel
+          deployChannel,
+          claudeWrapperLauncherSource: getClaudeWrapperLauncherSource()
         },
         port,
         pythonPath,
@@ -579,4 +580,13 @@ function getResourcesPath(): string {
   // Dev mode: extraResources aren't bundled.
   // Symlink or copy resources to resources-dev/ for testing.
   return join(__dirname, '../../resources-dev')
+}
+
+/**
+ * The Windows wrapper launcher source (DUE069) in dev: the source tree next to out/main/
+ * (as platform/tray.ts resolves icons). Packaged: undefined, and runDeploy takes
+ * <resourcesPath>/resources/claude-wrapper/launcher.cs, where extraResources puts it.
+ */
+function getClaudeWrapperLauncherSource(): string | undefined {
+  return app.isPackaged ? undefined : join(__dirname, '../../resources/claude-wrapper/launcher.cs')
 }

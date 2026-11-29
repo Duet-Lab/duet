@@ -7,6 +7,7 @@
  * - Bundled resources в process.resourcesPath (extraResources в electron-builder)
  * - Backend: atomic swap (.new → rename) → DuetData/backend/
  * - Post-deploy: Python check, venv, pip install (async)
+ * - Claude wrapper: release + launcher + description in DuetData/bin/ (core/claudeWrapper.ts)
  * - VERSION file: app version → DuetData/backend/VERSION
  * - Platform instructions (duet-core): bundled next to
  *   backend. PROD — via electron-builder; DEV — copied from the sibling
@@ -29,6 +30,7 @@ import { join, basename } from 'path'
 import { execFile } from 'child_process'
 
 import { stopBackend, startBackend, venvPythonPath } from './backend'
+import { installClaudeWrapper, claudeWrapperLogLine } from './claudeWrapper'
 import type { StopOptions } from './backend'
 import type { ChildProcess } from 'child_process'
 import type { AppState, DeployChannel, DeployStatus, PythonStatus } from '../shared/types'
@@ -65,6 +67,11 @@ export interface DeployPaths {
   backendSourcePath?: string
   /** Deploy channel for VERSION metadata. Default: 'prod'. */
   deployChannel?: DeployChannel
+  /**
+   * resources/claude-wrapper/launcher.cs, compiled into the Windows wrapper launcher.
+   * Default: `<resourcesPath>/resources/claude-wrapper/launcher.cs` (packaged layout).
+   */
+  claudeWrapperLauncherSource?: string
 }
 
 // =============================================================================
@@ -460,7 +467,8 @@ export const setupVenv = async (paths: DeployPaths, pythonCmd: string): Promise<
 // =============================================================================
 
 /**
- * Полный деплой: stop backend + instructions + backend + venv + version + start backend.
+ * Полный деплой: stop backend + instructions + backend + venv + Claude wrapper + version +
+ * start backend.
  * Вызывается из main process.
  *
  * pythonCmd — путь к Python, определённый ДО деплоя через UI (python:detect / python:validate).
@@ -494,11 +502,22 @@ export const runDeploy = async (
   log('Настройка Python venv и зависимостей...')
   await setupVenv(paths, pythonCmd)
 
-  // 4. Write VERSION only after full success
+  // 4. Install the Claude wrapper. Its outcome is only logged: it never fails the deploy.
+  log('Сборка обёртки Duet...')
+  const wrapper = await installClaudeWrapper({
+    duetDataPath: paths.duetDataPath,
+    hostVersion: paths.appVersion,
+    launcherSourcePath:
+      paths.claudeWrapperLauncherSource ??
+      join(paths.resourcesPath, 'resources', 'claude-wrapper', 'launcher.cs')
+  })
+  log(claudeWrapperLogLine(wrapper))
+
+  // 5. Write VERSION only after full success
   const writtenVersion = writeVersion(paths)
   log(`VERSION: ${writtenVersion}`)
 
-  // 5. Start backend after successful deploy
+  // 6. Start backend after successful deploy
   let proc: ChildProcess | null = null
   try {
     log('Запуск backend...')

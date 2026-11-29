@@ -42,6 +42,7 @@ server.py (entry point, lifecycle)
     └── normalization.py     NFC paths
 
 mcp_stdio_bridge.py          separate process: stdio ⇄ /mcp for Claude Desktop (stdlib only)
+claude_wrapper.py            separate process: in front of every `claude` launch of the Claude Code VS Code extension (stdlib only)
 ```
 
 ### Module Responsibilities
@@ -66,6 +67,7 @@ mcp_stdio_bridge.py          separate process: stdio ⇄ /mcp for Claude Desktop
 | `aliases.py` | Resolve `@alias` → absolute path | Config management |
 | `config.py` | Read pointer + settings + machine config, path getters | Write config files |
 | `mcp_stdio_bridge.py` | Standalone stdio ⇄ HTTP forwarder to `/mcp`, launched by Claude Desktop | Import any backend module or the MCP SDK |
+| `claude_wrapper.py` | Standalone program the Claude Code extension starts in place of `claude`: adds `--agent <name>` to a new chat an agent tile in the Claude card of the extension's chat chooser (`duet.chats.open`) asked for and to a resumed chat, logs every launch of a workspace window, then becomes `claude` | Import any backend module or a package outside the standard library; write to stdout; fail a launch |
 
 ### Boundaries (CRITICAL)
 
@@ -75,7 +77,8 @@ mcp_stdio_bridge.py          separate process: stdio ⇄ /mcp for Claude Desktop
 | `scanner.py` never imports `mcp_handler` | Domain isolation |
 | `config.py` never writes files | Read-only contract |
 | `db.py` never validates domain rules | Just CRUD |
-| Only `services/tickets/git.py` starts a process (git), by a list of arguments without a shell, with `git -C <folder>`, `GIT_TERMINAL_PROMPT=0`, `LC_ALL=C` and a timeout on every call (minutes for `fetch`, seconds for local commands); `tests/test_branches.py` checks that no other module imports `subprocess` | The ticket branch operations made the Backend run a program for the first time; one module keeps the boundary visible: no credential prompt can hang the server, and git's output reaches an agent only in the text of an error |
+| Among the server's modules only `services/tickets/git.py` starts a process (git), by a list of arguments without a shell, with `git -C <folder>`, `GIT_TERMINAL_PROMPT=0`, `LC_ALL=C` and a timeout on every call (minutes for `fetch`, seconds for local commands); `tests/test_branches.py` checks that no other module mentions `subprocess`, except the modules it names as outside the server (`claude_wrapper.py`) | The ticket branch operations made the Backend run a program for the first time; one module keeps the boundary visible: no credential prompt can hang the server, and git's output reaches an agent only in the text of an error |
+| `claude_wrapper.py` is not part of the server: it starts `claude` with `os.execvp` (POSIX) or `subprocess.Popen` (Windows), and no server module imports it (`tests/test_claude_wrapper.py` checks that) | It is the program in front of `claude`, so starting `claude` is its job; `tests/test_branches.py` exempts it by name from the one-process-runner check, with the reason in a comment |
 
 ### Key Decisions
 
@@ -149,6 +152,59 @@ The canonical Streamable HTTP endpoint is `/mcp`. Both `/mcp` and `/mcp/` reach 
 | Not covered | The server→client GET stream: the backend answers with plain JSON (`json_response=True`) and never pushes on its own |
 
 Standard library only, so it runs on any venv regardless of the installed MCP SDK version. Deployed with the rest of `packages/backend` (`**/*.py`). Tests: `tests/test_mcp_stdio_bridge.py` (against a fake `/mcp` that can forget sessions).
+
+### Claude wrapper (`claude_wrapper.py`)
+
+The program that the Claude Code extension for VS Code starts in place of `claude` (setting `claudeCode.claudeProcessWrapper`), in every window and every VS Code fork on the machine (DUE069). It gives a chat the agent an agent tile in the Claude card of the Duet extension's chat chooser (`duet.chats.open`) asked for, and keeps that agent when the chat is resumed. The card's plain chat («Обычный чат без агента») publishes a request with no agent, which the wrapper takes and answers without changing the launch: the plain tab then owns a request of its own and cannot take the one of a tile pressed right after it. The launch request it serves, its renames and its `result:` lines are a protocol shared with the Extension: see [`extension/spec/COMPONENT.md` → Agent chats (DUE069)](../../extension/spec/COMPONENT.md).
+
+**How it runs.** Host copies the deployed `claude_wrapper.py` into an immutable release `DuetData/bin/claude-wrapper-releases/<release id>/` and builds the launcher `DuetData/bin/claude-wrapper[.exe]` that the setting names (Host spec, *Deploy Service*). The launcher runs `<DuetData>/.venv` Python `-I -S <release>/claude_wrapper.py <claude binary> <claude arguments…>`. The script finds DuetData from its own path (the parent of `bin/`); a script that is not in a `bin/claude-wrapper-releases/<id>/` folder launches `claude` unchanged and logs nothing. Standard library only, no backend import, Python 3.10 or later: the file is run alone.
+
+**Parsing rules.**
+
+| Input | Rule |
+|-------|------|
+| Arguments | The words of `sys.argv`, never joined into a string. A chat: the two adjacent words `--input-format`, `stream-json`. A resume: a word `--resume=<id>` or the pair `--resume`, `<id>`. Agent already chosen: the word `--agent` or a word starting with `--agent=` (`--agents` is not one) |
+| Workspace | The launch's working folder (the window's first folder) is a Duet workspace when its `context.json` is a JSON object with a numeric `version` (`true`, `NaN` and `Infinity` are not numbers). The name is the `name` field of its `INDEX.md`, read by the Extension's rule (`core/intents/tickets.ts` `parseWorkspaceFrontmatter`, `core/pathUtils.ts` `frontmatterValue`, the final trim of `readWorkspaceManifest`) so that both compute the same launch folder: the first 8 KB, a cut character becomes U+FFFD; one BOM dropped; lines split by `\r?\n`; the first line is `---`; up to the next `---`, lines `name\s*:<value>`, the last one wins; the value is trimmed, a trailing `\s+#…` dropped, trimmed, one pair of equal quotes `"`, `'` or `` ` `` dropped, trimmed; empty, `null` and `~` are no name. Whitespace, `.` and `$` mean what they mean in JavaScript, not in Python. The cases both readers must agree on: `tests/shared/workspace-name-cases.json` |
+| Launch folder | `DuetData/workspaces/<name>/chatLaunches/`; the wrapper creates it (`700`) and its log (`600`) when they are missing. A name that cannot name a folder (empty, `.`, `..`, a path separator, a leading dot, a control character — the Extension's `launchFolderNameProblem`) has no launch folder: unchanged, nothing logged |
+| Pending request | `<deadline>_<8 hex>.txt`, deadline `YYYYMMDDHHmmss` UTC; valid while the current UTC time in whole seconds is not past the deadline |
+| Request | UTF-8 lines `key: value`, split at the first `:`, key and value trimmed, the first line of a key wins; `protocol` must equal the wrapper's `PROTOCOL` (1); no `agent` line is the plain chat's request; an `agent` line is non-empty (`agent empty` otherwise), without control characters |
+| Session agent | `${CLAUDE_CONFIG_DIR:-~/.claude}/projects/*/<session id>.jsonl` (found by file name, so the project folder name rule is not repeated), read line by line: the first line that parses as a JSON object with `"type": "agent-setting"` and a non-empty string `agentSetting`; a name with a control character (NUL among them) or one that cannot be encoded as an argument (a lone surrogate) is no agent. The record is not the first line of a real history; a fork's history starts with the records of its original, so a fork resumes with the original's agent |
+
+**Algorithm**, on every launch ("unchanged" is `claude` with the original arguments):
+
+1. The working folder is not a Duet workspace, or its name cannot name a launch folder → unchanged, nothing logged.
+2. Open the workspace's `wrapper.log`; if that fails, unchanged, and no request is taken.
+3. Agent already chosen → unchanged (`already-agent`).
+4. Not a chat → unchanged (`not-chat`). Pending requests are not touched.
+4a. A config probe — the chat arguments with `CLAUDE_CODE_CONFIG_PROBE` in the environment, which the Claude extension sets on its service launches that only read cloud sessions (2.1.332 makes them on every window open, seen in real logs) → unchanged (`config-probe`). Pending requests are not touched.
+5. A resume → with the session agent, `--agent <name>` (`resume-agent <name>`); without a usable one, or when the id is not a UUID, unchanged (`resume-no-agent`).
+6. A new chat → pending requests by name (deadline first), expired ones skipped; the first one renamed to `_<id>.txt` is this launch's. The wrapper appends `--- taken <ISO 8601 UTC with ms> pid <pid>`, then exactly one line: `result: agent-added` and launches with `--agent <agent>` (`new-chat-agent <id> <agent>`); for a request with no `agent` line (the plain chat's), `result: no-agent` and launches unchanged (`new-chat-plain <id>`); or `result: error <reason>` and launches unchanged (`new-chat-error <id> <reason>`). A request of another protocol gets `result: error protocol <its protocol> unsupported, wrapper protocol 1`, with an `agent` line or without; an `agent` line that is there but empty gets `result: error agent empty`. Nothing else is written to the request. Both lines are written before `claude` starts, so `agent-added` and `no-agent` confirm the choice of arguments, not the start: if the final arguments then fail to start and the original ones are started instead, only the line on stderr shows it.
+7. No pending request → unchanged (`new-chat-default`): the chat gets the default agent of the workspace settings.
+
+`--agent <name>` is appended at the end, as two words. Any failure of the wrapper's own logic launches unchanged and logs `wrapper-error <message>` when the log is open. Nothing is written to stdout before `claude` starts: stdout carries stream-json to the extension.
+
+**Environment.** `claude` gets the environment the launcher got. Python's C locale coercion (PEP 538), which `-I` keeps on, sets `LC_CTYPE` (to `C.UTF-8`) before the script runs when the locale is `C` or unset. The script's contract: when `DUET_WRAPPER_LC_CTYPE` is in its environment (empty: `LC_CTYPE` was unset; `set:<value>`: it was set, perhaps to empty), before anything else it sets `LC_CTYPE` back to that value or removes it, and drops the marker, so neither the log nor `claude` sees the coerced value or the marker. The POSIX launcher is expected to set the marker just before it runs Python (Host spec, *Deploy Service*). Without the marker (a launcher that does not write it, Windows, which has no coercion) the environment is left as Python has it.
+
+**Starting `claude`.** POSIX: `os.execvp` — the process becomes `claude`, with the same pid and streams. Windows has no such replacement, so `claude` runs as a child (`subprocess.Popen` with a list of arguments, which quotes them for the C runtime, and `CREATE_NO_WINDOW`, because the extension starts the launcher hidden) with the inherited streams, working folder and environment; the wrapper waits and exits with its exit code; the launcher's job object ends the tree when the tab closes. When the final arguments cannot start (any exception, such as a word the system cannot pass), the original arguments are started instead, after a line on stderr; a child that has started is never started again. A `claude` that cannot be started with its original arguments either: a line on stderr, exit code 127.
+
+**Log** `chatLaunches/wrapper.log`, one block per launch, written with one `write` so blocks of concurrent launches do not mix:
+
+```
+=== 2026-11-28T15:30:00.912Z pid 81808 release 0123456789abcdef
+cwd: /Users/me/Desk
+arg 0: /…/claude
+arg 1: --output-format
+…
+arg 6 [+]: --agent
+arg 7 [+]: Socrates
+env CLAUDE_CONFIG_DIR=/Users/me/.claude
+…
+decision: new-chat-agent 20261128153015_7f3a91c2 Socrates
+```
+
+Every argument and the whole environment are logged with their values, unmasked (the files are the user's own, `600` in a `700` folder). Words the wrapper added are marked `[+]`; line breaks inside a value are written `\n` (`\r` for CR); a value that is not valid Unicode is backslash-escaped. A log past 512 KB becomes `wrapper.log.1` (the previous `.1` is deleted) before the next block: at most two files of about half a megabyte, so the recent history stays and nothing piles up that nobody cleans. The log is looked at again just before the rename, and renamed only when it is still past the limit and still the same file, so a log another wrapper has just rotated and started anew never replaces `.1`. A lost log block never undoes a request already served.
+
+Tests: `tests/test_claude_wrapper.py` — the script copied into a temporary release folder and run with `python -I -S` in front of a fake `claude` that prints its arguments, pid and stdin.
 
 ### Orientation
 
@@ -520,6 +576,8 @@ tests/
 
 **Contracts:**
 - All tests use `tmp_path`. Never write to real DuetData.
+- A rule the Extension implements too is tested against one shared case file in `/tests/shared/` (the workspace name rule: `workspace-name-cases.json`), read by the tests of both.
+- Tests that start `claude_wrapper.py` give it an environment built from scratch, with `HOME` and `CLAUDE_CONFIG_DIR` inside `tmp_path`.
 - Use `EntityFactory` instead of raw `Entity()` construction.
 
 ### Running
@@ -538,6 +596,7 @@ Backend has no standalone build — bundled into Host's `extraResources` (see [`
 | HTTP endpoints | `server.py` |
 | MCP tools | `mcp_handler.py` |
 | MCP stdio bridge | `mcp_stdio_bridge.py` |
+| Claude wrapper: workspace name, request claim, session agent, log, launch | `claude_wrapper.py` (`read_workspace_name`, `claim_request`, `serve_request`, `session_agent`, `usable_agent`, `decide`, `open_log`, `log_block`, `restore_lc_ctype`, `launch`) |
 | Workspace folder → workspace, window ticket, orientation answer | `services/orientation.py` (`resolve_workspace`, `_window_ticket`, `_ticket_folder`, `get_orientation`) |
 | Entity listing | `services/entities.py` |
 | Hierarchy scan | `scanner.py:_scan_workspace()` |

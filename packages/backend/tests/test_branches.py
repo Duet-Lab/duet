@@ -926,10 +926,18 @@ def test_missing_git_is_a_clear_error(monkeypatch, tmp_path) -> None:
         git.is_clean(tmp_path)
 
 
+# Modules outside the server that may start processes. `claude_wrapper.py` is a
+# standalone program the Claude wrapper launcher runs in front of every `claude` launch
+# (DUE069): starting `claude` is its job, it is never imported by the server, and on
+# Windows it runs `claude` as a subprocess.
+PROCESS_STARTERS_OUTSIDE_THE_SERVER = {"claude_wrapper.py"}
+
+
 def test_only_the_git_module_starts_processes() -> None:
     backend = Path(__file__).parent.parent
     offenders = [p.relative_to(backend).as_posix() for p in backend.rglob("*.py")
                  if ".venv" not in p.parts and "tests" not in p.parts
                  and "subprocess" in p.read_text(encoding="utf-8")
-                 and p.name != "git.py"]
+                 and p.name != "git.py"
+                 and p.relative_to(backend).as_posix() not in PROCESS_STARTERS_OUTSIDE_THE_SERVER]
     assert offenders == []

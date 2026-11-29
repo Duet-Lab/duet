@@ -1,0 +1,170 @@
+{
+  "_comment": "Shared cases for the workspace name rule (DUE069). Read by the extension (core/intents/tickets.ts parseWorkspaceFrontmatter + readWorkspaceManifest trim) and by the backend claude_wrapper.py tests: both readers must give `name` for `head`, the start of a workspace INDEX.md. null means no name.",
+  "cases": [
+    {
+      "label": "plain",
+      "head": "---\nname: DuetDev\n---\n\n# Title\n",
+      "name": "DuetDev"
+    },
+    {
+      "label": "double quotes",
+      "head": "---\nname: \"Duet Dev\"\n---\n\n# Title\n",
+      "name": "Duet Dev"
+    },
+    {
+      "label": "single quotes",
+      "head": "---\nname: 'Duet Dev'\n---\n\n# Title\n",
+      "name": "Duet Dev"
+    },
+    {
+      "label": "backticks",
+      "head": "---\nname: `Duet Dev`\n---\n\n# Title\n",
+      "name": "Duet Dev"
+    },
+    {
+      "label": "mismatched quotes are kept",
+      "head": "---\nname: \"Duet Dev'\n---\n\n# Title\n",
+      "name": "\"Duet Dev'"
+    },
+    {
+      "label": "quotes inside spaces",
+      "head": "---\nname:   \"  Duet Dev  \"  \n---\n\n# Title\n",
+      "name": "Duet Dev"
+    },
+    {
+      "label": "trailing comment",
+      "head": "---\nname: DuetDev # the desk\n---\n\n# Title\n",
+      "name": "DuetDev"
+    },
+    {
+      "label": "comment after quotes",
+      "head": "---\nname: \"DuetDev\" # the desk\n---\n\n# Title\n",
+      "name": "DuetDev"
+    },
+    {
+      "label": "hash without space is part of the value",
+      "head": "---\nname: Duet#Dev\n---\n\n# Title\n",
+      "name": "Duet#Dev"
+    },
+    {
+      "label": "value starting with hash",
+      "head": "---\nname: #1 Desk\n---\n\n# Title\n",
+      "name": "#1 Desk"
+    },
+    {
+      "label": "byte order mark",
+      "head": "﻿---\nname: DuetDev\n---\n\n# Title\n",
+      "name": "DuetDev"
+    },
+    {
+      "label": "CRLF line endings",
+      "head": "---\r\nfolder-type: workspace\r\nname: DuetDev\r\n---\r\n",
+      "name": "DuetDev"
+    },
+    {
+      "label": "Cyrillic",
+      "head": "---\nname: \"МетаЛаб\"\n---\n\n# Title\n",
+      "name": "МетаЛаб"
+    },
+    {
+      "label": "Cyrillic with spaces",
+      "head": "---\nname: Корневая папка\n---\n\n# Title\n",
+      "name": "Корневая папка"
+    },
+    {
+      "label": "no space after colon",
+      "head": "---\nname:DuetDev\n---\n\n# Title\n",
+      "name": "DuetDev"
+    },
+    {
+      "label": "space before colon",
+      "head": "---\nname : DuetDev\n---\n\n# Title\n",
+      "name": "DuetDev"
+    },
+    {
+      "label": "tab before value",
+      "head": "---\nname:\tDuetDev\t\n---\n\n# Title\n",
+      "name": "DuetDev"
+    },
+    {
+      "label": "no-break space around value",
+      "head": "---\nname: DuetDev \n---\n\n# Title\n",
+      "name": "DuetDev"
+    },
+    {
+      "label": "ideographic space around value",
+      "head": "---\nname:　DuetDev　\n---\n\n# Title\n",
+      "name": "DuetDev"
+    },
+    {
+      "label": "empty value",
+      "head": "---\nname:\n---\n\n# Title\n",
+      "name": null
+    },
+    {
+      "label": "blank value",
+      "head": "---\nname:    \n---\n\n# Title\n",
+      "name": null
+    },
+    {
+      "label": "null",
+      "head": "---\nname: null\n---\n\n# Title\n",
+      "name": null
+    },
+    {
+      "label": "tilde",
+      "head": "---\nname: ~\n---\n\n# Title\n",
+      "name": null
+    },
+    {
+      "label": "quoted empty",
+      "head": "---\nname: \"\"\n---\n\n# Title\n",
+      "name": null
+    },
+    {
+      "label": "two names, last wins",
+      "head": "---\nname: First\nicon: 🛠️\nname: Second\n---\n\n# Title\n",
+      "name": "Second"
+    },
+    {
+      "label": "indented nested field is not top-level",
+      "head": "---\nmeta:\n  name: Nested\nname: Top\n---\n\n# Title\n",
+      "name": "Top"
+    },
+    {
+      "label": "only an indented name",
+      "head": "---\nmeta:\n  name: Nested\n---\n\n# Title\n",
+      "name": null
+    },
+    {
+      "label": "name after closing fence is ignored",
+      "head": "---\nicon: x\n---\nname: Body\n",
+      "name": null
+    },
+    {
+      "label": "no opening fence",
+      "head": "name: DuetDev\n",
+      "name": null
+    },
+    {
+      "label": "opening fence with trailing space",
+      "head": "--- \nname: DuetDev\n---\n",
+      "name": null
+    },
+    {
+      "label": "unterminated frontmatter",
+      "head": "---\nname: DuetDev\n",
+      "name": "DuetDev"
+    },
+    {
+      "label": "other key with name prefix",
+      "head": "---\nnames: Wrong\nname: Right\n---\n\n# Title\n",
+      "name": "Right"
+    },
+    {
+      "label": "emoji in name",
+      "head": "---\nname: 🛠️ Desk\n---\n\n# Title\n",
+      "name": "🛠️ Desk"
+    }
+  ]
+}

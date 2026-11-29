@@ -9,8 +9,8 @@ import { ChatScopeReader } from '../../core/chats/context';
 import { ChatStore, PreparationRecord, chatScopeKey } from '../../core/chats/storage';
 import { CodexRpc, RpcClient, codexConversationPath, codexEnvironment, firstTurn, listCodexThreads, codexErrorMessage } from '../../core/chats/codex';
 import { discardPreparation, prepareCodex } from '../../core/chats/preparation';
-import { ChatChooserController, ChooserPorts } from '../../core/chats/controller';
-import { chooserHtml, ChooserState, creationBlockedReason, chatCreationLabel } from '../../core/chats/view';
+import { ChatChooserController, ChooserAgents, ChooserPorts } from '../../core/chats/controller';
+import { AgentCardView, chooserHtml, ChooserState, creationBlockedReason, chatCreationLabel } from '../../core/chats/view';
 import { createMemFs, workspaceFiles } from './helpers/memFs';
 import { WorkspaceEntity } from '../../core/api-client';
 
@@ -286,9 +286,13 @@ describe('chooser lifecycle without VS Code mocks', () => {
         const { controller, ports, states } = coordinator(); ports.providers = () => []; ports.scope = vi.fn(async () => scope);
         await controller.refresh(); expect(states.at(-1)?.providers).toEqual([]); expect(ports.scope).not.toHaveBeenCalled();
     });
-    it('honestly defers Claude without closing or starting a process', async () => {
-        const { controller, ports, rpc } = coordinator(); await controller.refresh(); await controller.message({ action: 'new', provider: 'claude' });
+    it('honestly defers opening Claude history without closing or starting a process', async () => {
+        const { controller, ports, rpc } = coordinator(); await controller.refresh(); await controller.message({ action: 'open', provider: 'claude', id: 'claude-id' });
         expect(ports.notice).toHaveBeenCalledWith(expect.stringContaining('пока не подключено')); expect(ports.close).not.toHaveBeenCalled(); expect(rpc.calls.some(value => value.method === 'thread/start')).toBe(false);
+    });
+    it('has no Claude «new» action any more: new Claude chats come from the agent card', async () => {
+        const { controller, ports, rpc } = coordinator(); await controller.refresh(); await controller.message({ action: 'new', provider: 'claude' });
+        expect(ports.notice).not.toHaveBeenCalled(); expect(ports.close).not.toHaveBeenCalled(); expect(rpc.calls.some(value => value.method === 'thread/start')).toBe(false);
     });
     it('hands off before disposal and never archives the native writer', async () => {
         const { controller, ports, store, rpc } = coordinator(); await controller.refresh(); await controller.message({ action: 'new', provider: 'codex' });
@@ -628,6 +632,128 @@ describe('review regressions: rendered Russian chooser DOM', () => {
         const time = nodes.find(node => node.tag === 'time')!;
         expect(time.title).not.toBe(''); expect(time.dateTime).toBe('1970-01-01T00:00:00.001Z');
         expect(nodes.some(node => node.tag === 'img')).toBe(false);
+    });
+});
+
+describe('the agent tiles of the Claude card (DUE069, Р9)', () => {
+    const base: ChooserState = { context: 'DuetDev', error: '', busy: false, status: '', pending: [], providers: [{ provider: 'claude', sessions: [], complete: true, loading: false, warnings: [] }] };
+    const card = (over: Partial<AgentCardView> = {}): AgentCardView => ({
+        loading: false, empty: null, busy: false, waiting: null, line: null,
+        tiles: [{ name: 'aristotle', description: 'Sorts things into kinds', icon: '' }, { name: 'Socrates', description: 'Asks questions\nuntil clear', icon: '🦉' }],
+        ...over
+    });
+    const tiles = (nodes: FixtureNode[]) => nodes.filter(node => node.className.split(' ').includes('tile'));
+    const plain = (nodes: FixtureNode[]) => nodes.find(node => node.dataset.focus === 'plain-chat')!;
+
+    it('replaces the disabled «Новая вкладка» with the heading, the tiles and the plain-chat link', () => {
+        const { nodes, postMessage } = renderChooserFixture({ ...base, agents: card() });
+        expect(nodes.some(node => node.textContent.includes('пока недоступно'))).toBe(false);
+        expect(nodes.some(node => node.dataset.focus === 'new-claude')).toBe(false);
+        expect(nodes.find(node => node.className === 'label lead')?.textContent).toBe('Новый чат с агентом');
+        const [first, second] = tiles(nodes);
+        expect(first.tag).toBe('button'); expect(first.dataset.focus).toBe('agent-aristotle');
+        expect(first.children.map(child => child.className)).toEqual(['tile-text']);
+        expect(second.children[0]).toMatchObject({ className: 'tile-icon', textContent: '🦉' }); expect(second.children[0].attributes['aria-hidden']).toBe('true');
+        expect(second.all().find(node => node.className === 'tile-name')?.textContent).toBe('Socrates');
+        expect(second.all().find(node => node.className === 'tile-desc')?.textContent).toBe('Asks questions\nuntil clear');
+        expect(second.title).toBe('Asks questions\nuntil clear');
+        second.events.click(); expect(postMessage).toHaveBeenLastCalledWith({ action: 'agent', name: 'Socrates' });
+        expect(plain(nodes).textContent).toBe('Обычный чат без агента'); expect(plain(nodes).disabled).toBe(false);
+        plain(nodes).events.click(); expect(postMessage).toHaveBeenLastCalledWith({ action: 'plain-chat' });
+        expect(nodes.find(node => node.className.includes('history-note'))?.textContent).toContain('пока не подключено');
+    });
+    it('waiting: a spinner and «Открываю…» on the pressed tile, the others and the plain chat disabled, focus kept', () => {
+        const { nodes } = renderChooserFixture({ ...base, agents: card({ busy: true, waiting: 'Socrates' }) });
+        const [other, pressed] = tiles(nodes);
+        expect(other.disabled).toBe(true);
+        expect(pressed.disabled).toBe(false); expect(pressed.attributes['aria-busy']).toBe('true'); expect(pressed.attributes['aria-disabled']).toBe('true');
+        const status = pressed.all().find(node => node.className === 'tile-desc busy')!;
+        expect(status.attributes.role).toBe('status'); expect(status.children.map(child => child.className || child.textContent)).toEqual(['spinner', 'Открываю…']);
+        expect(plain(nodes).disabled).toBe(true);
+    });
+    it('the plain chat opening: every tile disabled, the link busy but focusable with a spinner and «Открываю…», as the pressed tile is', () => {
+        const { nodes } = renderChooserFixture({ ...base, agents: card({ busy: true }) });
+        expect(tiles(nodes).map(node => node.disabled)).toEqual([true, true]);
+        expect(tiles(nodes).some(node => node.attributes['aria-busy'] === 'true')).toBe(false);
+        expect(plain(nodes).disabled).toBe(false);
+        expect(plain(nodes).attributes['aria-disabled']).toBe('true'); expect(plain(nodes).attributes['aria-busy']).toBe('true');
+        const status = plain(nodes).all().find(node => node.className === 'plain-busy')!;
+        expect(status.attributes.role).toBe('status'); expect(status.children.map(child => child.className || child.textContent)).toEqual(['spinner', 'Открываю…']);
+        expect(nodes.some(node => node.className === 'tile-desc busy')).toBe(false);
+        const idle = renderChooserFixture({ ...base, agents: card() }).nodes;
+        expect(plain(idle).attributes['aria-busy']).toBeUndefined();
+        expect(plain(idle).all().some(node => node.className === 'plain-busy')).toBe(false);
+    });
+    it.each([
+        ['error', 'Чат открылся без агента Socrates: обёртка не забрала запрос за 15 с', 'alert'],
+        ['warning', 'Не удалось подтвердить запуск с агентом Socrates', 'status']
+    ] as const)('an outcome (%s) is a line in the card with «Открыть журнал»', (kind, text, role) => {
+        const { nodes, postMessage } = renderChooserFixture({ ...base, agents: card({ line: { kind, text, log: true } }) });
+        const line = nodes.find(node => node.className === `agent-line ${kind}`)!;
+        expect(line.attributes.role).toBe(role); expect(line.children[0].textContent).toBe(text);
+        const log = line.children.find(node => node.dataset.focus === 'agent-log')!;
+        expect(log.textContent).toBe('Открыть журнал'); log.events.click(); expect(postMessage).toHaveBeenLastCalledWith({ action: 'agent-log' });
+    });
+    it('a refused press has no «Открыть журнал»', () => {
+        const { nodes } = renderChooserFixture({ ...base, agents: card({ line: { kind: 'error', text: 'Обёртка Duet не установлена — разверните бэкенд в Duet Host', log: false } }) });
+        expect(nodes.some(node => node.dataset.focus === 'agent-log')).toBe(false);
+    });
+    it.each([
+        [{ text: 'Окно не открыто на воркспейсе Duet', warning: false }, 'agent-empty'],
+        [{ text: 'В воркспейсе нет агентов', warning: false }, 'agent-empty'],
+        [{ text: 'Обёртка Duet не установлена — разверните бэкенд в Duet Host', warning: true }, 'agent-empty attention']
+    ])('an empty state is one line instead of the tiles, and the plain chat stays: %o', (empty, cls) => {
+        const { nodes } = renderChooserFixture({ ...base, agents: card({ empty, tiles: [] }) });
+        expect(tiles(nodes)).toEqual([]);
+        expect(nodes.find(node => node.className === cls)?.textContent).toBe(empty.text);
+        expect(plain(nodes).disabled).toBe(false);
+    });
+    it('before the host has read the agents: a loading line', () => {
+        const { nodes } = renderChooserFixture({ ...base });
+        expect(nodes.find(node => node.className === 'agent-empty')?.textContent).toBe('Загружаем агентов…');
+    });
+    it('while a Codex action runs, the tiles and the link are disabled like every other action', () => {
+        const { nodes } = renderChooserFixture({ ...base, busy: true, agents: card() });
+        expect(tiles(nodes).every(node => node.disabled)).toBe(true); expect(plain(nodes).disabled).toBe(true);
+    });
+    it('the grid has at most two columns and collapses with the card; long text ends in an ellipsis, the icon box clips', () => {
+        const html = chooserHtml('layouttest');
+        const rule = (selector: string) => html.slice(html.indexOf('}' + selector + '{') + 1).split('}')[0];
+        expect(rule('.agents')).toContain('grid-template-columns:repeat(auto-fill,minmax(max(min(180px,100%),calc(50% - 4px)),1fr))');
+        expect(rule('.tile')).toContain('background:var(--vscode-button-secondaryBackground)');
+        expect(html).toContain('.tile:hover,.tile.pressed{background:var(--vscode-button-secondaryHoverBackground,var(--vscode-list-hoverBackground))');
+        expect(html).toContain('button:focus-visible{outline:2px solid var(--vscode-focusBorder)');
+        expect(rule('.tile-icon')).toContain('overflow:hidden'); expect(rule('.tile-icon')).toContain('white-space:nowrap');
+        for (const selector of ['.tile-name', '.tile-desc']) { expect(rule(selector)).toContain('text-overflow:ellipsis'); expect(rule(selector)).toContain('white-space:nowrap'); }
+        expect(html).toContain('prefers-reduced-motion');
+    });
+    it('the controller feeds the card into the state and passes only known actions on', async () => {
+        const { store } = makeStore(); const catalog = new SessionCatalog('/home'); catalog.list = vi.fn(async () => ({ sessions: [], warnings: [], complete: true }));
+        const states: ChooserState[] = [];
+        let listener!: { update(view: AgentCardView): void; visible(): boolean };
+        const unsubscribe = vi.fn();
+        const agents: ChooserAgents = {
+            subscribe: vi.fn(value => { listener = value; return unsubscribe; }),
+            refresh: vi.fn(async () => undefined), press: vi.fn(async () => undefined), plainChat: vi.fn(async () => undefined), openLog: vi.fn(async () => undefined)
+        };
+        let visible = true;
+        const ports: ChooserPorts = {
+            scope: async () => scope, providers: () => ['claude'], rpc: async () => new FakeRpc(),
+            state: state => states.push(JSON.parse(JSON.stringify(state))), progress: async (_, task) => task(() => undefined, () => undefined),
+            open: vi.fn(), close: vi.fn(), revealRecoveryDirectory: vi.fn(async () => undefined), notice: vi.fn()
+        };
+        const controller = new ChatChooserController(ports, catalog, store, agents, () => visible);
+        listener.update(card({ waiting: 'Socrates' }));
+        expect(states.at(-1)?.agents?.waiting).toBe('Socrates');
+        await controller.message({ action: 'ready' }); expect(agents.refresh).toHaveBeenLastCalledWith(false);
+        await controller.message({ action: 'refresh' }); expect(agents.refresh).toHaveBeenLastCalledWith(true);
+        expect(states.at(-1)?.agents?.waiting).toBe('Socrates');
+        await controller.message({ action: 'agent', name: 'Socrates' }); expect(agents.press).toHaveBeenCalledWith('Socrates');
+        await controller.message({ action: 'agent', name: 42 }); expect(agents.press).toHaveBeenCalledOnce();
+        await controller.message({ action: 'plain-chat' }); expect(agents.plainChat).toHaveBeenCalledOnce();
+        await controller.message({ action: 'agent-log', file: '/etc/passwd' }); expect(agents.openLog).toHaveBeenCalledWith();
+        expect(listener.visible()).toBe(true); visible = false; expect(listener.visible()).toBe(false); visible = true;
+        controller.dispose(); expect(unsubscribe).toHaveBeenCalledOnce(); expect(listener.visible()).toBe(false);
     });
 });
 

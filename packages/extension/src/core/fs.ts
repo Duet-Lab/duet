@@ -39,6 +39,19 @@ export interface FileSystem {
 
     /** Read at most `bytes` bytes from the start of a file as UTF-8 */
     readHead(path: string, bytes: number): Promise<string>;
+
+    /**
+     * Give an existing file a second name (a hard link). Never overwrites:
+     * rejects with `EEXIST` when `newPath` exists. Creating a file this way is
+     * how a file appears complete under its name, or not at all.
+     */
+    link(existingPath: string, newPath: string): Promise<void>;
+
+    /** Set the permission bits of a file or folder. Does nothing on Windows, which has no such bits. */
+    chmod(path: string, mode: number): Promise<void>;
+
+    /** The canonical absolute path: every symbolic link resolved. Rejects when the path does not exist */
+    realpath(path: string): Promise<string>;
 }
 
 export interface FileStat {
@@ -71,6 +84,13 @@ export const nodeFs: FileSystem = {
             return buffer.subarray(0, bytesRead).toString('utf8');
         } finally {
             await handle.close();
+        }
+    },
+    link: (existingPath, newPath) => fs.link(existingPath, newPath),
+    realpath: (target) => fs.realpath(target),
+    chmod: async (filePath, mode) => {
+        if (process.platform !== 'win32') {
+            await fs.chmod(filePath, mode);
         }
     },
     atomicWriteFile: async (filePath, data, encoding) => {
@@ -114,5 +134,8 @@ export function createMockFs(overrides: Partial<FileSystem> = {}): FileSystem {
         stat: overrides.stat ?? notImplemented('stat'),
         readHead: overrides.readHead ?? notImplemented('readHead'),
         atomicWriteFile: overrides.atomicWriteFile ?? notImplemented('atomicWriteFile'),
+        link: overrides.link ?? notImplemented('link'),
+        chmod: overrides.chmod ?? notImplemented('chmod'),
+        realpath: overrides.realpath ?? notImplemented('realpath'),
     };
 }

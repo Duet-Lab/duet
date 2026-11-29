@@ -2,7 +2,7 @@ import { ChatProvider, ChatScope, SessionCatalog, SessionListing, ChatSession, m
 import { listCodexThreads, RpcFactory } from './codex';
 import { ChatStore, PreparationRecord, chatScopeKey } from './storage';
 import { discardPreparation, prepareCodex } from './preparation';
-import { ChooserState } from './view';
+import { AgentCardView, ChooserState } from './view';
 
 export interface ChooserPorts {
     scope(): Promise<ChatScope>;
@@ -14,6 +14,15 @@ export interface ChooserPorts {
     close(): void;
     revealRecoveryDirectory(): Promise<void>;
     notice(message: string, warning?: boolean): void;
+}
+/** The agents of the Claude card (`core/agents/card.ts:AgentCard`): one per window, outliving the page. */
+export interface ChooserAgents {
+    subscribe(listener: { update(view: AgentCardView): void; visible(): boolean }): () => void;
+    /** `recheck` — «Обновить»: the readiness of the wrapper is checked again, not only the agents read. */
+    refresh(recheck?: boolean): Promise<void>;
+    press(name: string): Promise<void>;
+    plainChat(): Promise<void>;
+    openLog(): Promise<void>;
 }
 /** Window-local coordinator. The VS Code adapter supplies UI, context and native-editor effects. */
 export class ChatChooserController {
@@ -27,7 +36,19 @@ export class ChatChooserController {
     private epoch = 0;
     private limits = new Map<ChatProvider, number>();
     private listings = new Map<ChatProvider, SessionListing>();
-    constructor(private readonly ports: ChooserPorts, private readonly catalog: SessionCatalog, private readonly store: ChatStore) {}
+    private readonly unsubscribe?: () => void;
+    /**
+     * `agents` feeds the Claude card; `visible` tells whether this page is in
+     * sight, so that an agent launch that ends unseen is also a notification.
+     */
+    constructor(private readonly ports: ChooserPorts, private readonly catalog: SessionCatalog, private readonly store: ChatStore,
+        private readonly agents?: ChooserAgents, visible: () => boolean = () => true) {
+        if (!agents) {
+            // The card could not be started at activation: one line instead of a card that loads forever
+            this.view.agents = { loading: false, empty: { text: 'Агенты недоступны: Duet не смог их запустить', warning: true }, tiles: [], busy: false, waiting: null, line: null };
+        }
+        this.unsubscribe = agents?.subscribe({ update: view => { this.view.agents = view; this.emit(); }, visible: () => !this.disposed && visible() });
+    }
     private emit(): void { if (!this.disposed) { this.ports.state(this.view); } }
     private async listing(scope: ChatScope, provider: ChatProvider, signal: AbortSignal): Promise<SessionListing> {
         const pending = provider === 'codex' ? (await this.store.records()).filter(record => record.provider === provider) : [];
@@ -46,8 +67,10 @@ export class ChatChooserController {
         if (metadataError) { listing.warnings.unshift(metadataError); listing.complete = false; }
         return listing;
     }
-    async refresh(): Promise<void> {
+    /** `recheck` — the person pressed «Обновить»: the agent card checks the wrapper again too. */
+    async refresh(recheck = false): Promise<void> {
         if (this.view.busy || this.disposed) { return; }
+        void this.agents?.refresh(recheck);
         this.loading?.abort(); const loading = new AbortController(); this.loading = loading; const epoch = ++this.epoch;
         const providers = this.ports.providers();
         this.view = { ...this.view, error: '', status: '', pending: [], recoveryDirectory: undefined, providers: providers.map(provider => ({ provider, sessions: [], loading: true, complete: false, warnings: [] })) };
@@ -96,10 +119,15 @@ export class ChatChooserController {
     }
     async message(raw: unknown): Promise<void> {
         const message = object(raw);
-        if (message.action === 'ready' || message.action === 'refresh') { await this.refresh(); return; }
+        if (message.action === 'ready') { await this.refresh(); return; }
+        if (message.action === 'refresh') { await this.refresh(true); return; }
         if (message.action === 'cancel') { this.cancel(); return; }
         if (message.action === 'recovery-folder' && this.view.recoveryDirectory) { await this.ports.revealRecoveryDirectory(); return; }
+        if (message.action === 'agent-log') { await this.agents?.openLog(); return; }
         if (this.view.busy || this.disposed) { return; }
+        // The card checks the name against the agents it shows; the page sends nothing else
+        if (message.action === 'agent' && typeof message.name === 'string') { await this.agents?.press(message.name); return; }
+        if (message.action === 'plain-chat') { await this.agents?.plainChat(); return; }
         const provider = message.provider;
         if (message.action === 'more' && (provider === 'codex' || provider === 'claude')) {
             const limit = (this.limits.get(provider) ?? 30) + 30; this.limits.set(provider, limit);
@@ -107,7 +135,7 @@ export class ChatChooserController {
             if (item) { item.sessions = this.listings.get(provider)?.sessions.slice(0, limit) ?? []; this.emit(); }
             return;
         }
-        if ((message.action === 'new' || message.action === 'open') && provider === 'claude' && this.ports.providers().includes('claude')) {
+        if (message.action === 'open' && provider === 'claude' && this.ports.providers().includes('claude')) {
             this.ports.notice('История Claude доступна, но открытие чатов Claude пока не подключено.'); return;
         }
         if ((message.action === 'new' || message.action === 'open') && provider !== 'codex') { return; }
@@ -180,6 +208,6 @@ export class ChatChooserController {
         });
         await this.running;
     }
-    dispose(): void { this.disposed = true; this.loading?.abort(); if (!this.transferred) { this.cancel(); } }
+    dispose(): void { this.disposed = true; this.unsubscribe?.(); this.loading?.abort(); if (!this.transferred) { this.cancel(); } }
     async shutdown(): Promise<void> { this.dispose(); await this.running; }
 }

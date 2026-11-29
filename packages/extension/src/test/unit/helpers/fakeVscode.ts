@@ -4,6 +4,9 @@
  * tree view that remembers what it was told and lets a test play the person —
  * expand a folder, select rows, type a name, answer a question.
  *
+ * Also enough for the agent chats (DUE069): the extensions, the window's
+ * folders, the user settings with `inspect` and `update`, an output channel.
+ *
  * Used as `vi.mock('vscode', async () => (await import('./helpers/fakeVscode')).fakeVscode)`;
  * the test reaches the state through `fake`.
  */
@@ -21,6 +24,14 @@ class Emitter<T> {
 
 export interface FakeUri { scheme: string; fsPath: string; path: string; toString(): string }
 const uri = (fsPath: string): FakeUri => ({ scheme: 'file', fsPath, path: fsPath, toString: () => `file://${fsPath}` });
+
+class Disposable {
+    constructor(private readonly onDispose: () => unknown) {}
+    dispose(): void { this.onDispose(); }
+    static from(...disposables: Array<{ dispose(): unknown }>): Disposable {
+        return new Disposable(() => disposables.forEach(d => d.dispose()));
+    }
+}
 
 class TabInputText { constructor(public uri: FakeUri) {} }
 class TabInputCustom { constructor(public uri: FakeUri) {} }
@@ -104,7 +115,16 @@ function createState() {
         workspaceState: new Map<string, unknown>(),
         editors: new Emitter<void>(),
         tabs: new Emitter<void>(),
-        configuration: new Emitter<{ affectsConfiguration: (section: string) => boolean }>()
+        configuration: new Emitter<{ affectsConfiguration: (section: string) => boolean }>(),
+        errors: [] as string[],
+        /** Ids of the installed extensions. */
+        extensions: [] as string[],
+        extensionsChanged: new Emitter<void>(),
+        /** The folders of the window, the first one first. */
+        folders: [] as string[],
+        foldersChanged: new Emitter<void>(),
+        /** Lines written to output channels, as `<level>: <line>`. */
+        logs: [] as string[]
     };
 }
 
@@ -131,8 +151,27 @@ const tabGroups = {
     onDidChangeTabGroups: () => ({ dispose: () => undefined })
 };
 
+/**
+ * Change a user setting as the person does in the settings editor: the value
+ * changes and `onDidChangeConfiguration` fires for it and its sections.
+ */
+export function changeSetting(key: string, value: unknown): void {
+    fake.config[key] = value;
+    fake.configuration.fire({ affectsConfiguration: (section: string) => key === section || key.startsWith(section + '.') });
+}
+
+const outputChannel = () => {
+    const line = (level: string) => (message: string) => { fake.logs.push(`${level}: ${message}`); };
+    return {
+        trace: line('trace'), debug: line('debug'), info: line('info'), warn: line('warn'), error: line('error'),
+        append: () => undefined, appendLine: line('info'), show: () => undefined, dispose: () => undefined
+    };
+};
+
 export const fakeVscode = {
     EventEmitter: Emitter,
+    Disposable,
+    ConfigurationTarget: { Global: 1, Workspace: 2, WorkspaceFolder: 3 },
     Uri: { file: uri, parse: (text: string) => uri(decodeURIComponent(text.replace(/^file:\/\//, ''))) },
     TreeItem: class {
         id?: string;
@@ -174,6 +213,8 @@ export const fakeVscode = {
             return options?.modal ? fake.answer : undefined;
         },
         showInformationMessage: async (line: string) => { fake.infos.push(line); },
+        showErrorMessage: async (line: string) => { fake.errors.push(line); return undefined; },
+        createOutputChannel: () => outputChannel(),
         withProgress: (_options: unknown, task: () => Promise<unknown>) => task(),
         showTextDocument: async (target: FakeUri, options: unknown) => {
             fake.opened.push({ path: target.fsPath, options });
@@ -199,7 +240,16 @@ export const fakeVscode = {
                 dispose: () => { watcher.disposed = true; }
             };
         },
-        getConfiguration: (section: string) => ({ get: (key: string) => fake.config[`${section}.${key}`] }),
+        getConfiguration: (section: string) => ({
+            get: (key: string) => fake.config[`${section}.${key}`],
+            // Only the user settings are kept, so they are the global value
+            inspect: (key: string) => ({ key: `${section}.${key}`, globalValue: fake.config[`${section}.${key}`] }),
+            update: async (key: string, value: unknown) => { changeSetting(`${section}.${key}`, value); }
+        }),
+        get workspaceFolders() {
+            return fake.folders.length ? fake.folders.map((folder, index) => ({ uri: uri(folder), name: folder.split('/').pop(), index })) : undefined;
+        },
+        onDidChangeWorkspaceFolders: (listener: Listener<void>) => fake.foldersChanged.event(listener),
         getWorkspaceFolder: () => (fake.workspaceFolder ? { uri: uri(fake.workspaceFolder) } : undefined),
         onDidChangeConfiguration: (listener: Listener<{ affectsConfiguration: (section: string) => boolean }>) => fake.configuration.event(listener),
         fs: { stat: async () => ({ type: 1 }) }
@@ -213,6 +263,10 @@ export const fakeVscode = {
             }
         },
         registerCommand: () => ({ dispose: () => undefined })
+    },
+    extensions: {
+        getExtension: (id: string) => (fake.extensions.includes(id) ? { id } : undefined),
+        onDidChange: (listener: Listener<void>) => fake.extensionsChanged.event(listener)
     },
     env: { uriScheme: 'vscode', clipboard: { writeText: async (text: string) => { fake.clipboard = text; } } }
 };

@@ -10,6 +10,8 @@ export interface MemFs {
     fs: FileSystem;
     files: Map<string, string>;
     dirs: Set<string>;
+    /** Permission bits set through `chmod`, by path. */
+    modes: Map<string, number>;
     /** Bump the modification time of a file, as an edit would. */
     touch(filePath: string): void;
     calls: { readHead: number; stat: number; readdir: number; writeFile: number; atomicWriteFile: number };
@@ -19,6 +21,7 @@ export function createMemFs(initialFiles: Record<string, string> = {}, initialDi
     const files = new Map<string, string>();
     const dirs = new Set<string>();
     const mtimes = new Map<string, number>();
+    const modes = new Map<string, number>();
     const calls = { readHead: 0, stat: 0, readdir: 0, writeFile: 0, atomicWriteFile: 0 };
     let clock = 1000;
 
@@ -104,6 +107,10 @@ export function createMemFs(initialFiles: Record<string, string> = {}, initialDi
             if (files.has(from)) {
                 put(to, files.get(from)!);
                 files.delete(from);
+                if (modes.has(from)) {
+                    modes.set(to, modes.get(from)!);
+                    modes.delete(from);
+                }
                 return;
             }
             if (!dirs.has(from)) {
@@ -133,6 +140,35 @@ export function createMemFs(initialFiles: Record<string, string> = {}, initialDi
                 throw missing(target);
             }
         },
+        // A file of this disk is its text, so a second name is a copy: nothing writes a linked file again
+        link: async (from, to) => {
+            const data = files.get(from);
+            if (data === undefined) {
+                throw missing(from);
+            }
+            if (files.has(to) || dirs.has(to)) {
+                const error: NodeJS.ErrnoException = new Error(`EEXIST: ${to}`);
+                error.code = 'EEXIST';
+                throw error;
+            }
+            put(to, data);
+            if (modes.has(from)) {
+                modes.set(to, modes.get(from)!);
+            }
+        },
+        // No links on this disk: an existing path is its own real path
+        realpath: async (target) => {
+            if (!files.has(target) && !dirs.has(target)) {
+                throw missing(target);
+            }
+            return target;
+        },
+        chmod: async (target, mode) => {
+            if (!files.has(target) && !dirs.has(target)) {
+                throw missing(target);
+            }
+            modes.set(target, mode);
+        },
         stat: async (target) => {
             calls.stat++;
             if (files.has(target)) {
@@ -157,6 +193,7 @@ export function createMemFs(initialFiles: Record<string, string> = {}, initialDi
         fs,
         files,
         dirs,
+        modes,
         calls,
         touch: (filePath) => { mtimes.set(filePath, ++clock); }
     };

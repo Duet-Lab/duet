@@ -196,6 +196,18 @@ export function asFileSystem(disk: MemDisk): import('../../../core/fs').FileSyst
         })) as unknown as import('fs').Dirent[],
         rename: (from, to) => disk.ops.rename(from, to),
         unlink: async target => { disk.files.delete(target); },
+        link: async (from, to) => {
+            const data = disk.files.get(from);
+            if (data === undefined) {
+                throw missing(from);
+            }
+            if (disk.exists(to)) {
+                throw Object.assign(new Error(`EEXIST: ${to}`), { code: 'EEXIST' });
+            }
+            disk.files.set(to, data);
+        },
+        chmod: async target => { if (!disk.exists(target)) { throw missing(target); } },
+        realpath: target => disk.fs.realpath(target),
         stat: async target => {
             if (!disk.exists(target)) {
                 throw missing(target);

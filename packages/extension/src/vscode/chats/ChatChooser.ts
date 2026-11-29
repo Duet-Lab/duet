@@ -3,7 +3,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { randomBytes } from 'crypto';
 import { WorkspaceEntity } from '../../core/api-client';
-import { ChatChooserController } from '../../core/chats/controller';
+import { ChatChooserController, ChooserAgents } from '../../core/chats/controller';
 import { CodexRpc, codexConversationPath } from '../../core/chats/codex';
 import { ChatStore } from '../../core/chats/storage';
 import { SessionCatalog, nativeCodexTitle } from '../../core/chats/sessions';
@@ -21,7 +21,9 @@ export class ChatChooser implements vscode.Disposable {
     private readonly store: ChatStore;
     private readonly scopeReader = new ChatScopeReader();
     private readonly subscriptions: vscode.Disposable[];
-    constructor(private readonly context: vscode.ExtensionContext, private readonly runtime: () => IntentsRuntime | null) {
+    /** `agents` — the agents of the Claude card (DUE069), one per window: a launch outlives the page that started it. */
+    constructor(private readonly context: vscode.ExtensionContext, private readonly runtime: () => IntentsRuntime | null,
+        private readonly agents: ChooserAgents | null = null) {
         this.store = new ChatStore(path.join(context.globalStorageUri.fsPath, 'chat-preparations'));
         this.subscriptions = [
             vscode.commands.registerCommand('duet.chats.open', () => this.show()),
@@ -61,7 +63,7 @@ export class ChatChooser implements vscode.Disposable {
             revealRecoveryDirectory: async () => { await vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(this.store.directory)); },
             close: () => { if (this.panel === panel) { panel.dispose(); } },
             notice: (message, warning) => { if (warning) { void vscode.window.showWarningMessage(message); } else { void vscode.window.showInformationMessage(message); } }
-        }, this.catalog, this.store);
+        }, this.catalog, this.store, this.agents ?? undefined, () => panel.visible);
         this.controller = controller;
         const messages = panel.webview.onDidReceiveMessage(message => { void controller.message(message).catch(() => { void vscode.window.showErrorMessage('Duet не удалось завершить действие с чатом. Обновите вкладку выбора для восстановления.'); }); });
         panel.onDidDispose(() => { messages.dispose(); controller.dispose(); if (this.panel === panel) { this.panel = undefined; this.controller = undefined; } });

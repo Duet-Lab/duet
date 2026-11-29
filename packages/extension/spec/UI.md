@@ -4,7 +4,7 @@
 
 ## Views
 
-Six sidebar views, top to bottom, each with its own visibility gate:
+Seven sidebar views, top to bottom, each with its own visibility gate:
 
 | View | ID | Purpose | Provider | Data source |
 |------|-----|---------|----------|-------------|
@@ -372,6 +372,63 @@ Built by `core/tree/workspacePanel.ts:buildWorkspacePanel` from `WorkspaceEntity
 | `info` | fallback when the first folder is not a workspace | none |
 
 Intermediate parents between the root and the current workspace are not shown. When the current workspace is itself a root, it is the root and its children hang directly under it.
+
+## Новый чат — the Claude card of the chat chooser (DUE051, DUE069)
+
+The chooser (`duet.chats.open`, a webview tab «Новый чат») has one card per chat extension. The Claude card starts new chats with an agent of the window's workspace — its first folder — or a plain one; below them, its recent sessions. Contracts: [COMPONENT.md → Local chat chooser](COMPONENT.md#local-chat-chooser-due051), [→ Agent chats](COMPONENT.md#agent-chats-due069). The agents had a tree view of their own, «Agents»; it is gone (decision Р9).
+
+```
+Claude
+НОВЫЙ ЧАТ С АГЕНТОМ
+┌──────────────────────────┐ ┌──────────────────────────┐
+│ 🦉  Socrates              │ │ aristotle                 │
+│     Asks questions until… │ │ Sorts things into kinds   │
+└──────────────────────────┘ └──────────────────────────┘
+Обычный чат без агента
+
+ПОСЛЕДНИЕ СЕССИИ
+Открытие чатов Claude из истории пока не подключено.
+/duet-work DUE069                              20 минут назад
+```
+
+| Part | Rule |
+|------|------|
+| Heading | «Новый чат с агентом» under «Claude», in the style of «Последние сессии» |
+| Tile | One per agent file of `.claude/agents/` (subfolders too) that Claude Code loads, under the name Claude Code loads it by — its frontmatter read with a YAML parser as Claude Code reads it ([COMPONENT.md → Agents](COMPONENT.md#agents)). A file reached by two paths through symbolic links is one tile. A file Claude Code does not load gives no tile; nor do two different files with one name, or a name the launch request cannot carry unchanged (more than one line, a control character, whitespace at its ends). A file that is not shown is named, with the reason, in the output channel «Duet Agents», once per file and reason |
+| Look of a tile | A `button`: the `icon` emoji large on the left — no icon, no emoji, and the tile starts with the name; an `icon` of more text shows only its first character, in a box that clips it, never over the name; the `name` bold; under it the `description` in one muted line ending in «…» when it does not fit (a long name ends in «…» too). The whole description is the tooltip. Theme colours only: the background of a secondary button, the secondary button hover background and a focus-colored border under the pointer (the list hover color is too faint on Dark Modern), the focus ring of the theme on keyboard focus |
+| Grid | Two columns; one when the card is narrower than two tiles of 180 px (the grid follows the card's own width, not the window's) |
+| Order | By name, without regard to case; names that differ only in case by the name |
+| Keyboard | Tiles and links are buttons: Tab reaches them, Enter and Space press them; the focus stays where it was when the card is redrawn |
+| «Обычный чат без агента» | A link under the grid: a new Claude chat tab with the default agent. Shown in every state of the card, the empty ones too. Disabled while a tile waits — a new tab then would take that tile's agent. When the wrapper is ready it is a launch like a tile's, with a request that names no agent ([A press of the plain chat](#a-press-of-the-plain-chat)); when it is not, the tab just opens. Either way, while its own tab opens the tiles are disabled and the link keeps focus but does nothing, and shows a spinner and «Открываю…» after its text. A chooser closed and opened again meanwhile shows the same |
+| Empty | One line instead of the grid, first match wins: the window problem («Расширение Claude Code не установлено или выключено — без него Duet не откроет чат с агентом», «Окно удалённое — обёртка Duet работает только в локальном окне»), «Окно не открыто на воркспейсе Duet», «В воркспейсе нет агентов», or why the wrapper is not ready («Обёртка Duet не установлена — разверните бэкенд в Duet Host», «Обёртка Duet другой версии: …», «Настройка claudeCode.claudeProcessWrapper пуста, а записать в неё путь к обёртке Duet не удалось», «В claudeCode.claudeProcessWrapper указана другая программа — Duet не может выбрать агента», «Не удалось проверить обёртку Duet: …»). The problems are in the warning colour, the two others muted. Before the first read: «Загружаем агентов…» |
+| Follows the disk | The card is read again when a file below `.claude/agents/` changes, when the window's folders, the extensions or the wrapper's readiness change, and on «Обновить». The readiness is checked again when `claudeCode.claudeProcessWrapper` changes and on «Обновить»: a fixed setting brings the tiles back, a broken one hides them with its reason, with no reload |
+| Disabled | While a Codex action runs, like every other action of the page |
+| History | The recent sessions stay as they were; a note under «Последние сессии» says that opening them is not connected yet |
+
+### A press of a tile
+
+| Behavior | Why it matters |
+|----------|----------------|
+| A condition not met is the card's line, in the error style, and nothing else happens: the window problem, «Окно не открыто на воркспейсе Duet», «Имя воркспейса «…» не может быть именем папки запусков чатов», the wrapper not ready (the reasons above), the request cannot be put into the launches folder («Не удалось положить запрос на запуск чата с агентом X: …», and no tab opens) | Without the wrapper the tab would open with the default agent and look as if it worked |
+| Then a new chat tab opens; the pressed tile shows a spinner and «Открываю…» in place of its description until the wrapper answers: at most 15 s from the click, plus 2 s when a wrapper took the request at the deadline. The other tiles and the plain-chat link are disabled; the pressed tile keeps the focus. The spinner stands still when the system asks for reduced motion | The chat starts when the tab mounts; the answer comes within seconds |
+| Confirmed: the spinner goes, nothing else is shown | The open tab is the result |
+| Not launched: a line in the error style «Чат открылся без агента X: <reason>» with the link «Открыть журнал». The reason is «обёртка ответила ошибкой: <the wrapper's reason>», «обёртка не забрала запрос за 15 с», «команда открытия вкладки Claude завершилась ошибкой: <message>» or «запрос на запуск пропал из папки запусков: <message>» | The tab may be open, but with the default agent |
+| Unconfirmed: a line in the warning style «Не удалось подтвердить запуск с агентом X» with «Открыть журнал» | The wrapper took the request and did not say how it ended |
+| «Открыть журнал» opens `wrapper.log` of the workspace in an editor, or says in a notification that there is none yet | Every launch of Claude in the workspace is logged there |
+| The line stays until the next press, the plain chat, or the chooser is closed | One result at a time |
+| An outcome while no chooser page is in sight — closed, or hidden behind the new chat tab — is also a notification with the same text and «Открыть журнал» | The outcome is never lost |
+| A press while another one waits, or while the plain chat waits, starts nothing, in this page or in a chooser opened during the wait, which shows the same wait | One request at a time per window, and no plain tab opening at the same time |
+
+### A press of the plain chat
+
+| Behavior | Why it matters |
+|----------|----------------|
+| With the wrapper ready (a local window on a Duet workspace, the setting the Duet launcher), the plain chat puts a request with no agent into the launches folder, opens a new chat tab and waits for the wrapper as a tile does: at most 15 s from the click, plus 2 s when a wrapper took the request at the deadline. The link shows a spinner and «Открываю…»; the tiles are disabled | The Claude extension starts the tab's Claude only after the open command has ended; until that Claude has taken the plain request, a tile pressed would give its agent to the plain tab and leave its own tab without one |
+| Confirmed (the wrapper took the request and launched Claude unchanged): the spinner goes, nothing else is shown | The open tab is the result |
+| Not launched: a line in the error style «Обычный чат открылся без подтверждения обёртки: <reason>» with «Открыть журнал», the reasons as for a tile; when the open command failed, «Не удалось открыть вкладку Claude: <message>» | The tab may be open, but nothing proves that no other request was taken by it |
+| Unconfirmed: a line in the warning style «Не удалось подтвердить запуск обычного чата» with «Открыть журнал» | The wrapper took the request and did not say how it ended |
+| The request cannot be put into the launches folder: «Не удалось положить запрос на запуск обычного чата: …», and no tab opens | As for a tile |
+| With the wrapper not ready (not installed, another program in the setting, a remote window, not a Duet workspace), no request: the tab opens, and the link waits only until the open command of the Claude extension ends, at most 15 s. A failure is «Не удалось открыть вкладку Claude: <message>»; a command still running at 15 s is the warning «Команда открытия вкладки Claude не завершилась за 15 с», and the card is free again | No wrapper takes requests then, and a command that never returns must not block the card until a reload |
 
 ## Вкладки в заголовке — the title bar (DUE070)
 

@@ -31,6 +31,8 @@ import { ChatChooser } from './chats/ChatChooser';
 import { watchWorktrees } from './intents/worktreeSync';
 import { WorktreeSync } from '../core/intents/worktreeSync';
 import { registerTitleBar } from './titlebar/titleBar';
+import { registerAgentChats } from './agents/agentChats';
+import { AgentCard } from '../core/agents/card';
 
 let backendOutputChannel: vscode.OutputChannel | null = null;
 let sidebarState: SidebarStateManager | null = null;
@@ -82,7 +84,16 @@ export async function activate(context: vscode.ExtensionContext) {
         }
     }
 
-    chatChooser = new ChatChooser(context, () => intentsRuntime);
+    // Agent chats: the setting of the wrapper at activation and the agents of the chooser's Claude card.
+    // Needs the pointer, not the backend; a failure here must not take the rest down
+    let agentCard: AgentCard | null = null;
+    try {
+        agentCard = registerAgentChats(context, paths);
+    } catch (e) {
+        console.error('[Duet] agent chats not started:', e);
+    }
+
+    chatChooser = new ChatChooser(context, () => intentsRuntime, agentCard);
     context.subscriptions.push(chatChooser);
 
     // Row decorations: grey separators of «Все воркспейсы», window colours of active intents.

@@ -1026,6 +1026,43 @@ describe('core/deploy', () => {
       expect(log).toHaveBeenCalledWith('Python: /opt/homebrew/bin/python3')
     })
 
+    // On Windows the step compiles with csc.exe (covered in claudeWrapper.test.ts).
+    it.skipIf(process.platform === 'win32')(
+      'builds the Claude wrapper after venv + pip and before VERSION',
+      async () => {
+        const { paths, resourcesPath } = createDeployContext(ctx)
+        writeFileSync(join(resourcesPath, 'backend', 'claude_wrapper.py'), 'PROTOCOL = 1\n')
+        const log = vi.fn()
+        mockPythonFound()
+
+        await runDeploy(paths, TEST_PORT, 'python3', log, noSleep)
+
+        const lines = log.mock.calls.map((c) => c[0] as string)
+        const venv = lines.indexOf('Настройка Python venv и зависимостей...')
+        const wrapper = lines.indexOf('Сборка обёртки Duet...')
+        const version = lines.findIndex((l) => l.startsWith('VERSION:'))
+        expect(venv).toBeGreaterThanOrEqual(0)
+        expect(wrapper).toBeGreaterThan(venv)
+        expect(version).toBeGreaterThan(wrapper)
+        expect(lines[wrapper + 1]).toMatch(/^Обёртка Duet обновлена \(выпуск [0-9a-f]{16}\)$/)
+        expect(existsSync(join(ctx.duetDataDir, 'bin', 'claude-wrapper'))).toBe(true)
+      }
+    )
+
+    it('a failed wrapper step is logged and does not stop the deploy', async () => {
+      const { paths } = createDeployContext(ctx) // the bundle has no claude_wrapper.py
+      const log = vi.fn()
+      mockPythonFound()
+
+      await runDeploy(paths, TEST_PORT, 'python3', log, noSleep)
+
+      expect(log).toHaveBeenCalledWith(
+        'Обёртка Duet не установлена: в развёрнутом backend нет claude_wrapper.py'
+      )
+      expect(readFileSync(join(ctx.duetDataDir, 'backend', 'VERSION'), 'utf-8')).toBe('1.2.3')
+      expect(log).toHaveBeenCalledWith('Запуск backend...')
+    })
+
     it('calls stopBackend before deploying files', async () => {
       const { paths } = createDeployContext(ctx)
       const log = vi.fn()
