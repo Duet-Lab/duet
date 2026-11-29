@@ -2,7 +2,7 @@
     "name": "duet",
     "displayName": "Duet",
     "description": "Life OS for VS Code",
-    "version": "0.0.83",
+    "version": "0.0.86",
     "publisher": "duet-org",
     "engines": {
         "vscode": "^1.104.0"
@@ -1362,7 +1362,7 @@
             "activitybar": [
                 {
                     "id": "duet-explorer",
-                    "title": "Duet 0.0.83",
+                    "title": "Duet 0.0.86",
                     "icon": "resources/duet-icon.svg"
                 }
             ]

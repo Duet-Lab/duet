@@ -15,7 +15,7 @@
 
 import {
     ANCHOR_TIMEOUT_MS, ExtensionMessage, LayoutAction, PageMessage, TitleBarTab,
-    channelUrl, handshakeUrl, parseExtensionMessage, parseHandshake, retryDelay
+    channelUrl, handshakeUrl, parseExtensionMessage, parseHandshake, retryDelay, tabTag
 } from '../core/titlebar/protocol';
 import { MIN_TAB_WIDTH, TAB_GAP, TabsLayout, layoutTabs } from '../core/titlebar/layout';
 import {
@@ -59,6 +59,12 @@ const MAC_CONTROLS_WIDTH = 78;
  * the line, and a lower bar is all tabs, as before.
  */
 const TAB_ZONE = 35;
+/**
+ * A bar at least this much taller than the tab zone has the room under the
+ * active tab, in the line, for the ticket line: the label stays where it is.
+ * A lower bar puts the ticket line right under the label inside the tab.
+ */
+const TAG_ROOM = 10;
 
 const PAGE = pageName();
 
@@ -80,7 +86,19 @@ const CSS = `
 }
 /* An inactive tab stops above the line; the active one runs into it */
 .duet-tab:not(.active) { bottom: 3px; height: calc(100% - 9px); }
-.duet-tab-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.duet-tab-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; max-width: 100%; }
+/* The active tab only: the ticket number, or «biz» for a workspace window, monospace, a light shade of the window colour.
+   On a taller bar it sits under the tab, in the line, and the label keeps its place; on a lower one, right under the label */
+.duet-tab-tag { display: none; }
+.duet-tab.active .duet-tab-tag {
+    display: block; position: absolute; left: 4px; right: 4px; top: calc(100% - 1px); text-align: center;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    font-family: var(--monaco-monospace-font, ui-monospace, 'SF Mono', Menlo, Consolas, monospace);
+    font-size: 9px; line-height: 1; letter-spacing: 0.08em; font-weight: 500;
+    color: color-mix(in srgb, var(--duet-tab-color) 28%, #ffffff);
+}
+.duet-titlebar:not(.duet-tall) .duet-tab.active { flex-direction: column; }
+.duet-titlebar:not(.duet-tall) .duet-tab.active .duet-tab-tag { position: static; max-width: 100%; margin-top: 2px; }
 .duet-tab.active::before, .duet-tab.active::after {
     content: ''; position: absolute; bottom: 0; width: 9px; height: 9px; pointer-events: none;
 }
@@ -522,6 +540,7 @@ class TitleBarPage {
         }
         const container = this.anchors.container;
         const bar = container.getBoundingClientRect();
+        this.root?.classList.toggle('duet-tall', bar.height >= TAB_ZONE + TAG_ROOM);
         const rightControls = this.windowControls('right');
         const rightReserve = RIGHT_RESERVE_BUTTONS * BUTTON_WIDTH + (rightControls ? bar.right - rightControls.left : 0);
         this.layoutBox.style.right = `${Math.round(rightReserve)}px`;
@@ -617,6 +636,7 @@ class TitleBarPage {
         const node = element('div', 'duet-tab');
         node.dataset.key = key;
         node.appendChild(element('span', 'duet-tab-label'));
+        node.appendChild(element('span', 'duet-tab-tag'));
         return node;
     }
 
@@ -855,6 +875,11 @@ function paintTab(node: HTMLElement, tab: TitleBarTab): void {
     const label = node.firstElementChild as HTMLElement;
     if (label.textContent !== tab.label) {
         label.textContent = tab.label;
+    }
+    const tag = label.nextElementSibling as HTMLElement;
+    const tagText = tabTag(tab.key);
+    if (tag.textContent !== tagText) {
+        tag.textContent = tagText;
     }
     node.title = tab.label;
     node.classList.toggle('active', tab.active);

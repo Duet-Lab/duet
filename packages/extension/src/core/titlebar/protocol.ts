@@ -48,6 +48,14 @@ export interface TitleBarTab {
     active: boolean;
 }
 
+/**
+ * The small line of the active tab: the ticket number of a ticket window,
+ * `biz` for a workspace window (key `@<workspace>`).
+ */
+export function tabTag(key: string): string {
+    return key.startsWith('@') ? 'biz' : key;
+}
+
 export type LayoutAction = 'left' | 'right' | 'bottom' | 'customize';
 
 /** The stock commands the four layout buttons run; nothing else can be run through the channel. */

@@ -5,7 +5,7 @@ import { MAX_TAB_WIDTH, MIN_TAB_WIDTH, TAB_GAP, layoutTabs, shownIndexes, waterL
 import {
     DRAG_THRESHOLD_PX, TabsFeed, clampOffset, dropPlace, isDrag, placeInFull, settledOffset, shifts, targetSlot
 } from '../../core/titlebar/drag';
-import { TitleBarTab } from '../../core/titlebar/protocol';
+import { TitleBarTab, tabTag } from '../../core/titlebar/protocol';
 
 function row(ticket: string, fields: Partial<ActiveIntent> = {}): ActiveIntent {
     return {
@@ -25,6 +25,11 @@ describe('tabs from the rows of «Активная Работа»', () => {
             { key: 'DUE069', label: '🤖 1: New Claude Chat', color: '#1f6f43', active: true },
             { key: 'GEN001', label: '⚙️ 2: First Pipeline', color: '#1f4f8f', active: false }
         ]);
+    });
+
+    it('the small line of the active tab: the ticket number, or «biz» for a workspace window', () => {
+        expect(tabTag('DUE069')).toBe('DUE069');
+        expect(tabTag('@DuetLab')).toBe('biz');
     });
 
     it('a workspace window is a tab like any other', () => {
