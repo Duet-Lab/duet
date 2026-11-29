@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import {
-    LINE_MARKER, PatchState, WORKBENCH_CANDIDATES, hasLine, insertLine, planCommand, readChecksum, readPair, removeLine, scriptLine
+    LINE_MARKER, PatchState, WORKBENCH_CANDIDATES, WorkbenchLocation, hasLine, insertLine, planCommand, readChecksum, readPair, removeLine, scriptLine
 } from '../../core/titlebar/patch';
 import { checksumOf, installPage, lineFor, locateWorkbench, pageFileName, readState, runCommand } from '../../vscode/titlebar/patcher';
 
@@ -140,7 +140,7 @@ describe('commands on the pair', () => {
 describe('the patch on disk', () => {
     let root: string;
     let storage: string;
-    let location: { file: string; key: string; product: string };
+    let location: WorkbenchLocation;
 
     // The lock of the machine, `DuetData/titlebar.lock`
     const lockFile = () => path.join(root, 'DuetData', 'titlebar.lock');
@@ -152,7 +152,7 @@ describe('the patch on disk', () => {
         fs.writeFileSync(path.join(appRoot, 'out', ...KEY.split('/')), HTML);
         fs.writeFileSync(path.join(appRoot, 'product.json'), PRODUCT);
         storage = path.join(root, 'globalStorage', 'duet-org.duet', 'titlebar');
-        location = locateWorkbench(appRoot) as typeof location;
+        location = locateWorkbench(appRoot, 'darwin') as WorkbenchLocation;
     });
 
     afterEach(() => {
@@ -168,7 +168,8 @@ describe('the patch on disk', () => {
         expect(locateWorkbench(cursor)).toEqual({
             file: path.join(cursor, 'out', 'vs', 'code', 'electron-sandbox', 'workbench', 'workbench.html'),
             key: 'vs/code/electron-sandbox/workbench/workbench.html',
-            product: path.join(cursor, 'product.json')
+            product: path.join(cursor, 'product.json'),
+            bundle: null
         });
         expect(locateWorkbench(path.join(root, 'nothing'))).toBeNull();
     });
@@ -176,7 +177,7 @@ describe('the patch on disk', () => {
     it('enable and disable round-trip the files and leave no lock', async () => {
         const line = lineFor(storage);
         expect(await runCommand('enable', location, lockFile(), line)).toEqual({ ok: true, state: 'on', wrote: true });
-        expect(await readState(location)).toEqual({ ok: true, state: 'on' });
+        expect(await readState(location)).toEqual({ ok: true, state: 'on', strip: false });
         expect(fs.readFileSync(location.file, 'utf8')).toContain('globalStorage/duet-org.duet/titlebar/loader.js');
         expect(await runCommand('enable', location, lockFile(), line)).toEqual({ ok: true, state: 'on', wrote: false });
         expect(await runCommand('disable', location, lockFile(), line)).toEqual({ ok: true, state: 'off', wrote: true });
@@ -189,7 +190,7 @@ describe('the patch on disk', () => {
         const line = lineFor(storage);
         // The process stopped between the two writes
         fs.writeFileSync(location.file, insertLine(HTML, line) as string);
-        expect(await readState(location)).toEqual({ ok: true, state: 'half-on' });
+        expect(await readState(location)).toEqual({ ok: true, state: 'half-on', strip: false });
         const refused = await runCommand('enable', location, lockFile(), line);
         expect(refused).toMatchObject({ ok: false });
         expect((refused as { message: string }).message).toContain('включение не доведено');
@@ -240,7 +241,7 @@ describe('the patch on disk', () => {
         ]);
         expect(results.map(result => result.ok)).toEqual([true, true]);
         expect(results.filter(result => result.ok && result.wrote)).toHaveLength(1);
-        expect(await readState(location)).toEqual({ ok: true, state: 'on' });
+        expect(await readState(location)).toEqual({ ok: true, state: 'on', strip: false });
         expect(fs.readdirSync(path.dirname(lockFile()))).toEqual([]);
     });
 

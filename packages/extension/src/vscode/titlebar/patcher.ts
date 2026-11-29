@@ -2,15 +2,17 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import {
-    FormatProblem, PatchCommand, PatchState, WORKBENCH_CANDIDATES, WorkbenchLocation, planCommand, readPair, scriptLine
+    BundleText, FormatProblem, PatchCommand, PatchState, WORKBENCH_CANDIDATES, WorkbenchLocation, planCommand, readPair, scriptLine
 } from '../../core/titlebar/patch';
+import { BUNDLE_KEY } from '../../core/titlebar/strip';
 import { isPageName } from '../../core/titlebar/protocol';
 import { vscodeFileUrl } from '../../core/titlebar/fileUrl';
 
 /**
- * Reads and writes the patch of the program — `workbench.html` and
- * `product.json` inside its installation — and keeps the page files in the
- * extension's global storage. The decisions are `core/titlebar/patch.ts`.
+ * Reads and writes the patch of the program — `workbench.html`, on macOS the
+ * workbench bundle, and `product.json` inside its installation — and keeps the
+ * page files in the extension's global storage. The decisions are
+ * `core/titlebar/patch.ts`.
  *
  * The only place where the extension writes outside its own files, and only
  * when the button is pressed.
@@ -30,32 +32,51 @@ export function checksumOf(text: string): string {
     return crypto.createHash('sha256').update(Buffer.from(text, 'utf8')).digest('base64').replace(/=+$/, '');
 }
 
-/** Where the program keeps `workbench.html` and its checksum; null for a program Duet does not know. */
-export function locateWorkbench(appRoot: string): WorkbenchLocation | null {
+/** Checksum of the bundle, read as bytes in `latin1`: SHA-256 of those bytes, base64 without `=`. */
+export function bundleChecksumOf(text: string): string {
+    return crypto.createHash('sha256').update(Buffer.from(text, 'latin1')).digest('base64').replace(/=+$/, '');
+}
+
+/**
+ * Where the program keeps `workbench.html` and its checksum; null for a
+ * program Duet does not know. The bundle is named only on macOS, the one
+ * place where its title bar getter runs.
+ */
+export function locateWorkbench(appRoot: string, platform: NodeJS.Platform = process.platform): WorkbenchLocation | null {
     const product = path.join(appRoot, 'product.json');
+    const bundle = path.join(appRoot, 'out', ...BUNDLE_KEY.split('/'));
     for (const key of WORKBENCH_CANDIDATES) {
         const file = path.join(appRoot, 'out', ...key.split('/'));
         if (fs.existsSync(file) && fs.existsSync(product)) {
-            return { file, key, product };
+            return { file, key, product, bundle: platform === 'darwin' && fs.existsSync(bundle) ? bundle : null };
         }
     }
     return null;
 }
 
-export type StateReading = { ok: true; state: PatchState } | { ok: false; reason: string };
+export type StateReading =
+    /** `strip`: whether the bundle takes part, i.e. the title bar grows when the tabs are on. */
+    | { ok: true; state: PatchState; strip: boolean }
+    | { ok: false; reason: string };
 
-/** The state of the pair as it lies on disk now. */
+/** The state of the files as they lie on disk now. */
 export async function readState(location: WorkbenchLocation): Promise<StateReading> {
     try {
-        const [html, product] = await Promise.all([
-            fs.promises.readFile(location.file, 'utf8'),
-            fs.promises.readFile(location.product, 'utf8')
-        ]);
-        const pair = readPair(html, product, location.key, checksumOf);
-        return pair.ok ? { ok: true, state: pair.state } : { ok: false, reason: formatText(pair.problem) };
+        const [html, product, bundle] = await readFiles(location);
+        const pair = readPair(html, product, location.key, checksumOf, bundle);
+        return pair.ok ? { ok: true, state: pair.state, strip: !!pair.bundle } : { ok: false, reason: formatText(pair.problem) };
     } catch (error) {
         return { ok: false, reason: `не прочитать файлы VS Code: ${errorText(error)}` };
     }
+}
+
+async function readFiles(location: WorkbenchLocation): Promise<[string, string, BundleText | null]> {
+    const [html, product, bundle] = await Promise.all([
+        fs.promises.readFile(location.file, 'utf8'),
+        fs.promises.readFile(location.product, 'utf8'),
+        location.bundle ? fs.promises.readFile(location.bundle, 'latin1') : Promise.resolve(null)
+    ]);
+    return [html, product, bundle === null ? null : { text: bundle, key: BUNDLE_KEY, hash: bundleChecksumOf }];
 }
 
 export type CommandResult =
@@ -66,9 +87,9 @@ export type CommandResult =
 
 /**
  * Run a command of the button in one critical section: take the lock, read
- * both files and decide anew, write `workbench.html` and then `product.json`
- * (each through a temporary file and a rename), read both again, and let the
- * lock go. There is no rollback, which itself could fail: any state a cut-off
+ * the files and decide anew, write `workbench.html`, the bundle and then
+ * `product.json` (each through a temporary file and a rename), read them
+ * again, and let the lock go. There is no rollback, which itself could fail: any state a cut-off
  * command leaves is recognised and finished by one press of the button.
  *
  * @param lockFile - the lock of the machine, `DuetData/titlebar.lock`
@@ -92,15 +113,13 @@ export async function runCommand(
     try {
         let html: string;
         let product: string;
+        let bundle: BundleText | null;
         try {
-            [html, product] = await Promise.all([
-                fs.promises.readFile(location.file, 'utf8'),
-                fs.promises.readFile(location.product, 'utf8')
-            ]);
+            [html, product, bundle] = await readFiles(location);
         } catch (error) {
             return { ok: false, message: `Вкладки в заголовке: не прочитать файлы VS Code — ${errorText(error)}` };
         }
-        const plan = planCommand(command, html, product, location.key, line, checksumOf);
+        const plan = planCommand(command, html, product, location.key, line, checksumOf, bundle);
         if (plan.kind === 'nothing') {
             return { ok: true, state: plan.state, wrote: false };
         }
@@ -115,6 +134,9 @@ export async function runCommand(
         try {
             if (plan.html !== null) {
                 await writeAtomic(location.file, plan.html);
+            }
+            if (plan.bundle !== null && location.bundle) {
+                await writeAtomic(location.bundle, plan.bundle, 'latin1');
             }
             await writeAtomic(location.product, plan.product);
         } catch (error) {
@@ -234,10 +256,10 @@ async function readOrNull(file: string): Promise<string | null> {
 }
 
 /** Write through a temporary file next to the target and a rename, so no reader sees half a file. */
-async function writeAtomic(file: string, text: string): Promise<void> {
+async function writeAtomic(file: string, text: string, encoding: BufferEncoding = 'utf8'): Promise<void> {
     const temporary = `${file}.duet-${process.pid}.tmp`;
     try {
-        await fs.promises.writeFile(temporary, text, 'utf8');
+        await fs.promises.writeFile(temporary, text, encoding);
         await fs.promises.rename(temporary, file);
     } catch (error) {
         await fs.promises.unlink(temporary).catch(() => undefined);

@@ -1,13 +1,18 @@
 /**
- * The patch of the program: one `<script>` line in its `workbench.html` and
- * the checksum of that file in its `product.json`. Pure functions over the
- * text of the two files; reading, writing and locking are
+ * The patch of the program: one `<script>` line in its `workbench.html`, on
+ * macOS the taller title bar in its workbench bundle (`strip.ts`, DUE073), and
+ * the checksums of those files in its `product.json`. Pure functions over the
+ * text of the files; reading, writing and locking are
  * `vscode/titlebar/patcher.ts`.
  *
- * Whether the tabs are on is told by the pair of files, never by a stored
- * flag: after an update of the program the line is gone and the state is
- * honestly «off».
+ * Whether the tabs are on is told by the files, never by a stored flag: after
+ * an update of the program the line is gone and the state is honestly «off».
+ * The line also tells which way an unfinished command was going: `enable`
+ * and `finish` of an enabling put the edit into the bundle, `disable` and
+ * `finish` of a disabling take it off.
  */
+
+import { StripState, applyStrip, removeStrip, stripState } from './strip';
 
 /** Where `workbench.html` lies under `<appRoot>/out/`: VS Code, VSCodium, Positron, Antigravity IDE; then Cursor. */
 export const WORKBENCH_CANDIDATES: readonly string[] = [
@@ -26,6 +31,21 @@ export interface WorkbenchLocation {
     key: string;
     /** Absolute path of `product.json`. */
     product: string;
+    /** Absolute path of the workbench bundle when the title bar may grow there (macOS), else null. */
+    bundle: string | null;
+}
+
+/** The bundle as read: its text (bytes as `latin1`), the key of its checksum and how the program counts that checksum. */
+export interface BundleText {
+    text: string;
+    key: string;
+    hash: (text: string) => string;
+}
+
+/** A bundle that takes part in the patch: its edit can be made or taken off, and its checksum is in `product.json`. */
+interface BundleReading extends BundleText {
+    checksum: string;
+    strip: Exclude<StripState, 'unsupported'>;
 }
 
 /**
@@ -47,7 +67,7 @@ export type FormatProblem =
     | { kind: 'unreadable-product' };
 
 export type PairReading =
-    | { ok: true; state: PatchState; checksum: string }
+    | { ok: true; state: PatchState; checksum: string; bundle: BundleReading | null }
     | { ok: false; problem: FormatProblem };
 
 /** The line that loads the page loader. */
@@ -111,12 +131,23 @@ export function readChecksum(productText: string, key: string): { checksum: stri
 }
 
 /**
- * State of the pair.
+ * State of the files. The line decides the side; the state is consistent
+ * when every checksum matches its file. `product.json` is written last, so a
+ * command cut off before it always leaves a checksum that does not match.
  *
  * @param hash - the checksum of a text as the program counts it: SHA-256 of
  *               its UTF-8 bytes, in base64 without `=` (`patcher.ts:checksumOf`)
+ * @param bundle - the workbench bundle, when the title bar may grow there; a
+ *                 bundle whose edit cannot be made or whose checksum is not
+ *                 found once takes no part, and the tabs work as without it
  */
-export function readPair(html: string, productText: string, key: string, hash: (text: string) => string): PairReading {
+export function readPair(
+    html: string,
+    productText: string,
+    key: string,
+    hash: (text: string) => string,
+    bundle?: BundleText | null
+): PairReading {
     if (html.lastIndexOf('</html>') === -1) {
         return { ok: false, problem: { kind: 'no-html-end' } };
     }
@@ -124,9 +155,20 @@ export function readPair(html: string, productText: string, key: string, hash: (
     if ('problem' in found) {
         return { ok: false, problem: found.problem };
     }
-    const matches = found.checksum === hash(html);
-    const state: PatchState = hasLine(html) ? (matches ? 'on' : 'half-on') : (matches ? 'off' : 'half-off');
-    return { ok: true, state, checksum: found.checksum };
+    const taking = bundle ? bundleReading(productText, bundle) : null;
+    const line = hasLine(html);
+    const consistent = found.checksum === hash(html) && (!taking || taking.checksum === taking.hash(taking.text));
+    const state: PatchState = line ? (consistent ? 'on' : 'half-on') : (consistent ? 'off' : 'half-off');
+    return { ok: true, state, checksum: found.checksum, bundle: taking };
+}
+
+function bundleReading(productText: string, bundle: BundleText): BundleReading | null {
+    const strip = stripState(bundle.text);
+    if (strip === 'unsupported') {
+        return null;
+    }
+    const found = readChecksum(productText, bundle.key);
+    return 'problem' in found ? null : { ...bundle, checksum: found.checksum, strip };
 }
 
 /**
@@ -146,7 +188,7 @@ export function readPair(html: string, productText: string, key: string, hash: (
  */
 export type PatchPlan =
     | { kind: 'nothing'; state: PatchState }
-    | { kind: 'write'; html: string | null; product: string; expected: PatchState }
+    | { kind: 'write'; html: string | null; bundle: string | null; product: string; expected: PatchState }
     | { kind: 'refuse'; reason: 'unfinished'; state: PatchState }
     | { kind: 'refuse'; reason: 'format'; problem: FormatProblem };
 
@@ -156,22 +198,41 @@ export function planCommand(
     productText: string,
     key: string,
     line: string,
-    hash: (text: string) => string
+    hash: (text: string) => string,
+    bundle?: BundleText | null
 ): PatchPlan {
-    const pair = readPair(html, productText, key, hash);
+    const pair = readPair(html, productText, key, hash, bundle);
     if (!pair.ok) {
         return { kind: 'refuse', reason: 'format', problem: pair.problem };
     }
     const { state, checksum } = pair;
+    const taking = pair.bundle;
+    // The bundle brought to a side, and product.json with the checksums of what will lie on disk
+    const bundleFor = (on: boolean): string | null => {
+        if (!taking) {
+            return null;
+        }
+        return on ? (taking.strip === 'plain' ? applyStrip(taking.text) : taking.text)
+            : (taking.strip === 'patched' ? removeStrip(taking.text) : taking.text);
+    };
+    const productFor = (nextHtml: string, nextBundle: string | null): string => {
+        const withHtml = productText.replace(checksum, () => hash(nextHtml));
+        return taking && nextBundle !== null
+            ? withHtml.replace(taking.checksum, () => taking.hash(nextBundle))
+            : withHtml;
+    };
+    const changed = (next: string | null): string | null => (taking && next !== taking.text ? next : null);
 
     if (command === 'finish') {
         if (state === 'on' || state === 'off') {
             return { kind: 'nothing', state };
         }
+        const nextBundle = bundleFor(state === 'half-on');
         return {
             kind: 'write',
             html: null,
-            product: productText.replace(checksum, () => hash(html)),
+            bundle: changed(nextBundle),
+            product: productFor(html, nextBundle),
             expected: state === 'half-on' ? 'on' : 'off'
         };
     }
@@ -187,7 +248,8 @@ export function planCommand(
     if (next === null) {
         return { kind: 'refuse', reason: 'format', problem: { kind: 'no-html-end' } };
     }
-    return { kind: 'write', html: next, product: productText.replace(checksum, () => hash(next)), expected: target };
+    const nextBundle = bundleFor(command === 'enable');
+    return { kind: 'write', html: next, bundle: changed(nextBundle), product: productFor(next, nextBundle), expected: target };
 }
 
 /** The state the command shown on the button leads from. */

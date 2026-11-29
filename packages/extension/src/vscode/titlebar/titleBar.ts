@@ -1,12 +1,12 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { PatchCommand, PatchState, WorkbenchLocation, hasLine } from '../../core/titlebar/patch';
+import { PatchCommand, WorkbenchLocation, hasLine } from '../../core/titlebar/patch';
 import { Paths } from '../../core/paths';
 import { IntentsRuntime } from '../intents/IntentsRuntime';
 import { messageOf, say } from '../notify';
 import { TitleBarChannel } from './channel';
-import { STORAGE_FOLDER, installPage, lineFor, locateWorkbench, readState, runCommand } from './patcher';
+import { STORAGE_FOLDER, StateReading, installPage, lineFor, locateWorkbench, readState, runCommand } from './patcher';
 
 /**
  * Tabs in the title bar (DUE070): the button in the title of «Активная
@@ -46,14 +46,13 @@ export async function registerTitleBar(
     const bundle = vscode.Uri.joinPath(context.extensionUri, 'dist', 'page').fsPath;
 
     let running = false;
-    const refresh = async (): Promise<PatchState | null> => {
+    const refresh = async (): Promise<StateReading | null> => {
         if (!location) {
             return null;
         }
         const reading = await readState(location);
-        const state = reading.ok ? reading.state : 'off';
-        await vscode.commands.executeCommand('setContext', STATE_KEY, state);
-        return reading.ok ? reading.state : null;
+        await vscode.commands.executeCommand('setContext', STATE_KEY, reading.ok ? reading.state : 'off');
+        return reading;
     };
 
     for (const [id, command] of COMMANDS) {
@@ -78,8 +77,9 @@ export async function registerTitleBar(
         }
     }));
 
-    const state = await refresh();
-    console.log(`[Duet] title bar: ${location ? `${location.file} — ${state ?? 'unreadable'}` : 'not supported here'}`);
+    const reading = await refresh();
+    const state = reading?.ok ? `${reading.state}, ${reading.strip ? 'the title bar grows' : 'the title bar keeps its height'}` : 'unreadable';
+    console.log(`[Duet] title bar: ${location ? `${location.file} — ${state}` : 'not supported here'}`);
     if (location) {
         await startChannel(context, location, storage, bundle, runtime);
     }

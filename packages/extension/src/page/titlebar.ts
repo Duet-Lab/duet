@@ -53,6 +53,12 @@ const RIGHT_RESERVE_BUTTONS = 3;
 const GROUP_MARGIN = 8;
 /** The system buttons of macOS, when the bar does not tell where they end. */
 const MAC_CONTROLS_WIDTH = 78;
+/**
+ * The stock title bar with the command center. The tabs and the Layout button
+ * stay in the top this many pixels; what the patch adds below (DUE073) goes to
+ * the line, and a lower bar is all tabs, as before.
+ */
+const TAB_ZONE = 35;
 
 const PAGE = pageName();
 
@@ -64,7 +70,7 @@ const CSS = `
 .monaco-workbench.duet-tabs-on.mac .part.titlebar .titlebar-left > :not(.window-controls-container) { display: none !important; }
 .monaco-workbench:not(.duet-tabs-on) .duet-titlebar { display: none !important; }
 .duet-titlebar { position: absolute; inset: 0; z-index: 30; pointer-events: none; }
-.duet-tabs { position: absolute; top: 0; bottom: 0; pointer-events: auto; -webkit-app-region: no-drag; }
+.duet-tabs { position: absolute; top: 0; height: min(100%, ${TAB_ZONE}px); pointer-events: auto; -webkit-app-region: no-drag; }
 .duet-tab {
     position: absolute; bottom: 0; height: calc(100% - 6px); box-sizing: border-box;
     padding: 0 ${TAB_PADDING}px; display: flex; align-items: center; justify-content: center;
@@ -83,8 +89,8 @@ const CSS = `
 .duet-tab.dragging { transition: box-shadow ${SHIFT_MS}ms ease; z-index: 2; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28); }
 .duet-tab.settling { transition: transform ${SHIFT_MS}ms ease; z-index: 2; }
 .duet-measure { position: absolute; visibility: hidden; white-space: nowrap; font-size: 12px; left: -10000px; top: 0; }
-.duet-line { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; pointer-events: none; }
-.duet-layout { position: absolute; top: 0; bottom: 0; display: flex; align-items: center; pointer-events: auto; -webkit-app-region: no-drag; }
+.duet-line { position: absolute; left: 0; right: 0; top: calc(min(100%, ${TAB_ZONE}px) - 3px); bottom: 0; pointer-events: none; }
+.duet-layout { position: absolute; top: 0; height: min(100%, ${TAB_ZONE}px); display: flex; align-items: center; pointer-events: auto; -webkit-app-region: no-drag; }
 .duet-layout .duet-popup { -webkit-app-region: no-drag; }
 .duet-layout-button {
     position: relative; z-index: 2; width: 26px; height: 26px; display: flex; align-items: center; justify-content: center;
