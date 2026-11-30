@@ -8,10 +8,9 @@ Python HTTP backend serving REST API and MCP endpoint for Duet.
 
 Backend is the system's strict reader and DB owner. It does not write manifests, does not migrate schemas, does not own backend lifecycle (Host does). It reads config + workspace declarations (`context.json` and the frontmatter of the `INDEX.md` beside it) → builds `entities.db` → exposes a typed surface over REST and MCP for AI agents and the Extension.
 
-Three things Backend is the only authority for:
+Two things Backend is the only authority for:
 1. **The entity database.** SQLite at `DuetData/data/entities.db`, native sqlite3.
 2. **Orientation.** Resolves the folders of a window → its workspace (or its repo) and its ticket → the text answer an agent starts a session with; the same rule, applied to the first folder, picks the workspace for deploying instructions.
-3. **Platform session prompt.** Builds `DuetData/duet.md` from the bundled `duet-core.md`.
 
 ## Architecture
 
@@ -24,7 +23,7 @@ server.py (entry point, lifecycle)
     ├── services/
     │   ├── orientation.py   OrientationService — window folders → workspace and ticket, orientation answer
     │   ├── entities.py      EntitiesService — /workspaces, /scan
-    │   ├── deploy_instructions.py  deploy a workspace's skills/system_prompt into its Drive folder
+    │   ├── deploy_instructions.py  deploy a workspace's skills, prompt and MCP servers into its folder
     │   ├── at_paths.py      alpha-path grammar: form, repo/workspace heads, containment
     │   ├── resolve_paths.py agent-facing alpha-path resolver (repos / workspaces / tickets) behind `resolve_paths`
     │   ├── tickets/         ticket operations behind `tickets`, `new_ticket`, `move_ticket`, `edit_ticket`, `add_worktree`;
@@ -33,7 +32,6 @@ server.py (entry point, lifecycle)
     ├── scanner.py           hierarchy scan, strict reader
     ├── watcher.py           declaration watcher (context.json, INDEX.md frontmatter), auto-rescan
     ├── description.py       INDEX.md frontmatter, workspace descriptions, legacy Markdown utility
-    ├── instructions.py      platform session prompt builder
     ├── db.py                SQLite operations
     ├── config.py            read-only configuration
     ├── pointer.py           pointer file reader
@@ -53,14 +51,13 @@ claude_wrapper.py            separate process: in front of every `claude` launch
 | `mcp_handler.py` | MCP tool registration, service getters | DB access |
 | `services/*.py` | Domain logic, atomic file writes | Direct HTTP, MCP |
 | `scanner.py` | Hierarchy scan (strict), `git_repos` → N product_repo while Drive workspace recursion continues; a repo declared by several workspaces under one name and address is registered once; keeps each registered workspace's `INDEX.md` frontmatter for the watcher | HTTP, config writes, manifest upgrades |
-| `services/manifest.py` | Strict parsing of a workspace's declarations: `context.json` v4 (incl. optional `skills`/`system_prompt` @-path declarations) and `name`, `icon`, `ticket-code` from the frontmatter of its `INDEX.md` | Migrations (Host owns) |
-| `services/deploy_instructions.py` | Materialize a workspace's `skills` (`.claude/skills/<name>/` + `.agents/skills/<name>/`) + `system_prompt` (`.claude/output-styles/` + `outputStyle`, `.codex/config.toml` key, `.kimi-code/agents/agent.md`, `.agents/agents/<name>/agent.md`) into its Drive folder; idempotent | HTTP, @-path resolution policy, DB |
+| `services/manifest.py` | Strict parsing of a workspace's declarations: `context.json` v4 (incl. optional `skills`/`system_prompt` @-path declarations and the `mcp_servers` object) and `name`, `icon`, `ticket-code` from the frontmatter of its `INDEX.md` | Migrations (Host owns) |
+| `services/deploy_instructions.py` | Materialize a workspace's `skills` (`.claude/skills/<name>/` + `.agents/skills/<name>/`), prompt (`.claude/agents/` + the `agent` key, `.codex/duet-instructions.md` + its `config.toml` key, `.agents/agents/<name>/agent.md`) and `mcp_servers` (`.mcp.json`, `config.toml` tables, `.agents/mcp_config.json`) in its folder; idempotent | HTTP, @-path resolution policy, DB |
 | `services/at_paths.py` | The one grammar of alpha paths, shared by deploy and `resolve_paths`: parse `@<head>/<rest>`, find the repo dir (under `DuetData/repos`) or workspace (→ its Drive folder) a head stands for, keep the target inside it; refuse `.` / `..` segments | Tickets, file copy, HTTP, DB |
 | `services/resolve_paths.py` | Resolve agent alpha paths incl. tickets (`@DUE009`), explain every failure, render the tool's Markdown | DB (gets workspaces from `OrientationService`), HTTP, manifest writes |
 | `services/tickets/` | List, create, move and edit tickets; own the ticket folder name and the `INDEX.md` frontmatter; atomic writes with rollback; give a ticket its branch and worktrees and remove them when it is closed or shelved; the three rules of tickets workspace, owner and workspace of a ticket | DB (gets workspaces from `OrientationService`), HTTP, manifest writes, anything below the frontmatter |
 | `services/tickets/git.py` | The one place the Backend starts a process: git, for ticket branches | Anything but running git and parsing its output |
 | `watcher.py` | Watch `context.json` and the frontmatter of the `INDEX.md` beside it, debounce, trigger rescan | DB, HTTP, config |
-| `instructions.py` | Build the platform session prompt from duet-core.md | DB, HTTP |
 | `description.py` | Read the frontmatter of an `INDEX.md` and the explicit workspace description in it; legacy Markdown utility | DB, HTTP |
 | `db.py` | SQLite CRUD | Domain rules |
 | `pointer.py` | Read pointer file | Write pointer |
@@ -104,7 +101,6 @@ claude_wrapper.py            separate process: in front of every `claude` launch
 | POST | `/scan` | `{ status, entities_count, duration_ms, errors[] }` |
 | POST | `/deploy-instructions` | Body: `{"workspace_paths": [...]}`: the window's folders, first folder first, each absolute or an alpha path. The **first** path must be a workspace folder itself; it deploys that workspace's selected legacy or agent declarations into its Drive folder (idempotent). Returns `{ status: "ok", mode, notes, deployed, warnings, errors }` or `{ status: "unknown", reason }` — see Deploy Instructions below |
 | POST | `/tickets/{action}` | `action` is `tickets`, `new_ticket`, `move_ticket`, `edit_ticket` or `add_worktree`; body is a JSON object of that operation's arguments. Runs the same code as the MCP tool of that name and returns `{ text, is_error, tickets }`: Markdown, whether the operation failed, and the tickets it looked up, created, moved or edited as `{ number, name, shelf, folder, owner, default_workspace, branch, worktrees, parked }` (`owner` is the absolute folder of the ticket's owner workspace; `default_workspace` is the name its `default-workspace` gives, without `@` — even when that is no workspace, or one the ticket can't open in (then the window opens in the owner) — or `null`; `worktrees` is `[{ repo, path }]`, `parked` is `{ repo: branch }`), so a client never parses the text. 404 for an unknown action, 400 for a body that is not a JSON object; a failed operation is HTTP 200 with `is_error: true` — see [Ticket tools](#ticket-tools) |
-| POST | `/merge-duet-instructions` | Builds `duet.md` from the `duet-core.md` platform prompt. Returns `{ status, output_style, errors[] }` |
 
 ### MCP Tools
 
@@ -155,7 +151,7 @@ Standard library only, so it runs on any venv regardless of the installed MCP SD
 
 ### Claude wrapper (`claude_wrapper.py`)
 
-The program that the Claude Code extension for VS Code starts in place of `claude` (setting `claudeCode.claudeProcessWrapper`), in every window and every VS Code fork on the machine (DUE069). It gives a chat the agent an agent tile in the Claude card of the Duet extension's chat chooser (`duet.chats.open`) asked for, and keeps that agent when the chat is resumed. The card's plain chat («Обычный чат без агента») publishes a request with no agent, which the wrapper takes and answers without changing the launch: the plain tab then owns a request of its own and cannot take the one of a tile pressed right after it. The launch request it serves, its renames and its `result:` lines are a protocol shared with the Extension: see [`extension/spec/COMPONENT.md` → Agent chats (DUE069)](../../extension/spec/COMPONENT.md).
+The program that the Claude Code extension for VS Code starts in place of `claude` (setting `claudeCode.claudeProcessWrapper`), in every window and every VS Code fork on the machine (DUE069). It gives a chat the agent an agent tile in the Claude card of the Duet extension's chat chooser (`duet.chats.open`) asked for, and keeps that agent when the chat is resumed. The card's plain chat («Обычный чат») publishes a request with no agent, which the wrapper takes and answers without changing the launch: the plain tab then owns a request of its own and cannot take the one of a tile pressed right after it. The launch request it serves, its renames and its `result:` lines are a protocol shared with the Extension: see [`extension/spec/COMPONENT.md` → Agent chats (DUE069)](../../extension/spec/COMPONENT.md).
 
 **How it runs.** Host copies the deployed `claude_wrapper.py` into an immutable release `DuetData/bin/claude-wrapper-releases/<release id>/` and builds the launcher `DuetData/bin/claude-wrapper[.exe]` that the setting names (Host spec, *Deploy Service*). The launcher runs `<DuetData>/.venv` Python `-I -S <release>/claude_wrapper.py <claude binary> <claude arguments…>`. The script finds DuetData from its own path (the parent of `bin/`); a script that is not in a `bin/claude-wrapper-releases/<id>/` folder launches `claude` unchanged and logs nothing. Standard library only, no backend import, Python 3.10 or later: the file is run alone.
 
@@ -339,13 +335,13 @@ The MCP tool `resolve_paths(paths)` resolves the alpha paths agents write (norma
 
 ### Deploy Instructions
 
-`POST /deploy-instructions` with body `{"workspace_paths": [...]}`, and the MCP tool `deploy_instructions` with the same argument, pick the workspace and materialize its `skills` / `system_prompt` declarations into its Drive folder. Idempotent — safe to call on every window open. The workspace is the one `resolve_workspace` gives for the **first** path — the window's first folder, the session's working directory, from which the session reads its prompt and skills; the other paths take no part, and there is no "meta wins" rule. The first path must be a workspace folder itself. It is absolute or an alpha path (`@DuetDev`); an alpha path is first resolved by `OrientationService.resolve_paths`. When it does not resolve, or is a folder inside a workspace (`@DUE062`, `@DuetDev/notes`), a repo folder, or outside every root, nothing is deployed and the answer is `not_a_workspace_folder` — the second path never stands in for it. Logic: `services/deploy_instructions.py`; service method `OrientationService.deploy_instructions`. Deploys run one at a time because the HTTP handler and the synchronous MCP tool both call the service on the server's event loop; moving the deploy off the loop (to a worker thread) would need a per-workspace lock.
+`POST /deploy-instructions` with body `{"workspace_paths": [...]}`, and the MCP tool `deploy_instructions` with the same argument, pick the workspace and materialize its `skills`, its prompt (`system_prompt` or a compiled `agent`) and its `mcp_servers` in its Drive folder. Idempotent — safe to call on every window open. The workspace is the one `resolve_workspace` gives for the **first** path — the window's first folder, the session's working directory, from which the session reads its prompt and skills; the other paths take no part, and there is no "meta wins" rule. The first path must be a workspace folder itself. It is absolute or an alpha path (`@DuetDev`); an alpha path is first resolved by `OrientationService.resolve_paths`. When it does not resolve, or is a folder inside a workspace (`@DUE062`, `@DuetDev/notes`), a repo folder, or outside every root, nothing is deployed and the answer is `not_a_workspace_folder` — the second path never stands in for it. Logic: `services/deploy_instructions.py`; service method `OrientationService.deploy_instructions`. Deploys run one at a time because the HTTP handler and the synchronous MCP tool both call the service on the server's event loop; moving the deploy off the loop (to a worker thread) would need a per-workspace lock.
 
 **Agent compilation.** The manifest reader selects the mode by key presence without inspecting inactive declarations. The registry does not depend on a successful build. `services/agent_build.py` stages both templates, module assets and declared skills before the existing client adapters write anything. `services/agent_templates.py` resolves the static partial graph and restricts lookups to JSON scopes while Chevron handles rendering. For the input layout, error codes and exact failure boundary, see [Workspace agent](../../../spec/PRODUCT.md#workspace-agent).
 
 **@-path resolution** (`services/at_paths.py`): `parse_at_path` takes `@<head>/<rest>` apart (`/` and `\` both separate segments, empty segments are dropped, text is compared in NFC), `find_base` resolves `<head>` to either a repo directory `<DuetData>/repos/<head>` (when it exists) or a workspace named `<head>` (→ that workspace's Drive folder), `join_under` keeps the target inside it, checking on resolved forms but returning the path unresolved. A `.` or `..` segment is refused anywhere in the address, because nothing needs one and leaving it to `Path.resolve()` once let `@..` reach the parent of the repos dir. `resolve_at_path` is those three for deploy declarations: a malformed, dotted, unknown or escaping entry resolves to `None` (warning + skip). The `resolve_paths` tool calls the same three and adds only ticket heads and its explanations; `tests/test_resolve_paths.py::TestSameGrammarAsDeploy` pins that both give one answer on every non-ticket address. Ticket heads are not accepted in deploy declarations.
 
-**skills** (byte-for-byte copy into two targets: `<workspace>/.claude/skills/<name>/` for Claude Code and `<workspace>/.agents/skills/<name>/` for Kimi Code — cross-client convention):
+**skills** (byte-for-byte copy into two targets: `<workspace>/.claude/skills/<name>/` for Claude Code and `<workspace>/.agents/skills/<name>/` — the cross-client convention):
 - Absent key → not managed at all (either target). Present (even `[]`) → manage.
 - Each declared @-path must be a directory containing `SKILL.md`; deploy-name = source dir name.
 - Reserved name `.pruned` and deploy-name collisions are skipped with a warning.
@@ -354,20 +350,26 @@ The MCP tool `resolve_paths(paths)` resolves the alpha paths agents write (norma
 - Deployed files are **read-only**: `0444`, or `0555` when the source file has the user x-bit (a skill may ship scripts meant to be run directly). The whole tree is Duet-managed, so a hand edit here is reverted on the next window open; the source is the thing to edit. Directories keep their default mode, since the prune pass has to unlink inside them. A file whose bytes already match but whose mode doesn't is `chmod`-ed in place, never rewritten — a catch-up deploy over an existing tree costs no Drive revision.
 - Prune (per target): any `<target>/skills/<x>` not in the declared set is moved into `<target>/skills/.pruned/<name>` (backup) before removal; `.pruned` is never itself pruned.
 
-Workspace instructions are read from INDEX after `orientation`, not generated into client files. The retired `instructions` and `memory` manifest fields have no consumers. Normal deployment leaves existing client instruction files untouched. Retired generated files are removed in a one-time migration after the new backend is deployed, not by a product maintenance component.
+Workspace instructions are read from INDEX after `orientation`, not generated into client files. The `instructions` and `memory` manifest fields have no consumers. The deploy leaves existing client instruction files untouched.
 
-**system_prompt** (one @-path to a Claude output-style file; single source wired into four clients — normative description in [PRODUCT.md → Deploy Instructions](../../../spec/PRODUCT.md#deploy-instructions)):
-- Claude Code: bannered read-only copy at `<workspace>/.claude/output-styles/<name>.md` (frontmatter kept at byte 0, banner right after it; `<name>` = frontmatter `name`, else the source file stem, validated `\w[\w.-]*`) + `outputStyle` in `.claude/settings.json`.
-- Codex: `model_instructions_file` in `.codex/config.toml`, pointing at the Claude copy (relative to `.codex/`). Codex applies it only for a trusted project launched from the workspace folder (no `.git` → project root = launch dir).
-- Kimi Code: `<workspace>/.kimi-code/agents/agent.md` — generated, frontmatter rewritten to `name: agent` + `override: true` (the project-scope override of Kimi's main-agent prompt), body = source body + a skeleton re-injecting `${agents_md}` / `${skills_section}` / `${additional_dirs_section}` / `${plugin_sections}`; `keep-coding-instructions: true` in the source swaps the skeleton for `${base_prompt}`.
-- Antigravity: `<workspace>/.agents/agents/<name>/agent.md` — a project custom agent (`_agy_agent`), same `<name>` as the Claude copy. Frontmatter `name`, `description`, `mainAgent: true`, `subagent: false`, `excludeDefaultComponents: <not keep-coding-instructions>`, `inheritMcp: true`, `tools` (`AGY_AGENT_TOOLS`), block lists indented under their key; then the banner and the source body. Not the session default: selected with `agy --agent <name>` or `/agents`. A renamed source prunes the previous generated agent (`_prune_generated_agy_agents`), which also removes the agent's directory when it is left empty.
-- The files Duet writes whole — the style copy, the Kimi agent file and the Antigravity agent — go through `_write_managed_if_changed`: read-only `0444`, `.bak` for a hand-written predecessor, no rewrite when already up to date.
-- `.claude/settings.json` and `.codex/config.toml` are **not** in that set: they are shared with the user, so `_set_json_key` / `_set_toml_top_key` edit only Duet's key and leave the rest — including the file mode, which is the user's as much as the keys are. An existing file keeps whatever mode it has; only a file Duet creates gets a plain `0644`. The TOML edit is a single-line edit accepted only if `tomllib` parses the result to exactly the old data plus our key; otherwise the file is left untouched with a warning. Unparseable files likewise.
-- **Absent key → withdraw** what carries the `AUTO-GENERATED by Duet` banner (generated style files; the Codex line, banner in its trailing comment; the Kimi agent file; generated Antigravity agents) and `outputStyle` only when it names a removed style. Hand-written files/keys are never touched. A renamed source prunes the previous generated style. Declared-but-unusable source → warning, current deployment left as is.
+**Prompt** (`system_prompt`, or the rendered `sysprompt` of an `agent`; one prompt for three clients — normative description in [PRODUCT.md → System prompt](../../../spec/PRODUCT.md#system-prompt-system_prompt)):
+- `_prompt_from_parts` checks the source and prepares a `_Prompt`. `_claude_frontmatter` double-quotes `name` and `description`, because Claude Code drops an agent whose name is not text and YAML 1.2 reads some plain strings of PyYAML as numbers (`1e3`). It cuts the other fields out of the source text by the positions of `yaml.compose` and never dumps them: PyYAML reads YAML 1.1, so a dump would turn `yes` into `true` and the text `"1e3"` into a number. The result must parse to exactly the expected fields; otherwise the prompt is unusable for every client. A `---` anywhere in that YAML makes the prompt unusable for every client, in agent mode before anything is written.
+- `_install_prompt` writes each client's file and then its key. `_write_managed_if_changed` writes the file: read-only `0444`, `.bak` for a hand-written predecessor, no rewrite when already up to date. It returns False when a symlink blocks the file, and then the key stays as it was.
+- `_is_generated` is the one test of whose a prompt file is: `<!-- AUTO-GENERATED by Duet from ` right after the frontmatter, or at the start of a file without one. It decides about keys, removal, retirement and `.bak`.
+- Claude Code: `_selected_claude_agent` gives the generated agent file that `agent` names. The value must match the prompt name rule (`\w[\w.-]*`), so it can't lead out of `.claude/agents/`. It is read before the key changes, and `_retire_claude_agent` marks it afterwards, unless it is the same file as the new agent (`samefile`: names that differ only in case or Unicode form). An agent whose key could not be changed is not marked. `_delete_retired_claude_agents` runs on every install and withdrawal and looks only at files directly in `.claude/agents/`. `_retired_on` takes a plain date, which PyYAML reads as a `date`, and a quoted one. `RETIRED_FIELD`, `RETIRED_DAYS` and `RETIRED_NOTICE` hold the contract; the Extension reads the same field name (`agents.ts:RETIRED_FIELD`).
+- Codex: `_drop_toml_top_key` removes `model_instructions_file` when its value is exactly `CODEX_KEY_VALUE`, with or without the comment. `_remove_codex_instructions` then removes the file, unless `config.toml` still leads to it (paths are compared, so `./duet-instructions.md` counts) or can't be read.
+- Antigravity: `_agy_agent` writes `name`, `description`, `mainAgent: true`, `subagent: false`, `excludeDefaultComponents: true`, `inheritMcp: true` and `tools` (`AGY_AGENT_TOOLS`), block lists indented under their key; then the banner and the source body. `_prune_generated_agy_agents` removes the other generated agents after a rename or withdrawal, with a directory left empty.
+- `.claude/settings.json` and `.codex/config.toml` are shared with the user: `_set_json_key` / `_set_toml_top_key` edit only Duet's key and leave the rest, including the line endings of the TOML and the file mode. An existing file keeps whatever mode it has; a file Duet creates gets a plain `0644`. A TOML edit is accepted only if `tomllib` parses the result to exactly the expected data; otherwise the file is left untouched with a warning. Unparseable files likewise; on withdrawal they give no warning, since a workspace without a prompt of Duet's has nothing to withdraw.
+- Declared-but-unusable source → warning, current deployment left as is.
+
+**mcp_servers** (normative description in [PRODUCT.md → MCP servers](../../../spec/PRODUCT.md#mcp-servers-mcp_servers)):
+- Works in both modes and doesn't select one. `manifest.py` checks only that the value is an object, so one bad entry doesn't take the workspace out of the registry. `_valid_servers` checks the entries before anything is installed and warns about each skipped one, `mcp_servers: <name>: <problem>; skipped`. In agent mode these are the only `warnings`, and they don't stop the install.
+- `_write_mcp_json` owns `.mcp.json` and `.agents/mcp_config.json` whole. It compares data, not text, so a file with the right data is not rewritten; an unreadable one is replaced.
+- `_set_toml_mcp_tables` owns every `mcp_servers` table of `config.toml`. `_edit_mcp_tables` cuts the tables that are not exactly as Duet writes them, sub-tables included, and appends the missing ones; blank lines and comments after a cut table's last key stay. A removed banner is restored. Inline tables, dotted keys and a multi-line string that holds a look-alike header fail the `tomllib` check, and the file is left untouched with a warning. This edit and that of the prompt key are independent.
 
 **Response:**
-- `{ status: "ok", deployed: { skills_deployed: [...], skills_pruned: [...], agents_skills_deployed: [...], agents_skills_pruned: [...], system_prompt_written: [...], system_prompt_withdrawn: [...] }, warnings: [...], errors: [...] }` when the first path is a workspace folder.
-- `errors` lists the symlinks the deploy refused to follow, one string per symlink: `symlink: <path relative to the workspace folder> — …`. `_SymlinkGuard` enforces the rule [PRODUCT.md → Deploy Instructions](../../../spec/PRODUCT.md#deploy-instructions) states: `blocked(path)` checks every component from the workspace folder down to a path before it is written, replaced or deleted; prune loops report a symlinked entry instead of following it; `links_under` / `rmtree` keep a directory that holds a symlink: an old `.pruned` backup, a stale directory in a mirrored skill, a directory where the source now has a file, and a skill to be pruned, which stays in place rather than move to `.pruned`, since a relative link would point elsewhere from there. Managed files are written through `_write_if_changed`, whose temp file has a random, exclusively created name, never a fixed `<name>.tmp` that could be a link. Each symlink is reported once per deploy, so a symlinked `.claude` behind skills, style and settings is one error. A blocked path leaves its leg undeployed; the other legs go on, and `status` stays `ok`. The Codex line follows the Claude copy: when that copy is blocked, `config.toml` is left as it was, because the line would point through the symlink.
+- `{ status: "ok", deployed: { skills_deployed: [...], skills_pruned: [...], agents_skills_deployed: [...], agents_skills_pruned: [...], system_prompt_written: [...], system_prompt_withdrawn: [...], mcp_servers_deployed: [...], mcp_servers_pruned: [...] }, warnings: [...], errors: [...] }` when the first path is a workspace folder. `system_prompt_written` includes an agent marked as retired, `system_prompt_withdrawn` one deleted after its 30 days. `mcp_servers_deployed` lists the declared servers at least one client has after the deploy, in manifest order, `mcp_servers_pruned` the servers removed from at least one client; both are empty without the key.
+- `errors` lists the symlinks the deploy refused to follow, one string per symlink: `symlink: <path relative to the workspace folder> — …`. `_SymlinkGuard` enforces the rule [PRODUCT.md → Deploy Instructions](../../../spec/PRODUCT.md#deploy-instructions) states: `blocked(path)` checks every component from the workspace folder down to a path before it is written, replaced or deleted; prune loops report a symlinked entry instead of following it, except in `.claude/agents/`, where a symlink is the user's agent and is skipped silently; `links_under` / `rmtree` keep a directory that holds a symlink: an old `.pruned` backup, a stale directory in a mirrored skill, a directory where the source now has a file, and a skill to be pruned, which stays in place rather than move to `.pruned`, since a relative link would point elsewhere from there. Managed files are written through `_write_if_changed`, whose temp file has a random, exclusively created name, never a fixed `<name>.tmp` that could be a link. Each symlink is reported once per deploy, so a symlinked `.claude` behind skills, agent and settings is one error. A blocked path leaves its leg undeployed; the other legs go on, and `status` stays `ok`. A client's key follows its prompt file: when the file is blocked, the key is left as it was.
 - `{ status: "unknown", reason: "not_a_workspace_folder" | "no_workspace_manifest" }` when the first path is not a workspace folder, or the workspace's manifest can't be read.
 - `400` (`BAD_REQUEST`) on invalid JSON body or non-list `workspace_paths`; `422` (`CONFIG_ERROR`) on backend config error.
 
@@ -378,18 +380,6 @@ Workspace instructions are read from INDEX after `orientation`, not generated in
 Examples: `260131_143052M` (Moscow), `260131_103052Z` (UTC).
 
 Source: `timestampTZ` in `DuetConfig/settings.json` → `{id}` becomes the suffix.
-
-### `/merge-duet-instructions` — Platform Session Prompt
-
-`POST /merge-duet-instructions` builds `DuetData/duet.md` from the bundled `duet-core.md`. The endpoint keeps its existing name, but there is no agent registry, core insertion marker, or per-role output. Role instructions are explicit-only skills in the separate `duet-work` repository, not platform artifacts.
-
-`merge_duet_instructions(core_prompt_path, output_dir, errors_path)` reads the source, prepends the provenance banner naming `@Duet.git/packages/instructions/duet-core.md`, and writes the prompt atomically. It writes build errors to `DuetData/data/duet-instructions-errors.json`; a clean rebuild clears that cache. The existing source-naming check still reports `version_suffix` warnings for Markdown files ending in `_vN`, excluding archived and development directories; those warnings do not fail the build.
-
-**Response:** `{ status: "ok" | "error", output_style: "/absolute/path/to/duet.md" | null, errors: [{path, reason_code, description}] }`.
-
-A source-read failure (`core_prompt_read_error`) or prompt-write failure (`prompt_write_error`) returns `error` with a null output path. Host must not deploy stale cached content after a failed build. A previous prompt is not deliberately removed on failure. Error-cache write failures propagate to the HTTP layer.
-
-**Consumer:** Host reads `duet.md` from disk and deploys the same platform body to supported AI clients. Its configure-time migration removes retired, provenance-marked role files; Backend no longer produces or reads them.
 
 ## Behaviors
 
@@ -440,8 +430,6 @@ Backend writes operation results to `DuetData/data/` as JSON files (atomic). Hos
 
 | File | Source | Consumer |
 |------|--------|----------|
-| `DuetData/duet.md` (shared platform session prompt) | `POST /merge-duet-instructions` | Host → Claude output-style + Codex/Antigravity system prompt |
-| `DuetData/data/duet-instructions-errors.json` | `POST /merge-duet-instructions` | Host wizard |
 | `DuetData/data/scan.json` | every completed scan (`EntitiesService.run_scan`) | Host wizard |
 | `DuetData/data/workspaces.json` (`{ workspaces: [WorkspaceEntity] }`) | `GET /workspaces` / every completed scan | Host wizard |
 
@@ -601,12 +589,11 @@ Backend has no standalone build — bundled into Host's `extraResources` (see [`
 | Entity listing | `services/entities.py` |
 | Hierarchy scan | `scanner.py:_scan_workspace()` |
 | Workspace reader (context.json v4 + INDEX.md frontmatter) | `services/manifest.py:read_manifest()` |
-| Deploy skills/system_prompt | `services/deploy_instructions.py:deploy_instructions()` |
+| Deploy skills, prompt and MCP servers | `services/deploy_instructions.py:deploy_instructions()` |
 | `@<name>/<rest>` resolution | `services/at_paths.py` (`parse_at_path`, `find_base`, `join_under`, `resolve_at_path`) |
 | Agent alpha paths, tickets | `services/resolve_paths.py:resolve_paths()`, `OrientationService.resolve_paths()` |
 | Ticket tools | `services/tickets/` (`views.py` read, `writes.py` write, `branches.py` branches and `move_ticket`, `branch_info.py`, `git.py`, `frontmatter.py`, `naming.py`, `model.py` incl. the three workspace rules), `OrientationService.ticket_action()` |
 | Workspace description, INDEX.md frontmatter | `description.py:read_workspace_description()`, `read_frontmatter()` |
-| Merge pipeline | `instructions.py:merge_duet_instructions()` |
 | Declaration watcher | `watcher.py:ManifestWatcher`, `needs_rescan()` |
 | Scan serialization + cache | `services/entities.py:EntitiesService.run_scan()`; worker-thread wrapper `server.py:run_scan_with_cache()` |
 | Registry swap | `db.py:DatabaseManager.replace_all()`, staging in `scanner.py:Scanner.scan()` |

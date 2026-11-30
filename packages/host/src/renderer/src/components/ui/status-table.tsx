@@ -1,6 +1,6 @@
 /*
  * ЧТО: Единая таблица статусов для страниц визарда.
- * ЗАЧЕМ: Заменяет ad-hoc ScanErrorRow, InstructionsErrorRow, inline error JSX.
+ * ЗАЧЕМ: Заменяет ad-hoc ScanErrorRow, inline error JSX.
  *        Один компонент для отображения StatusItem[] на любой странице.
  * КТО ИСПОЛЬЗУЕТ: WorkspacesPage, BackendPage.
  */

@@ -31,15 +31,9 @@ export interface HostSyncDeps {
   readPort: () => number
   readDeployedVersion: (duetDataPath: string) => string | null
   readCachedScan: (duetDataPath: string) => ScanResult | null
-  /** The "Do Not Deploy Global Prompts" option from the shared settings. */
-  readDoNotDeployGlobalPrompts: () => boolean
   detectAgents: DetectAgents
-  /** Configure all clients (`configureAllAgents`); may run long (HTTP merge, file writes). */
-  configureAgents: (
-    duetDataPath: string,
-    port: number,
-    doNotDeployGlobalPrompts: boolean
-  ) => Promise<AgentInfo[]>
+  /** Configure all clients (`configureAllAgents`). */
+  configureAgents: (duetDataPath: string, port: number) => AgentInfo[]
   /** Send a payload to every open window. */
   publish: (channel: string, payload: unknown) => void
   updateTray: (status: AppStatus, severity: Severity | null) => void
@@ -55,6 +49,7 @@ export interface RecomputeInput {
 export interface HostSync {
   /** Recompute tray severity and window data for `input`; publish what changed. */
   recompute(input: RecomputeInput): void
+  /** The stored agent status; null until the first detection. Never detects. */
   getAgents(): AgentInfo[] | null
   /** Detect agents for the current inputs. Callers recompute afterwards to publish. */
   refreshAgents(): AgentInfo[] | null
@@ -63,7 +58,7 @@ export interface HostSync {
    * actually runs with, so a result for stale inputs is never stored as the current status.
    * Callers recompute afterwards to publish.
    */
-  configureAgents(duetDataPath: string, port: number): Promise<AgentInfo[]>
+  configureAgents(duetDataPath: string, port: number): AgentInfo[]
 }
 
 /** Returns a sender that forwards a payload only when it differs from the previous one. */
@@ -92,8 +87,7 @@ export const createHostSync = (deps: HostSyncDeps): HostSync => {
       return {
         duetDataPath: appState.duetDataPath,
         port: deps.readPort(),
-        version: deps.readDeployedVersion(appState.duetDataPath),
-        doNotDeployGlobalPrompts: deps.readDoNotDeployGlobalPrompts()
+        version: deps.readDeployedVersion(appState.duetDataPath)
       }
     } catch {
       // Port not configured yet: agent status cannot be determined.
@@ -146,22 +140,17 @@ export const createHostSync = (deps: HostSyncDeps): HostSync => {
       return inputs ? agents.refresh(inputs) : null
     },
 
-    configureAgents: async (duetDataPath, port) => {
-      // VERSION and the option are read now, right before the operation: a deploy that
-      // preceded it has already written the new VERSION. If the option changes while the
-      // operation runs, `record` sees different inputs and marks the result stale.
-      const startedWith: AgentInputs = {
+    configureAgents: (duetDataPath, port) => {
+      // VERSION is read now, right before the operation: a deploy that preceded it has
+      // already written the new VERSION. Callers may hold the path and port across a long
+      // wait, so `record` compares them with the current inputs.
+      const ranWith: AgentInputs = {
         duetDataPath,
         port,
-        version: deps.readDeployedVersion(duetDataPath),
-        doNotDeployGlobalPrompts: deps.readDoNotDeployGlobalPrompts()
+        version: deps.readDeployedVersion(duetDataPath)
       }
-      const result = await deps.configureAgents(
-        duetDataPath,
-        port,
-        startedWith.doNotDeployGlobalPrompts
-      )
-      agents.record(startedWith, result, inputsFor(lastAppState))
+      const result = deps.configureAgents(duetDataPath, port)
+      agents.record(ranWith, result, inputsFor(lastAppState))
       return result
     }
   }

@@ -1,20 +1,21 @@
 /*
  * What Host does once the backend is up after launch: scan root workspaces that were never
- * scanned, configure AI clients that were never configured (the fresh-install safety net;
- * upgrades are covered by the post-deploy configure), then refresh state once.
+ * scanned, configure the AI clients when none of them is configured (after a deploy they
+ * are configured whatever their status), then refresh state once.
  *
  * No Electron imports: main/index.ts injects the real operations.
  */
+import type { AgentInfo } from '../shared/types'
 
 export interface PostStartDeps {
   readPort: () => number
   hasRootWorkspaces: () => boolean
   readCachedScan: (duetDataPath: string) => unknown
   triggerScan: (port: number) => Promise<unknown>
-  /** Null when the instructions merge never ran, i.e. clients were never configured. */
-  readCachedErrors: (duetDataPath: string) => unknown
+  /** The status stored by its owner (core/host-sync.ts); null when not determined. */
+  getAgents: () => AgentInfo[] | null
   /** The agent status owner's configure (core/host-sync.ts), never configureAllAgents. */
-  configureAgents: (duetDataPath: string, port: number) => Promise<unknown>
+  configureAgents: (duetDataPath: string, port: number) => unknown
   updateAppState: () => void
 }
 
@@ -32,9 +33,10 @@ export const runPostStartSetup = async (
     }
   }
 
-  if (deps.readCachedErrors(duetDataPath) === null) {
+  const anyConfigured = deps.getAgents()?.some((agent) => agent.status === 'configured') ?? false
+  if (!anyConfigured) {
     try {
-      await deps.configureAgents(duetDataPath, port)
+      deps.configureAgents(duetDataPath, port)
     } catch (e) {
       console.error('Auto-configure agents failed:', e)
     }

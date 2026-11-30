@@ -4,10 +4,6 @@
  * The page keeps no copy of the status and never detects on its own: main owns the status
  * (core/host-sync.ts) and App passes it down. The "Check" button is the only way to see
  * client edits made outside Host.
- *
- * The "Do Not Deploy Global Prompts" checkbox only saves the option (shared settings.json);
- * clients change on the next configure ("Настроить все", startup or post-deploy), because a
- * prompt change reaches every running session.
  */
 import { useState } from 'react'
 import { Button } from '@renderer/components/ui/button'
@@ -28,31 +24,11 @@ import type { AgentInfo, AgentIssue } from '../../../../preload/index.d'
 interface WizardAgentsPageProps {
   /** Status stored by main; null until Host has determined it. */
   agents: AgentInfo[] | null
-  /** The "Do Not Deploy Global Prompts" option from AppState. */
-  doNotDeployGlobalPrompts: boolean
 }
 
-export function WizardAgentsPage({
-  agents,
-  doNotDeployGlobalPrompts
-}: WizardAgentsPageProps): React.ReactElement {
+export function WizardAgentsPage({ agents }: WizardAgentsPageProps): React.ReactElement {
   const [configuring, setConfiguring] = useState(false)
   const [checking, setChecking] = useState(false)
-  const [savingOption, setSavingOption] = useState(false)
-  const [optionError, setOptionError] = useState<string | null>(null)
-
-  // The checkbox follows AppState: main pushes the saved value back after the write.
-  const handleOptionChange = async (value: boolean): Promise<void> => {
-    setSavingOption(true)
-    setOptionError(null)
-    try {
-      await window.api.setDoNotDeployGlobalPrompts(value)
-    } catch (e) {
-      setOptionError(e instanceof Error ? e.message : String(e))
-    } finally {
-      setSavingOption(false)
-    }
-  }
 
   // Each action updates the status in main, which pushes the new status back through App.
   const handleConfigure = async (): Promise<void> => {
@@ -95,8 +71,8 @@ export function WizardAgentsPage({
           AI Агенты
         </h2>
         <p className="text-muted-foreground mt-1">
-          Обнаружение и конфигурация Claude Code, Codex, Antigravity, Kimi Code, Claude Desktop,
-          Posit Assistant
+          Обнаружение и конфигурация Claude Code, Codex, Antigravity, Claude Desktop, Posit
+          Assistant
         </p>
       </div>
 
@@ -112,39 +88,6 @@ export function WizardAgentsPage({
             ))}
           </div>
         )}
-
-        <div className="flex items-start gap-2">
-          <input
-            id="do-not-deploy-global-prompts"
-            type="checkbox"
-            checked={doNotDeployGlobalPrompts}
-            onChange={(event) => void handleOptionChange(event.target.checked)}
-            disabled={savingOption || configuring}
-            className="mt-0.5 h-4 w-4 accent-primary"
-          />
-          <div className="min-w-0">
-            <label
-              htmlFor="do-not-deploy-global-prompts"
-              className="text-sm font-medium text-foreground"
-            >
-              Do Not Deploy Global Prompts
-            </label>
-            <p className="text-xs text-muted-foreground">
-              Clients get only the Duet MCP server, and the prompts Duet put into their home folders
-              (such as{' '}
-              <code className="text-[11px] bg-muted px-1 rounded">~/.gemini/GEMINI.md</code>) are
-              removed. A workspace&apos;s own prompt is
-              unaffected. Applied the next time Duet configures the clients: on &ldquo;Настроить
-              все&rdquo;, or automatically after a backend deploy and during initial setup at
-              startup.
-            </p>
-            {optionError && (
-              <p role="alert" className="text-xs text-red-500 mt-1 break-words">
-                Cannot save the option: {optionError}
-              </p>
-            )}
-          </div>
-        </div>
 
         {hasFoundAgents && (
           <Button className="w-full" onClick={handleConfigure} disabled={configuring}>
@@ -184,37 +127,22 @@ export function WizardAgentsPage({
       {/* Help */}
       <div className="bg-card rounded-xl border border-border p-6">
         <h3 className="text-sm font-medium text-foreground mb-2">Что настраивается?</h3>
-        {doNotDeployGlobalPrompts && (
-          <p className="text-xs text-muted-foreground mb-2">
-            Do Not Deploy Global Prompts is on: of the items below, only the Duet MCP server is
-            configured, and no client gets a platform prompt.
-          </p>
-        )}
         <ul className="text-xs text-muted-foreground space-y-1">
           <li>
-            <strong>Claude Code:</strong> the{' '}
-            <code className="text-[11px] bg-muted px-1 rounded">duet-core</code> output style and
-            the Duet MCP server. Role-specific behavior is available through skills, not built-in
-            custom agents. Restart the session after configuring.
+            <strong>Claude Code:</strong> the Duet MCP server in{' '}
+            <code className="text-[11px] bg-muted px-1 rounded">~/.claude.json</code>. Restart the
+            session after configuring.
           </li>
           <li>
-            <strong>Codex:</strong>{' '}
-            <code className="text-[11px] bg-muted px-1 rounded">model_instructions_file</code>{' '}
-            (platform session prompt) + Duet MCP server.
+            <strong>Codex:</strong> the Duet MCP server in{' '}
+            <code className="text-[11px] bg-muted px-1 rounded">~/.codex/config.toml</code>.
           </li>
           <li>
-            <strong>Antigravity:</strong>{' '}
-            <code className="text-[11px] bg-muted px-1 rounded">GEMINI.md</code> (platform session
-            prompt) + Duet MCP server.
-          </li>
-          <li>
-            <strong>Kimi Code:</strong>{' '}
-            <code className="text-[11px] bg-muted px-1 rounded">~/.kimi-code/SYSTEM.md</code>{' '}
-            (системный промпт: session prompt +{' '}
-            <code className="text-[11px] bg-muted px-1 rounded">{'${base_prompt}'}</code>) + MCP
-            сервер (duet) в{' '}
-            <code className="text-[11px] bg-muted px-1 rounded">~/.kimi-code/mcp.json</code>.
-            Кастомные агенты не разливаются.
+            <strong>Antigravity:</strong> the Duet MCP server in{' '}
+            <code className="text-[11px] bg-muted px-1 rounded">
+              ~/.gemini/antigravity/mcp_config.json
+            </code>
+            .
           </li>
           <li>
             <strong>Claude Desktop:</strong> только MCP сервер (duet) в{' '}
@@ -224,10 +152,11 @@ export function WizardAgentsPage({
             запускается Python из venv Duet. После настройки полностью перезапустите Claude Desktop.
           </li>
           <li>
-            <strong>Posit Assistant (Positron):</strong> Duet replaces the entire user-level{' '}
-            <code>~/.posit/assistant/AGENTS.md</code>, including any saved notes. In{' '}
-            <code>~/.posit/assistant/settings.json</code> it manages only{' '}
-            <code>mcpServers.duet</code>.
+            <strong>Posit Assistant (Positron):</strong> the Duet MCP server in{' '}
+            <code className="text-[11px] bg-muted px-1 rounded">
+              ~/.posit/assistant/settings.json
+            </code>
+            . Other settings and servers there stay unchanged.
           </li>
         </ul>
       </div>
@@ -251,10 +180,6 @@ const AGENT_INSTALL_INFO: Record<string, { desc: string; url: string }> = {
   antigravity: {
     desc: 'Antigravity — AI-ассистент от Google на базе Gemini для терминала.',
     url: 'https://antigravity.google'
-  },
-  kimi: {
-    desc: 'Kimi Code — AI-агент от Moonshot AI для терминала.',
-    url: 'https://www.kimi.com/code/'
   },
   'claude-desktop': {
     desc: 'Claude Desktop — приложение Claude от Anthropic для macOS и Windows.',

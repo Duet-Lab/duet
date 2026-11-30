@@ -132,7 +132,7 @@ export class DuetApiClient {
     }
 
     /**
-     * Deploy the instruction components (skills / system_prompt) of the workspace
+     * Deploy the instruction components (skills / system_prompt / mcp_servers) of the workspace
      * of the first path into its Drive folder; the other paths take no part.
      * Idempotent — safe to call on every open of a window.
      */

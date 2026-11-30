@@ -45,7 +45,7 @@ describe('agents IPC', () => {
     agents = {
       getAgents: vi.fn(() => configured),
       refreshAgents: vi.fn(() => configured),
-      configureAgents: vi.fn(async () => configured)
+      configureAgents: vi.fn(() => configured)
     }
     context = {
       getAppState: () => ({ status: 'ready', duetDataPath: '/data' }) as AppState,
@@ -75,8 +75,8 @@ describe('agents IPC', () => {
     expect(context.updateAppState).toHaveBeenCalledOnce()
   })
 
-  it('agents:configure goes through the status owner with the current path and port', async () => {
-    expect(await handlers.get('agents:configure')!(null)).toEqual(configured)
+  it('agents:configure goes through the status owner with the current path and port', () => {
+    expect(handlers.get('agents:configure')!(null)).toEqual(configured)
     expect(agents.configureAgents).toHaveBeenCalledWith('/data', 19680)
     expect(aiClients.configureAllAgents).not.toHaveBeenCalled()
     expect(context.updateAppState).toHaveBeenCalledOnce()

@@ -13,7 +13,6 @@
         "ai-kit": "Legacy AI-инструментарий (install.py, MCP-сервер, legacy templates)",
         "backend": "Backend (Python, MCP-сервер Duet)",
         "extension": "VS Code Extension",
-        "host": "Duet Host (Electron)",
-        "instructions": "Public duet-core.md system prompt: orientation, the context model, and shared operating rules"
+        "host": "Duet Host (Electron)"
     }
 }

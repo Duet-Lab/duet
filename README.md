@@ -10,18 +10,17 @@ Duet is built for one person's daily use and developed in the open. It is not a 
 
 There are no promises here. The file formats, the MCP tools, the HTTP API, and the folder layout change between commits without migration or notice. There is no release schedule, no support, and no backward compatibility. The specs describe the current state, not a contract.
 
-If you try it anyway, two things are worth knowing. Your own data stays in folders you choose, as Markdown and JSON, so removing Duet loses nothing of yours; Duet keeps its own state in a separate `DuetData` folder. And Duet Host writes into the configuration of AI clients it finds on the machine (Claude Code, Codex, Antigravity, Kimi Code, Claude Desktop, and experimental Posit Assistant support in Positron): it registers its MCP server and, if you turn off the "Do Not Deploy Global Prompts" option, which is on by default, installs platform instructions where supported. With that option off, setup for Posit Assistant replaces the entire user-level `~/.posit/assistant/AGENTS.md`, including personal notes; with it on, Host removes that file, notes included, once it carries Duet's banner, which can happen on its own after a backend deploy. Read the Host spec before you let it do that on a machine you rely on.
+If you try it anyway, two things are worth knowing. Your own data stays in folders you choose, as Markdown and JSON, so removing Duet loses nothing of yours; Duet keeps its own state in a separate `DuetData` folder. And Duet Host writes into the configuration of AI clients it finds on the machine (Claude Code, Codex, Antigravity, Claude Desktop, and experimental Posit Assistant support in Positron): it registers its MCP server there and installs no prompts. When you open a workspace, Duet also writes the prompt, skills and MCP servers its manifest declares into the workspace folder. Read the Host spec before you let it do that on a machine you rely on.
 
 ## What is in the repository
 
-A monorepo with three components and the shared platform instructions.
+A monorepo with three components. The `duet-core` prompt and the skills live in [duet-work](https://github.com/Duet-Lab/duet-work).
 
 | Package | What it is | Spec |
 |---------|------------|------|
 | `packages/host` | Electron tray app. Runs the setup wizard, writes all configuration, deploys and runs the backend, configures AI clients. | [`packages/host/spec/COMPONENT.md`](packages/host/spec/COMPONENT.md) |
 | `packages/backend` | Python HTTP API and MCP server. Scans workspace folders, keeps the registry, answers agents (`orientation`, `resolve_paths`, tickets). | [`packages/backend/spec/COMPONENT.md`](packages/backend/spec/COMPONENT.md) |
 | `packages/extension` | VS Code extension. Tree views over workspaces and tickets, workspace and ticket windows, a thin client of the backend. | [`packages/extension/spec/COMPONENT.md`](packages/extension/spec/COMPONENT.md) |
-| `packages/instructions` | The `duet-core` system prompt that Duet installs into AI clients. | |
 
 Start with [`spec/PRODUCT.md`](spec/PRODUCT.md): the domain model, the file layout, and how the components talk to each other.
 

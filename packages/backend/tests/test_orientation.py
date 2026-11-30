@@ -891,7 +891,6 @@ class TestDeployInstructionsService:
         assert (ws_path / ".claude" / "skills" / "myskill" / "SKILL.md").is_file()
         # Workspace rules are read from INDEX; no client instruction files are generated.
         assert not (ws_path / ".claude" / "CLAUDE.md").exists()
-        assert not (ws_path / ".kimi-code" / "AGENTS.md").exists()
         assert not (ws_path / ".agents" / "rules" / "gemini.md").exists()
 
     def test_repo_folder_chooses_no_workspace(self, tmp_path, db, monkeypatch):

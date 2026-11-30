@@ -1,14 +1,14 @@
 """Unit tests for `services/deploy_instructions.py`.
 
-Covers the two components a workspace can declare:
+Covers what a workspace can declare:
 - `skills`  → mirrored into `.claude/skills/<name>/` (Claude Code) and
-  `.agents/skills/<name>/` (Kimi Code), both Duet-managed with
+  `.agents/skills/<name>/` (cross-client), both Duet-managed with
   backup-before-prune into `<target>/.pruned/`.
-- `system_prompt` → one output-style source wired into Claude Code
-  (`.claude/output-styles/` + `outputStyle`), Codex (`model_instructions_file`)
-  Kimi Code (`.kimi-code/agents/agent.md`, `override: true`) and Antigravity
-  (`.agents/agents/<name>/agent.md`); key-wise edits of the shared config
-  files, banner-guarded withdrawal.
+- `system_prompt` → one prompt for Claude Code (`.claude/agents/` + `agent`),
+  Codex (`.codex/duet-instructions.md` + `model_instructions_file`) and
+  Antigravity (`.agents/agents/<name>/agent.md`); key-wise edits of the shared
+  config files; retirement of replaced Claude agents.
+- `mcp_servers` → the project MCP files of the three clients.
 
 The functions take explicit arguments and use temporary workspace folders.
 """
@@ -17,14 +17,18 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import shutil
 import stat
 import tomllib
 import unicodedata
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
+import yaml
 
+import services.deploy_instructions as deploy_module
 from services.deploy_instructions import (
     GENERATED_BANNER,
     PRUNED_DIR,
@@ -70,9 +74,8 @@ def _ws_folders(sources: Path) -> dict[str, str]:
 
 # Retired instruction targets: normal deployment must never create these.
 CLAUDE_TARGET = ".claude/CLAUDE.md"
-AGENTS_TARGET = ".kimi-code/AGENTS.md"
 GEMINI_TARGET = ".agents/rules/gemini.md"
-ALL_TARGETS = (CLAUDE_TARGET, AGENTS_TARGET, GEMINI_TARGET)
+ALL_TARGETS = (CLAUDE_TARGET, GEMINI_TARGET)
 
 
 # --------------------------------------------------------------------------- #
@@ -461,7 +464,7 @@ def test_skills_redeploy_is_stable_for_non_ascii_names(ws, sources):
 
 
 # --------------------------------------------------------------------------- #
-# skills — `.agents/skills/` mirror (Kimi Code)
+# skills — `.agents/skills/` mirror (cross-client)
 # --------------------------------------------------------------------------- #
 
 def test_skills_deploy_also_mirrors_to_agents_dir(ws, sources):
@@ -526,12 +529,13 @@ def test_deploy_leaves_existing_instruction_files_untouched(ws, sources, body):
 # system_prompt
 # --------------------------------------------------------------------------- #
 
-STYLE_REL = ".claude/output-styles/game-master.md"
+AGENT_REL = ".claude/agents/game-master.md"
 SETTINGS_REL = ".claude/settings.json"
 CODEX_REL = ".codex/config.toml"
-KIMI_REL = ".kimi-code/agents/agent.md"
+CODEX_PROMPT_REL = ".codex/duet-instructions.md"
 AGY_REL = ".agents/agents/game-master/agent.md"
-STYLE_SOURCE = (
+PROMPT_RELS = (AGENT_REL, SETTINGS_REL, CODEX_REL, CODEX_PROMPT_REL, AGY_REL)
+PROMPT_SOURCE = (
     "---\n"
     "name: game-master\n"
     "description: Ведущий семейной игры\n"
@@ -539,7 +543,8 @@ STYLE_SOURCE = (
     "\n"
     "Ты ведёшь игру.\n"
 )
-SP = "@Src/styles/game-master.md"
+SP = "@Src/prompts/game-master.md"
+BANNER_LINE = f"<!-- {GENERATED_BANNER} from {SP} — edit the source, not this file -->\n"
 
 
 def _deploy_sp(ws, sources, entry=SP):
@@ -552,123 +557,180 @@ def _withdraw_sp(ws, sources):
     return deploy_instructions(ws, _manifest(), None, _ws_folders(sources))
 
 
-def _style_source(sources: Path, text: str = STYLE_SOURCE, name: str = "game-master.md") -> None:
-    (sources / "styles").mkdir(parents=True, exist_ok=True)
-    (sources / "styles" / name).write_text(text, encoding="utf-8")
+def _prompt_source(sources: Path, text: str = PROMPT_SOURCE, name: str = "game-master.md") -> None:
+    (sources / "prompts").mkdir(parents=True, exist_ok=True)
+    (sources / "prompts" / name).write_text(text, encoding="utf-8")
+
+
+def _frontmatter(path: Path) -> dict:
+    text = path.read_text(encoding="utf-8")
+    assert text.startswith("---\n")
+    return yaml.safe_load(text.split("---\n")[1])
+
+
+def _settings(ws: Path) -> dict:
+    return json.loads((ws / SETTINGS_REL).read_text(encoding="utf-8"))
 
 
 def test_skills_and_system_prompt_deploy_without_workspace_instruction_files(ws, sources):
     _make_skill(sources, "alpha")
-    _style_source(sources)
+    _prompt_source(sources)
     manifest = _manifest(skills=["@Src/alpha"], system_prompt=SP)
     for _ in range(2):
         report = deploy_instructions(ws, manifest, None, _ws_folders(sources))
         assert report["warnings"] == []
         assert report["deployed"]["skills_deployed"] == ["alpha"]
-        assert STYLE_REL in report["deployed"]["system_prompt_written"]
+        assert AGENT_REL in report["deployed"]["system_prompt_written"]
         assert (ws / ".claude/skills/alpha/SKILL.md").is_file()
-        assert (ws / STYLE_REL).is_file()
+        assert (ws / ".agents/skills/alpha/SKILL.md").is_file()
+        assert (ws / AGENT_REL).is_file()
         assert not any((ws / target).exists() for target in ALL_TARGETS)
-
-
-def _kimi_frontmatter(ws: Path) -> dict:
-    import yaml
-
-    text = (ws / KIMI_REL).read_text(encoding="utf-8")
-    assert text.startswith("---\n")
-    return yaml.safe_load(text.split("---\n")[1])
 
 
 def test_system_prompt_absent_is_noop(ws, sources):
     report = _withdraw_sp(ws, sources)
     assert report["deployed"]["system_prompt_written"] == []
     assert report["deployed"]["system_prompt_withdrawn"] == []
-    for rel in (STYLE_REL, SETTINGS_REL, CODEX_REL, KIMI_REL, AGY_REL):
-        assert not (ws / rel).exists()
+    assert list(ws.iterdir()) == []
 
 
-def test_system_prompt_claude_style_copy(ws, sources):
-    _style_source(sources)
+# --- Claude Code agent --------------------------------------------------------
+
+def test_system_prompt_claude_agent(ws, sources):
+    _prompt_source(sources)
     report = _deploy_sp(ws, sources)
-    assert set(report["deployed"]["system_prompt_written"]) == {
-        STYLE_REL, SETTINGS_REL, CODEX_REL, KIMI_REL, AGY_REL,
-    }
-    text = (ws / STYLE_REL).read_text(encoding="utf-8")
-    # frontmatter at byte 0, banner right after it, body untouched
-    assert text.startswith("---\nname: game-master\n")
-    head, _, rest = text.partition("description: Ведущий семейной игры\n---\n")
-    assert rest.startswith("<!-- " + GENERATED_BANNER)
-    assert rest.endswith("\n\nТы ведёшь игру.\n")
-    assert stat.S_IMODE(os.stat(ws / STYLE_REL).st_mode) == 0o444
-    assert json.loads((ws / SETTINGS_REL).read_text(encoding="utf-8")) == {
-        "outputStyle": "game-master"
-    }
+    assert set(report["deployed"]["system_prompt_written"]) == set(PROMPT_RELS)
+    assert (ws / AGENT_REL).read_text(encoding="utf-8") == (
+        '---\nname: "game-master"\ndescription: "Ведущий семейной игры"\n---\n'
+        f"{BANNER_LINE}\nТы ведёшь игру.\n"
+    )
+    assert _mode(ws / AGENT_REL) == 0o444
+    assert _settings(ws) == {"agent": "game-master"}
+    # Claude's agent and Codex's instructions are the only clients' files in their folders.
+    assert {p.name for p in (ws / ".claude").iterdir()} == {"agents", "settings.json"}
+    assert {p.name for p in ws.iterdir()} == {".claude", ".codex", ".agents"}
 
 
-def test_system_prompt_codex_points_at_claude_copy(ws, sources):
-    _style_source(sources)
+def test_system_prompt_keeps_the_authors_fields_and_drops_service_ones(ws, sources):
+    _prompt_source(sources, PROMPT_SOURCE.replace("description:", (
+        "model: opus\ntools: [Read, Bash]\nkeep-coding-instructions: true\n"
+        "duet-retired: 2026-01-01\nicon: 🎲\ndescription:"
+    )))
     _deploy_sp(ws, sources)
-    text = (ws / CODEX_REL).read_text(encoding="utf-8")
-    assert tomllib.loads(text) == {"model_instructions_file": "../.claude/output-styles/game-master.md"}
-    assert (ws / ".codex" / "../.claude/output-styles/game-master.md").resolve().is_file()
-    assert GENERATED_BANNER in text
-
-
-def test_system_prompt_kimi_agent_overrides_main_agent(ws, sources):
-    _style_source(sources)
-    _deploy_sp(ws, sources)
-    assert _kimi_frontmatter(ws) == {
-        "name": "agent", "description": "Ведущий семейной игры", "override": True,
+    assert _frontmatter(ws / AGENT_REL) == {
+        "name": "game-master",
+        "description": "Ведущий семейной игры",
+        "model": "opus",
+        "tools": ["Read", "Bash"],
+        "icon": "🎲",
     }
-    text = (ws / KIMI_REL).read_text(encoding="utf-8")
-    assert GENERATED_BANNER in text
-    assert "Ты ведёшь игру." in text
-    # the style is not a Kimi agent file: its own frontmatter must not leak in
-    assert "name: game-master" not in text
-    # owns the prompt but keeps the workspace-instructions / skills injections
-    assert "${agents_md}" in text and "${skills_section}" in text
-    assert "${base_prompt}" not in text
-    assert stat.S_IMODE(os.stat(ws / KIMI_REL).st_mode) == 0o444
 
 
-def test_system_prompt_keep_coding_instructions_embeds_kimi_default(ws, sources):
-    _style_source(sources, STYLE_SOURCE.replace(
-        "description: Ведущий семейной игры\n",
-        "description: Ведущий семейной игры\nkeep-coding-instructions: true\n",
-    ))
-    _deploy_sp(ws, sources)
-    text = (ws / KIMI_REL).read_text(encoding="utf-8")
-    assert "${base_prompt}" in text
-    assert "${agents_md}" not in text
-    # Claude gets the flag through the verbatim frontmatter
-    assert "keep-coding-instructions: true" in (ws / STYLE_REL).read_text(encoding="utf-8")
+# Values YAML 1.1 (PyYAML) and YAML 1.2 (Claude Code) read differently, or that
+# a dump would write differently.
+AUTHOR_FIELDS = """\
+initialPrompt: "1e3"
+plain: yes
+octal: 0123
+time: 12:30
+since: 2026-11-30
+# why these tools
+tools:
+  - "0o17"
+  - 'on'
+hooks: {Stop: [{type: "1e3"}]}
+text: |
+  name: not a field
+  description: not a field
+
+last: 'it''s'
+"""
+
+
+@pytest.mark.parametrize("source", [
+    f"name: game-master\ndescription: Ведущий семейной игры\n{AUTHOR_FIELDS}",
+    f"{AUTHOR_FIELDS}keep-coding-instructions: true\ndescription: >\n  Ведущий\n  семейной игры\nname: 'game-master'\n",
+    f"# a comment\nduet-retired: 2026-01-01\nname: game-master  # note\n{AUTHOR_FIELDS}description: Ведущий семейной игры\n",
+])
+def test_system_prompt_keeps_the_authors_fields_as_written(ws, sources, source):
+    _prompt_source(sources, f"---\n{source}---\n\nТы ведёшь игру.\n")
+    assert _deploy_sp(ws, sources)["warnings"] == []
+    assert (ws / AGENT_REL).read_text(encoding="utf-8") == (
+        '---\nname: "game-master"\ndescription: "Ведущий семейной игры"\n'
+        f"{AUTHOR_FIELDS}---\n{BANNER_LINE}\nТы ведёшь игру.\n"
+    )
+
+
+@pytest.mark.parametrize("last", [
+    "initialPrompt: |\n  Read INDEX.md\n  and start.\n",
+    "initialPrompt: >\n  Read INDEX.md\n  and start.\n",
+    "initialPrompt: |-\n  Read INDEX.md\n",
+    "initialPrompt: |+\n  Read INDEX.md\n\n",
+    "hooks:\n  Stop:\n    - hooks:\n        - type: command\n          command: |\n            echo done\n",
+])
+def test_system_prompt_keeps_a_block_value_at_the_end(ws, sources, last):
+    _prompt_source(sources, f"---\nname: game-master\ndescription: d\n{last}---\nBody.\n")
+    assert _deploy_sp(ws, sources)["warnings"] == []
+    assert (ws / AGENT_REL).read_text(encoding="utf-8") == (
+        f'---\nname: "game-master"\ndescription: "d"\n{last}---\n{BANNER_LINE}Body.\n'
+    )
+
+
+@pytest.mark.parametrize("front", [
+    "{name: gm, model: opus}",
+    "  name: gm\n  model: opus\n  color: red",
+    "name: &n gm\nmodel: *n",
+    "? name\n: gm\n? model\n: opus",
+])
+def test_system_prompt_unsupported_frontmatter_layout_changes_nothing(ws, sources, front):
+    _prompt_source(sources, f"---\n{front}\n---\nBody.\n")
+    [warning] = _deploy_sp(ws, sources)["warnings"]
+    assert "frontmatter layout" in warning
+    assert list(ws.iterdir()) == []
 
 
 def test_system_prompt_name_from_frontmatter_beats_file_stem(ws, sources):
-    _style_source(sources, STYLE_SOURCE.replace("name: game-master", "name: gm"), name="other.md")
-    _deploy_sp(ws, sources, entry="@Src/styles/other.md")
-    # file name, `name:` and `outputStyle` all agree
-    assert (ws / ".claude/output-styles/gm.md").is_file()
-    assert not (ws / ".claude/output-styles/other.md").exists()
-    assert json.loads((ws / SETTINGS_REL).read_text(encoding="utf-8"))["outputStyle"] == "gm"
-    assert "output-styles/gm.md" in (ws / CODEX_REL).read_text(encoding="utf-8")
+    _prompt_source(sources, PROMPT_SOURCE.replace("name: game-master", "name: gm"), name="other.md")
+    _deploy_sp(ws, sources, entry="@Src/prompts/other.md")
+    # file name, `name:` and the `agent` key all agree
+    assert [p.name for p in (ws / ".claude/agents").iterdir()] == ["gm.md"]
+    assert _frontmatter(ws / ".claude/agents/gm.md")["name"] == "gm"
+    assert _settings(ws)["agent"] == "gm"
 
 
-def test_system_prompt_without_frontmatter_uses_stem(ws, sources):
-    _style_source(sources, "Just a body.\n")
+@pytest.mark.parametrize("source, name, description", [
+    ("Just a body.\n", "game-master", "game-master"),
+    ("---\ndescription: About\n---\nBody.\n", "game-master", "About"),
+    ("---\nname: gm\n---\nBody.\n", "gm", "gm"),
+    ("---\nname: gm\ndescription: '  '\n---\nBody.\n", "gm", "gm"),
+    # Text to PyYAML, a number to Claude Code's YAML 1.2 unless it is quoted.
+    ("---\nname: 1e3\n---\nBody.\n", "1e3", "1e3"),
+])
+def test_system_prompt_always_has_the_fields_claude_requires(ws, sources, source, name, description):
+    _prompt_source(sources, source)
+    assert _deploy_sp(ws, sources)["warnings"] == []
+    path = ws / f".claude/agents/{name}.md"
+    assert path.read_text(encoding="utf-8").startswith(
+        f'---\nname: "{name}"\ndescription: "{description}"\n---\n{BANNER_LINE}'
+    )
+    assert _settings(ws)["agent"] == name
+
+
+def test_system_prompt_with_a_fence_inside_the_frontmatter_changes_no_client(ws, sources):
+    # Claude Code ends the frontmatter at the first `---`, even inside a value.
+    _prompt_source(sources)
     _deploy_sp(ws, sources)
-    text = (ws / STYLE_REL).read_text(encoding="utf-8")
-    assert text.startswith("<!-- " + GENERATED_BANNER)
-    assert text.endswith("Just a body.\n")
-    assert json.loads((ws / SETTINGS_REL).read_text(encoding="utf-8"))["outputStyle"] == "game-master"
-    # Kimi requires a description; falls back to the name
-    assert _kimi_frontmatter(ws)["description"] == "game-master"
+    before = {rel: (ws / rel).read_bytes() for rel in PROMPT_RELS}
+    _prompt_source(sources, PROMPT_SOURCE.replace("Ведущий", "a---b").replace("веду", "не веду"))
+    report = _deploy_sp(ws, sources)
+    assert any("`---`" in w for w in report["warnings"])
+    assert {rel: (ws / rel).read_bytes() for rel in PROMPT_RELS} == before
 
 
 def test_system_prompt_redeploy_touches_nothing(ws, sources):
-    _style_source(sources)
+    _prompt_source(sources)
     _deploy_sp(ws, sources)
-    files = [ws / r for r in (STYLE_REL, SETTINGS_REL, CODEX_REL, KIMI_REL, AGY_REL)]
+    files = [ws / r for r in PROMPT_RELS]
     before = [f.stat().st_mtime_ns for f in files]
     _deploy_sp(ws, sources)
     assert [f.stat().st_mtime_ns for f in files] == before
@@ -676,29 +738,88 @@ def test_system_prompt_redeploy_touches_nothing(ws, sources):
 
 
 def test_system_prompt_source_edit_propagates(ws, sources):
-    _style_source(sources)
+    _prompt_source(sources)
     _deploy_sp(ws, sources)
-    _style_source(sources, STYLE_SOURCE.replace("Ты ведёшь игру.", "Ты ведёшь другую игру."))
+    _prompt_source(sources, PROMPT_SOURCE.replace("Ты ведёшь игру.", "Ты ведёшь другую игру."))
     _deploy_sp(ws, sources)
-    assert "другую" in (ws / STYLE_REL).read_text(encoding="utf-8")
-    assert "другую" in (ws / KIMI_REL).read_text(encoding="utf-8")
+    for rel in (AGENT_REL, CODEX_PROMPT_REL, AGY_REL):
+        assert "другую" in (ws / rel).read_text(encoding="utf-8")
 
 
-def test_system_prompt_backs_up_handwritten_style(ws, sources):
-    _style_source(sources)
-    (ws / STYLE_REL).parent.mkdir(parents=True)
-    (ws / STYLE_REL).write_text("hand-made copy", encoding="utf-8")
-    _deploy_sp(ws, sources)
-    assert (ws / (STYLE_REL + ".bak")).read_text(encoding="utf-8") == "hand-made copy"
-    assert GENERATED_BANNER in (ws / STYLE_REL).read_text(encoding="utf-8")
+# The text of duet-core quotes the banner, so the phrase alone proves nothing.
+QUOTES_BANNER = (
+    "---\nname: mine\ndescription: Mine\n---\n"
+    f"A file with the line `{GENERATED_BANNER}` is a copy.\n<!-- {GENERATED_BANNER} from @X/y.md -->\n"
+)
 
 
-def test_system_prompt_backs_up_handwritten_kimi_agent(ws, sources):
-    _style_source(sources)
-    (ws / KIMI_REL).parent.mkdir(parents=True)
-    (ws / KIMI_REL).write_text("mine", encoding="utf-8")
+@pytest.mark.parametrize("rel", [AGENT_REL, CODEX_PROMPT_REL, AGY_REL])
+@pytest.mark.parametrize("text", ["hand-made", QUOTES_BANNER])
+def test_system_prompt_backs_up_a_handwritten_file(ws, sources, rel, text):
+    _prompt_source(sources)
+    (ws / rel).parent.mkdir(parents=True)
+    (ws / rel).write_text(text, encoding="utf-8")
     _deploy_sp(ws, sources)
-    assert (ws / (KIMI_REL + ".bak")).read_text(encoding="utf-8") == "mine"
+    assert (ws / (rel + ".bak")).read_text(encoding="utf-8") == text
+    assert BANNER_LINE in (ws / rel).read_text(encoding="utf-8")
+
+
+# --- Codex instructions file --------------------------------------------------
+
+def test_system_prompt_codex_has_its_own_file_without_frontmatter(ws, sources):
+    _prompt_source(sources)
+    _deploy_sp(ws, sources)
+    text = (ws / CODEX_REL).read_text(encoding="utf-8")
+    assert tomllib.loads(text) == {"model_instructions_file": "duet-instructions.md"}
+    assert GENERATED_BANNER in text
+    assert (ws / CODEX_PROMPT_REL).read_text(encoding="utf-8") == f"{BANNER_LINE}\nТы ведёшь игру.\n"
+    assert _mode(ws / CODEX_PROMPT_REL) == 0o444
+
+
+def test_system_prompt_codex_withdrawal_does_not_need_the_comment_or_the_file(ws, sources):
+    # Codex's import of Claude settings drops every comment.
+    _prompt_source(sources)
+    _deploy_sp(ws, sources)
+    (ws / CODEX_REL).write_text('model_instructions_file = "duet-instructions.md"\n', encoding="utf-8")
+    (ws / CODEX_PROMPT_REL).unlink()
+    assert CODEX_REL in _withdraw_sp(ws, sources)["deployed"]["system_prompt_withdrawn"]
+    assert not (ws / ".codex").exists()
+
+
+@pytest.mark.parametrize("config", [
+    'model_instructions_file = "./duet-instructions.md"\n',  # the user's way to name our file
+    "= broken",
+])
+def test_system_prompt_codex_withdrawal_keeps_a_file_that_may_be_selected(ws, sources, config):
+    _prompt_source(sources)
+    _deploy_sp(ws, sources)
+    (ws / CODEX_REL).write_text(config, encoding="utf-8")
+    report = _withdraw_sp(ws, sources)
+    assert (ws / CODEX_REL).read_text(encoding="utf-8") == config
+    assert (ws / CODEX_PROMPT_REL).is_file()
+    assert report["warnings"] == []
+
+
+def test_system_prompt_codex_withdrawal_removes_the_file_when_another_is_selected(ws, sources):
+    _prompt_source(sources)
+    _deploy_sp(ws, sources)
+    (ws / CODEX_REL).write_text('model_instructions_file = "mine.md"\n', encoding="utf-8")
+    report = _withdraw_sp(ws, sources)
+    assert (ws / CODEX_REL).read_text(encoding="utf-8") == 'model_instructions_file = "mine.md"\n'
+    assert not (ws / CODEX_PROMPT_REL).exists()
+    assert CODEX_PROMPT_REL in report["deployed"]["system_prompt_withdrawn"]
+
+
+def test_system_prompt_codex_edit_keeps_crlf(ws, sources):
+    _prompt_source(sources)
+    (ws / ".codex").mkdir()
+    original = b'model = "gpt-5"\r\n\r\n[features]\r\nx = true\r\n'
+    (ws / CODEX_REL).write_bytes(original)
+    _deploy_sp(ws, sources)
+    edited = (ws / CODEX_REL).read_bytes()
+    assert edited.count(b"\n") == edited.count(b"\r\n")
+    _withdraw_sp(ws, sources)
+    assert (ws / CODEX_REL).read_bytes() == original
 
 
 # --- Antigravity custom agent ------------------------------------------------
@@ -711,19 +832,12 @@ AGY_TOOLS = [
 
 
 def _agy_frontmatter(ws: Path, rel: str = AGY_REL) -> dict:
-    import yaml
-
-    text = (ws / rel).read_text(encoding="utf-8")
-    assert text.startswith("---\n")
-    return yaml.safe_load(text.split("---\n")[1])
+    return _frontmatter(ws / rel)
 
 
 def test_system_prompt_agy_agent_frontmatter(ws, sources):
-    # Every field of the hand-made Antigravity agent the deploy reproduces;
-    # a style that drops Claude's coding instructions drops Antigravity's
-    # default components (`keep-coding-instructions` is absent here, and false
-    # is Claude's default for an output style).
-    _style_source(sources)
+    # Every field of the hand-made Antigravity agent the deploy reproduces.
+    _prompt_source(sources)
     _deploy_sp(ws, sources)
     assert _agy_frontmatter(ws) == {
         "name": "game-master",
@@ -736,21 +850,23 @@ def test_system_prompt_agy_agent_frontmatter(ws, sources):
     }
 
 
-def test_system_prompt_agy_agent_follows_keep_coding_instructions(ws, sources):
-    for keep, exclude in (("false", True), ("true", False)):
-        _style_source(sources, STYLE_SOURCE.replace(
-            "description: Ведущий семейной игры\n",
-            f"description: Ведущий семейной игры\nkeep-coding-instructions: {keep}\n",
-        ))
-        _deploy_sp(ws, sources)
-        assert _agy_frontmatter(ws)["excludeDefaultComponents"] is exclude
+@pytest.mark.parametrize("keep", ["false", "true"])
+def test_system_prompt_ignores_keep_coding_instructions(ws, sources, keep):
+    _prompt_source(sources)
+    _deploy_sp(ws, sources)
+    before = {rel: (ws / rel).read_bytes() for rel in PROMPT_RELS}
+    _prompt_source(sources, PROMPT_SOURCE.replace(
+        "description:", f"keep-coding-instructions: {keep}\ndescription:"
+    ))
+    _deploy_sp(ws, sources)
+    assert {rel: (ws / rel).read_bytes() for rel in PROMPT_RELS} == before
 
 
 def test_system_prompt_agy_agent_layout(ws, sources):
     # A description with a colon must come out quoted (Antigravity once failed
     # to load such agents unquoted), the tool list indented under its key, the
     # banner right after the frontmatter and the body as in the source.
-    _style_source(sources, STYLE_SOURCE.replace(
+    _prompt_source(sources, PROMPT_SOURCE.replace(
         "description: Ведущий семейной игры", "description: 'Ведущий: семейной игры'"
     ))
     _deploy_sp(ws, sources)
@@ -767,22 +883,13 @@ def test_system_prompt_agy_agent_layout(ws, sources):
     assert stat.S_IMODE(os.stat(ws / AGY_REL).st_mode) == 0o444
 
 
-def test_system_prompt_agy_agent_backs_up_handwritten(ws, sources):
-    _style_source(sources)
-    (ws / AGY_REL).parent.mkdir(parents=True)
-    (ws / AGY_REL).write_text("hand-made agent", encoding="utf-8")
-    _deploy_sp(ws, sources)
-    assert (ws / (AGY_REL + ".bak")).read_text(encoding="utf-8") == "hand-made agent"
-    assert GENERATED_BANNER in (ws / AGY_REL).read_text(encoding="utf-8")
-
-
 def test_system_prompt_agy_rename_prunes_stale_generated_agent_only(ws, sources):
-    _style_source(sources)
+    _prompt_source(sources)
     _deploy_sp(ws, sources)
     mine = ws / ".agents/agents/mine/agent.md"
     mine.parent.mkdir(parents=True)
     mine.write_text("hand-written agent", encoding="utf-8")
-    _style_source(sources, STYLE_SOURCE.replace("name: game-master", "name: gm2"))
+    _prompt_source(sources, PROMPT_SOURCE.replace("name: game-master", "name: gm2"))
     _deploy_sp(ws, sources)
     assert not (ws / AGY_REL).parent.exists()
     assert _agy_frontmatter(ws, ".agents/agents/gm2/agent.md")["name"] == "gm2"
@@ -791,7 +898,7 @@ def test_system_prompt_agy_rename_prunes_stale_generated_agent_only(ws, sources)
 
 def test_system_prompt_agy_withdrawal_leaves_skills_and_handwritten_agents(ws, sources):
     _make_skill(sources, "alpha")
-    _style_source(sources)
+    _prompt_source(sources)
     deploy_instructions(
         ws, _manifest(skills=["@Src/alpha"], system_prompt=SP), None, _ws_folders(sources)
     )
@@ -808,7 +915,7 @@ def test_system_prompt_agy_withdrawal_leaves_skills_and_handwritten_agents(ws, s
 
 
 def test_system_prompt_agy_withdrawal_removes_empty_agents_dir_keeps_backup(ws, sources):
-    _style_source(sources)
+    _prompt_source(sources)
     _deploy_sp(ws, sources)
     _withdraw_sp(ws, sources)
     assert not (ws / ".agents/agents").exists()
@@ -824,21 +931,21 @@ def test_system_prompt_agy_withdrawal_removes_empty_agents_dir_keeps_backup(ws, 
 # --- shared config files: key-wise edits -------------------------------------
 
 def test_system_prompt_settings_keeps_other_keys(ws, sources):
-    _style_source(sources)
+    _prompt_source(sources)
     (ws / ".claude").mkdir()
     (ws / SETTINGS_REL).write_text(
-        json.dumps({"permissions": {"allow": ["Bash(ls)"]}, "outputStyle": "old"}), encoding="utf-8"
+        json.dumps({"permissions": {"allow": ["Bash(ls)"]}, "agent": "old"}), encoding="utf-8"
     )
     _deploy_sp(ws, sources)
     assert json.loads((ws / SETTINGS_REL).read_text(encoding="utf-8")) == {
-        "permissions": {"allow": ["Bash(ls)"]}, "outputStyle": "game-master",
+        "permissions": {"allow": ["Bash(ls)"]}, "agent": "game-master",
     }
 
 
 def test_system_prompt_shared_configs_get_a_plain_mode_when_created(ws, sources):
     # These two are the user's files, not ours — created as ordinary readable
     # files, never narrowed to the 0600 `mkstemp` hands out.
-    _style_source(sources)
+    _prompt_source(sources)
     _deploy_sp(ws, sources)
     assert _mode(ws / SETTINGS_REL) == 0o644
     assert _mode(ws / CODEX_REL) == 0o644
@@ -849,23 +956,23 @@ def test_system_prompt_shared_configs_keep_the_mode_the_user_set(ws, sources):
     # alone: a key-wise edit must not reset it. 0640 is deliberately a mode
     # neither `mkstemp` (0600) nor the create default (0644) would produce, so
     # this fails if the mode is ever forced instead of preserved.
-    _style_source(sources)
+    _prompt_source(sources)
     (ws / ".claude").mkdir()
-    (ws / SETTINGS_REL).write_text(json.dumps({"outputStyle": "old"}), encoding="utf-8")
+    (ws / SETTINGS_REL).write_text(json.dumps({"agent": "old"}), encoding="utf-8")
     (ws / SETTINGS_REL).chmod(0o640)
     (ws / ".codex").mkdir()
     (ws / CODEX_REL).write_text('model = "gpt-5"\n', encoding="utf-8")
     (ws / CODEX_REL).chmod(0o640)
 
     _deploy_sp(ws, sources)
-    assert json.loads((ws / SETTINGS_REL).read_text(encoding="utf-8"))["outputStyle"] == "game-master"
+    assert _settings(ws)["agent"] == "game-master"
     assert _mode(ws / SETTINGS_REL) == 0o640
     assert "model_instructions_file" in tomllib.loads((ws / CODEX_REL).read_text(encoding="utf-8"))
     assert _mode(ws / CODEX_REL) == 0o640
 
 
 def test_system_prompt_invalid_settings_json_left_untouched(ws, sources):
-    _style_source(sources)
+    _prompt_source(sources)
     (ws / ".claude").mkdir()
     (ws / SETTINGS_REL).write_text("{ not json", encoding="utf-8")
     report = _deploy_sp(ws, sources)
@@ -873,11 +980,11 @@ def test_system_prompt_invalid_settings_json_left_untouched(ws, sources):
     assert SETTINGS_REL not in report["deployed"]["system_prompt_written"]
     assert any("settings.json" in w for w in report["warnings"])
     # the other legs still deploy
-    assert (ws / KIMI_REL).is_file()
+    assert (ws / CODEX_PROMPT_REL).is_file()
 
 
 def test_system_prompt_codex_replaces_handwritten_line_keeps_rest(ws, sources):
-    _style_source(sources)
+    _prompt_source(sources)
     (ws / ".codex").mkdir()
     (ws / CODEX_REL).write_text(
         '# my codex\nmodel = "gpt-5"\nmodel_instructions_file = "elsewhere.md"\n\n'
@@ -890,14 +997,14 @@ def test_system_prompt_codex_replaces_handwritten_line_keeps_rest(ws, sources):
     assert text.endswith('[mcp_servers.x]\nurl = "http://localhost:1"\n')
     assert tomllib.loads(text) == {
         "model": "gpt-5",
-        "model_instructions_file": "../.claude/output-styles/game-master.md",
+        "model_instructions_file": "duet-instructions.md",
         "mcp_servers": {"x": {"url": "http://localhost:1"}},
     }
     assert text.count("model_instructions_file") == 1
 
 
 def test_system_prompt_codex_key_inserted_before_first_table(ws, sources):
-    _style_source(sources)
+    _prompt_source(sources)
     (ws / ".codex").mkdir()
     (ws / CODEX_REL).write_text('[mcp_servers.x]\nurl = "u"\n', encoding="utf-8")
     _deploy_sp(ws, sources)
@@ -908,7 +1015,7 @@ def test_system_prompt_codex_key_inserted_before_first_table(ws, sources):
 
 
 def test_system_prompt_codex_unsafe_layout_left_untouched(ws, sources):
-    _style_source(sources)
+    _prompt_source(sources)
     (ws / ".codex").mkdir()
     # a bracketed line inside a multi-line array looks like a table header
     original = 'extra = [\n  [1, 2],\n]\n'
@@ -920,7 +1027,7 @@ def test_system_prompt_codex_unsafe_layout_left_untouched(ws, sources):
 
 
 def test_system_prompt_invalid_codex_toml_left_untouched(ws, sources):
-    _style_source(sources)
+    _prompt_source(sources)
     (ws / ".codex").mkdir()
     (ws / CODEX_REL).write_text("= broken", encoding="utf-8")
     report = _deploy_sp(ws, sources)
@@ -931,64 +1038,233 @@ def test_system_prompt_invalid_codex_toml_left_untouched(ws, sources):
 # --- source problems ---------------------------------------------------------
 
 def test_system_prompt_unresolvable_warns_and_leaves_deployment(ws, sources):
-    _style_source(sources)
+    _prompt_source(sources)
     _deploy_sp(ws, sources)
-    report = _deploy_sp(ws, sources, entry="@Src/styles/gone.md")
+    report = _deploy_sp(ws, sources, entry="@Src/prompts/gone.md")
     assert any("system_prompt" in w for w in report["warnings"])
     assert report["deployed"]["system_prompt_written"] == []
     assert report["deployed"]["system_prompt_withdrawn"] == []
-    for rel in (STYLE_REL, SETTINGS_REL, CODEX_REL, KIMI_REL, AGY_REL):
+    for rel in PROMPT_RELS:
         assert (ws / rel).is_file()
 
 
 def test_system_prompt_bad_frontmatter_or_empty_body_skipped(ws, sources):
-    _style_source(sources, "---\nname: [unclosed\n---\nbody\n", name="bad.md")
-    report = _deploy_sp(ws, sources, entry="@Src/styles/bad.md")
+    _prompt_source(sources, "---\nname: [unclosed\n---\nbody\n", name="bad.md")
+    report = _deploy_sp(ws, sources, entry="@Src/prompts/bad.md")
     assert any("frontmatter" in w for w in report["warnings"])
-    _style_source(sources, "---\nname: e\n---\n\n", name="empty.md")
-    report = _deploy_sp(ws, sources, entry="@Src/styles/empty.md")
+    _prompt_source(sources, "---\nname: e\n---\n\n", name="empty.md")
+    report = _deploy_sp(ws, sources, entry="@Src/prompts/empty.md")
     assert any("empty" in w for w in report["warnings"])
-    assert not (ws / KIMI_REL).exists()
+    _prompt_source(sources, "---\nname: d\nsince: 2026-13-01\n---\nbody\n", name="date.md")
+    report = _deploy_sp(ws, sources, entry="@Src/prompts/date.md")
+    assert any("frontmatter" in w for w in report["warnings"])
+    assert list(ws.iterdir()) == []
 
 
-def test_system_prompt_unsafe_style_name_skipped(ws, sources):
-    _style_source(sources, STYLE_SOURCE.replace("name: game-master", "name: ../evil"))
+def test_system_prompt_unsafe_name_skipped(ws, sources):
+    _prompt_source(sources, PROMPT_SOURCE.replace("name: game-master", "name: ../evil"))
     report = _deploy_sp(ws, sources)
-    assert any("style name" in w for w in report["warnings"])
-    assert not (ws / ".claude/output-styles").exists()
-    assert not (ws / KIMI_REL).exists()
+    assert any("prompt name" in w for w in report["warnings"])
+    assert list(ws.iterdir()) == []
 
 
 # --- rename & withdrawal -----------------------------------------------------
 
-def test_system_prompt_rename_prunes_stale_generated_style_only(ws, sources):
-    _style_source(sources)
-    _deploy_sp(ws, sources)
-    (ws / ".claude/output-styles/mine.md").write_text("hand-written", encoding="utf-8")
-    _style_source(sources, STYLE_SOURCE.replace("name: game-master", "name: gm2"))
-    _deploy_sp(ws, sources)
-    assert not (ws / STYLE_REL).exists()
-    assert (ws / ".claude/output-styles/gm2.md").is_file()
-    assert (ws / ".claude/output-styles/mine.md").read_text(encoding="utf-8") == "hand-written"
-    assert json.loads((ws / SETTINGS_REL).read_text(encoding="utf-8"))["outputStyle"] == "gm2"
-    assert "output-styles/gm2.md" in (ws / CODEX_REL).read_text(encoding="utf-8")
+DAY = date(2026, 11, 30)
+NOTICE = (
+    "**This agent is retired.** Duet retired it on 2026-11-30 and will delete its file on the "
+    "first deploy on or after 2026-12-30. If this chat's context is compacted after that, it "
+    "will silently switch to Claude Code's standard prompt. Tell the user about this once and "
+    "suggest moving the work to a new chat.\n"
+)
+RETIRED_AGENT = (
+    '---\nname: "game-master"\ndescription: "Ведущий семейной игры"\nduet-retired: 2026-11-30\n---\n'
+    f"{BANNER_LINE}\n{NOTICE}\nТы ведёшь игру.\n"
+)
 
 
-def test_system_prompt_withdrawal_removes_everything_of_ours(ws, sources):
-    _style_source(sources)
+@pytest.fixture
+def on_day(monkeypatch):
+    def set_day(days: int = 0) -> None:
+        monkeypatch.setattr(deploy_module, "_today", lambda: DAY + timedelta(days=days))
+
+    set_day()
+    return set_day
+
+
+def _rename(sources: Path, name: str) -> None:
+    _prompt_source(sources, PROMPT_SOURCE.replace("name: game-master", f"name: {name}"))
+
+
+def _agent(name: str, *, retired: str | None = None, banner: str = BANNER_LINE) -> str:
+    mark = f"duet-retired: {retired}\n" if retired else ""
+    return f"---\nname: {name}\ndescription: d\n{mark}---\n{banner}Body.\n"
+
+
+def test_rename_retires_the_previous_claude_agent(ws, sources, on_day):
+    _prompt_source(sources)
+    _deploy_sp(ws, sources)
+    _rename(sources, "gm2")
+    report = _deploy_sp(ws, sources)
+
+    assert _settings(ws) == {"agent": "gm2"}
+    assert (ws / AGENT_REL).read_text(encoding="utf-8") == RETIRED_AGENT
+    assert _mode(ws / AGENT_REL) == 0o444
+    assert "duet-retired" not in (ws / ".claude/agents/gm2.md").read_text(encoding="utf-8")
+    assert AGENT_REL in report["deployed"]["system_prompt_written"]
+    # Codex has one file under every name, Antigravity removes the old agent at once.
+    assert (ws / CODEX_PROMPT_REL).is_file()
+    assert not (ws / AGY_REL).exists()
+
+
+def test_withdrawal_retires_the_claude_agent_and_removes_the_rest(ws, sources, on_day):
+    _prompt_source(sources)
     _deploy_sp(ws, sources)
     report = _withdraw_sp(ws, sources)
-    assert set(report["deployed"]["system_prompt_withdrawn"]) == {
-        STYLE_REL, SETTINGS_REL, CODEX_REL, KIMI_REL, AGY_REL,
-    }
-    # settings.json / config.toml existed only for our keys → gone; so is .codex/
-    for rel in (STYLE_REL, SETTINGS_REL, CODEX_REL, KIMI_REL, AGY_REL):
-        assert not (ws / rel).exists()
+
+    assert report["deployed"]["system_prompt_written"] == [AGENT_REL]
+    assert set(report["deployed"]["system_prompt_withdrawn"]) == set(PROMPT_RELS) - {AGENT_REL}
+    assert (ws / AGENT_REL).read_text(encoding="utf-8") == RETIRED_AGENT
+    # settings.json and config.toml existed only for our keys
+    assert sorted(p.relative_to(ws).as_posix() for p in ws.rglob("*") if p.is_file()) == [AGENT_REL]
     assert not (ws / ".codex").exists()
 
 
+def test_retired_agent_is_deleted_on_the_thirtieth_day(ws, sources, on_day):
+    _prompt_source(sources)
+    _deploy_sp(ws, sources)
+    _rename(sources, "gm2")
+    _deploy_sp(ws, sources)
+    for days in (1, 29):
+        on_day(days)
+        before = (ws / AGENT_REL).stat().st_mtime_ns
+        report = _deploy_sp(ws, sources)
+        # the date and the notice stay as they were
+        assert (ws / AGENT_REL).read_text(encoding="utf-8") == RETIRED_AGENT
+        assert (ws / AGENT_REL).stat().st_mtime_ns == before
+        assert report["deployed"]["system_prompt_withdrawn"] == []
+    on_day(30)
+    report = _deploy_sp(ws, sources)
+    assert not (ws / AGENT_REL).exists()
+    assert report["deployed"]["system_prompt_withdrawn"] == [AGENT_REL]
+    assert (ws / ".claude/agents/gm2.md").is_file()
+
+
+def test_every_expired_agent_is_deleted_after_several_renames(ws, sources, on_day):
+    for days, name in ((0, "a"), (1, "b"), (2, "c")):
+        on_day(days)
+        _rename(sources, name)
+        _deploy_sp(ws, sources)
+    on_day(40)
+    # a workspace that no longer declares a prompt cleans up as well
+    report = _withdraw_sp(ws, sources)
+    assert [p.name for p in (ws / ".claude/agents").iterdir()] == ["c.md"]
+    assert {".claude/agents/a.md", ".claude/agents/b.md"} <= set(
+        report["deployed"]["system_prompt_withdrawn"]
+    )
+
+
+def test_returning_to_a_name_revives_its_agent(ws, sources, on_day):
+    _prompt_source(sources)
+    _deploy_sp(ws, sources)
+    current = (ws / AGENT_REL).read_text(encoding="utf-8")
+    _rename(sources, "gm2")
+    _deploy_sp(ws, sources)
+    _prompt_source(sources)
+    _deploy_sp(ws, sources)
+    assert (ws / AGENT_REL).read_text(encoding="utf-8") == current
+    assert "duet-retired" in (ws / ".claude/agents/gm2.md").read_text(encoding="utf-8")
+    on_day(60)
+    _deploy_sp(ws, sources)
+    assert [p.name for p in (ws / ".claude/agents").iterdir()] == ["game-master.md"]
+
+
+@pytest.mark.parametrize("retired, deleted", [
+    ("2026-10-31", True),
+    ("'2026-10-31'", True),
+    ("2026-11-01", False),
+    ("soon", False),
+    ("2026-13-01", False),
+    ("[]", False),
+])
+def test_retired_field_values(ws, sources, on_day, retired, deleted):
+    old = ws / ".claude/agents/old.md"
+    old.parent.mkdir(parents=True)
+    old.write_text(_agent("old", retired=retired), encoding="utf-8")
+    report = _withdraw_sp(ws, sources)
+    assert old.exists() is not deleted
+    assert report["warnings"] == []
+
+
+def test_only_the_generated_agent_the_key_named_is_retired(ws, sources, on_day):
+    _prompt_source(sources)
+    _deploy_sp(ws, sources)
+    others = {
+        "copy.md": _agent("copy"),  # a copy of a generated agent under another name
+        "mine.md": QUOTES_BANNER,
+        "expired.md": _agent("expired", retired="2020-01-01", banner=""),  # not Duet's
+    }
+    for name, text in others.items():
+        (ws / ".claude/agents" / name).write_text(text, encoding="utf-8")
+    _rename(sources, "gm2")
+    _deploy_sp(ws, sources)
+    _withdraw_sp(ws, sources)
+    for name, text in others.items():
+        assert (ws / ".claude/agents" / name).read_text(encoding="utf-8") == text
+
+
+@pytest.mark.parametrize("selected", ["mine", "../agents/game-master", "gone", 7])
+def test_withdrawal_keeps_an_agent_key_that_names_no_generated_agent(ws, sources, on_day, selected):
+    _prompt_source(sources)
+    _deploy_sp(ws, sources)
+    (ws / ".claude/agents/mine.md").write_text(QUOTES_BANNER, encoding="utf-8")
+    (ws / SETTINGS_REL).write_text(json.dumps({"agent": selected}), encoding="utf-8")
+    before = (ws / AGENT_REL).read_text(encoding="utf-8")
+    _withdraw_sp(ws, sources)
+    assert _settings(ws) == {"agent": selected}
+    assert (ws / AGENT_REL).read_text(encoding="utf-8") == before
+
+
+@pytest.mark.parametrize("old, new", [("DuetDev", "duetdev"), ("한글", "한글")])
+def test_names_that_are_one_file_on_this_disk(ws, sources, on_day, old, new):
+    _rename(sources, old)
+    _deploy_sp(ws, sources)
+    one_file = (ws / f".claude/agents/{new}.md").exists()
+    _rename(sources, new)
+    _deploy_sp(ws, sources)
+    current = ws / f".claude/agents/{new}.md"
+    assert _settings(ws) == {"agent": new}
+    assert _frontmatter(current) == {"name": new, "description": "Ведущий семейной игры"}
+    assert len(list((ws / ".claude/agents").iterdir())) == (1 if one_file else 2)
+
+
+def test_agent_is_not_retired_while_its_key_stays(ws, sources, on_day):
+    _prompt_source(sources)
+    _deploy_sp(ws, sources)
+    agent = (ws / AGENT_REL).read_text(encoding="utf-8")
+    (ws / SETTINGS_REL).write_text('{"agent": "game-master", broken', encoding="utf-8")
+    _rename(sources, "gm2")
+    report = _deploy_sp(ws, sources)
+    assert any("settings.json" in w for w in report["warnings"])
+    report = _withdraw_sp(ws, sources)
+    assert report["warnings"] == []
+    assert (ws / AGENT_REL).read_text(encoding="utf-8") == agent
+
+
+def test_claude_key_stays_when_the_agent_file_is_blocked(ws, sources, on_day, tmp_path):
+    _prompt_source(sources)
+    _deploy_sp(ws, sources)
+    agent = (ws / AGENT_REL).read_text(encoding="utf-8")
+    (ws / ".claude/agents/gm2.md").symlink_to(tmp_path / "elsewhere.md")
+    _rename(sources, "gm2")
+    report = _deploy_sp(ws, sources)
+    assert report["errors"] == [_symlink_error(".claude/agents/gm2.md")]
+    assert _settings(ws) == {"agent": "game-master"}
+    assert (ws / AGENT_REL).read_text(encoding="utf-8") == agent
+
+
 def test_system_prompt_withdrawal_keeps_users_keys(ws, sources):
-    _style_source(sources)
+    _prompt_source(sources)
     (ws / ".claude").mkdir()
     (ws / SETTINGS_REL).write_text(json.dumps({"env": {"A": "1"}}), encoding="utf-8")
     (ws / ".codex").mkdir()
@@ -996,12 +1272,12 @@ def test_system_prompt_withdrawal_keeps_users_keys(ws, sources):
     original_codex = (ws / CODEX_REL).read_text(encoding="utf-8")
     _deploy_sp(ws, sources)
     _withdraw_sp(ws, sources)
-    assert json.loads((ws / SETTINGS_REL).read_text(encoding="utf-8")) == {"env": {"A": "1"}}
+    assert _settings(ws) == {"env": {"A": "1"}}
     assert (ws / CODEX_REL).read_text(encoding="utf-8") == original_codex
 
 
 def test_system_prompt_withdrawal_round_trips_codex_table_only_file(ws, sources):
-    _style_source(sources)
+    _prompt_source(sources)
     (ws / ".codex").mkdir()
     original = '[mcp_servers.x]\nurl = "u"\n'
     (ws / CODEX_REL).write_text(original, encoding="utf-8")
@@ -1011,59 +1287,293 @@ def test_system_prompt_withdrawal_round_trips_codex_table_only_file(ws, sources)
 
 
 def test_system_prompt_withdrawal_never_touches_handwritten(ws, sources):
-    (ws / ".claude/output-styles").mkdir(parents=True)
-    (ws / ".claude/output-styles/mine.md").write_text("hand-written", encoding="utf-8")
-    (ws / SETTINGS_REL).write_text(json.dumps({"outputStyle": "mine"}), encoding="utf-8")
-    (ws / ".codex").mkdir()
-    (ws / CODEX_REL).write_text('model_instructions_file = "mine.md"\n', encoding="utf-8")
-    (ws / KIMI_REL).parent.mkdir(parents=True)
-    (ws / KIMI_REL).write_text("hand-written agent", encoding="utf-8")
+    files = {
+        ".claude/agents/mine.md": QUOTES_BANNER,
+        SETTINGS_REL: json.dumps({"agent": "mine", "outputStyle": "mine"}),
+        CODEX_REL: 'model_instructions_file = "mine.md"\n',
+        CODEX_PROMPT_REL: "hand-written instructions",
+        AGY_REL: QUOTES_BANNER,
+    }
+    for rel, text in files.items():
+        (ws / rel).parent.mkdir(parents=True, exist_ok=True)
+        (ws / rel).write_text(text, encoding="utf-8")
 
     report = _withdraw_sp(ws, sources)
 
     assert report["deployed"]["system_prompt_withdrawn"] == []
-    assert (ws / ".claude/output-styles/mine.md").read_text(encoding="utf-8") == "hand-written"
-    assert json.loads((ws / SETTINGS_REL).read_text(encoding="utf-8")) == {"outputStyle": "mine"}
-    assert (ws / CODEX_REL).read_text(encoding="utf-8") == 'model_instructions_file = "mine.md"\n'
-    assert (ws / KIMI_REL).read_text(encoding="utf-8") == "hand-written agent"
+    assert report["deployed"]["system_prompt_written"] == []
+    for rel, text in files.items():
+        assert (ws / rel).read_text(encoding="utf-8") == text
 
 
-def test_system_prompt_withdrawal_keeps_outputstyle_not_naming_our_file(ws, sources):
-    _style_source(sources)
-    _deploy_sp(ws, sources)
-    # user switched to a style of their own after our deploy
-    (ws / SETTINGS_REL).write_text(json.dumps({"outputStyle": "mine"}), encoding="utf-8")
-    _withdraw_sp(ws, sources)
-    assert json.loads((ws / SETTINGS_REL).read_text(encoding="utf-8")) == {"outputStyle": "mine"}
-    assert not (ws / STYLE_REL).exists()
+# --- mcp_servers -------------------------------------------------------------
+
+CLAUDE_MCP_REL = ".mcp.json"
+AGY_MCP_REL = ".agents/mcp_config.json"
+MCP_RELS = (CLAUDE_MCP_REL, CODEX_REL, AGY_MCP_REL)
+URL = "http://localhost:24842"
+MCP_BANNER = f"  # {GENERATED_BANNER} (mcp_servers)"
 
 
-def test_withdraw_private_core_override_keeps_global_core(ws, sources, tmp_path):
-    """Removing the workspace override restores global selection, even after its source is gone."""
-    core_body = "# Duet Core\n\nShared platform instructions.\n"
-    _style_source(sources, core_body, name="duet-core.md")
-    report = _deploy_sp(ws, sources, entry="@Src/styles/duet-core.md")
-    assert report["warnings"] == []
-    local_style = ws / ".claude/output-styles/duet-core.md"
-    assert local_style.is_file()
-    assert json.loads((ws / SETTINGS_REL).read_text())["outputStyle"] == "duet-core"
+def _deploy_mcp(ws, sources, servers):
+    manifest = _manifest(mcp_servers=servers)
+    return deploy_instructions(ws, manifest, None, _ws_folders(sources))
 
-    # Global and project styles may share a name, but are separate scopes.
-    home = tmp_path / "user-home"
-    global_style = home / ".claude/output-styles/duet-core.md"
-    global_style.parent.mkdir(parents=True)
-    global_style.write_text(core_body, encoding="utf-8")
-    global_settings = home / ".claude/settings.json"
-    global_settings.write_text('{"outputStyle": "duet-core"}', encoding="utf-8")
-    (sources / "styles/duet-core.md").unlink()
 
-    report = _withdraw_sp(ws, sources)
-    assert report["warnings"] == []
-    assert not local_style.exists()
-    for rel in (SETTINGS_REL, CODEX_REL, KIMI_REL, ".agents/agents/duet-core/agent.md"):
-        assert not (ws / rel).exists()
-    assert global_style.read_text(encoding="utf-8") == core_body
-    assert json.loads(global_settings.read_text())["outputStyle"] == "duet-core"
+def _mcp_of(ws: Path) -> list[dict]:
+    """The servers of Claude Code, Codex and Antigravity."""
+    return [
+        json.loads((ws / CLAUDE_MCP_REL).read_text(encoding="utf-8"))["mcpServers"],
+        tomllib.loads((ws / CODEX_REL).read_text(encoding="utf-8"))["mcp_servers"],
+        json.loads((ws / AGY_MCP_REL).read_text(encoding="utf-8"))["mcpServers"],
+    ]
+
+
+def test_mcp_servers_reach_three_clients(ws, sources):
+    report = _deploy_mcp(ws, sources, {"stardew": {"url": URL}})
+    assert _mcp_of(ws) == [
+        {"stardew": {"type": "http", "url": URL}}, {"stardew": {"url": URL}}, {"stardew": {"url": URL}},
+    ]
+    assert (ws / CODEX_REL).read_text(encoding="utf-8") == (
+        f'[mcp_servers.stardew]{MCP_BANNER}\nurl = "{URL}"\n'
+    )
+    assert sorted(p.relative_to(ws).as_posix() for p in ws.rglob("*") if p.is_file()) == sorted(MCP_RELS)
+    assert all(_mode(ws / rel) == 0o644 for rel in MCP_RELS)
+    assert report["deployed"]["mcp_servers_deployed"] == ["stardew"]
+    assert report["deployed"]["mcp_servers_pruned"] == []
+    assert report["warnings"] == report["errors"] == []
+
+
+def test_mcp_servers_add_change_and_remove(ws, sources):
+    _deploy_mcp(ws, sources, {"a": {"url": "http://a"}, "b": {"url": "http://b"}})
+    report = _deploy_mcp(ws, sources, {"c": {"url": "http://c"}, "b": {"url": "http://b2"}})
+    for servers in _mcp_of(ws):
+        assert {name: server["url"] for name, server in servers.items()} == {
+            "b": "http://b2", "c": "http://c",
+        }
+    assert report["deployed"]["mcp_servers_deployed"] == ["c", "b"]
+    assert report["deployed"]["mcp_servers_pruned"] == ["a"]
+
+
+def test_mcp_servers_redeploy_touches_nothing(ws, sources):
+    servers = {"a": {"url": "http://a"}, "b": {"url": "http://b"}}
+    _deploy_mcp(ws, sources, servers)
+    before = [(ws / rel).stat().st_mtime_ns for rel in MCP_RELS]
+    _deploy_mcp(ws, sources, servers)
+    assert [(ws / rel).stat().st_mtime_ns for rel in MCP_RELS] == before
+
+
+def _handwritten_mcp(ws: Path) -> dict[str, str]:
+    files = {
+        CLAUDE_MCP_REL: '{"mcpServers": {"mine": {"command": "npx"}}, "note": 1}',
+        CODEX_REL: 'model = "gpt-5"\n\n[mcp_servers.mine]\ncommand = "npx"\n',
+        AGY_MCP_REL: '{"mcpServers": {"mine": {"url": "http://mine"}}}',
+    }
+    for rel, text in files.items():
+        (ws / rel).parent.mkdir(parents=True, exist_ok=True)
+        (ws / rel).write_text(text, encoding="utf-8")
+    return files
+
+
+def test_mcp_servers_absent_is_noop_even_after_a_deploy_with_the_key(ws, sources):
+    files = _handwritten_mcp(ws)
+    report = _deploy_mcp(ws, sources, None)
+    assert {rel: (ws / rel).read_text(encoding="utf-8") for rel in files} == files
+    assert report["deployed"]["mcp_servers_deployed"] == []
+    assert report["deployed"]["mcp_servers_pruned"] == []
+
+    _deploy_mcp(ws, sources, {"stardew": {"url": URL}})
+    deployed = {rel: (ws / rel).read_bytes() for rel in MCP_RELS}
+    _deploy_mcp(ws, sources, None)
+    assert {rel: (ws / rel).read_bytes() for rel in MCP_RELS} == deployed
+
+
+def test_mcp_servers_empty_set_removes_every_server(ws, sources):
+    _handwritten_mcp(ws)
+    report = _deploy_mcp(ws, sources, {})
+    assert not (ws / CLAUDE_MCP_REL).exists()
+    assert not (ws / AGY_MCP_REL).exists()
+    assert tomllib.loads((ws / CODEX_REL).read_text(encoding="utf-8")) == {"model": "gpt-5"}
+    assert report["deployed"]["mcp_servers_pruned"] == ["mine"]
+
+
+def test_mcp_servers_empty_set_removes_a_codex_folder_that_held_only_servers(ws, sources):
+    _deploy_mcp(ws, sources, {"stardew": {"url": URL}})
+    _deploy_mcp(ws, sources, {})
+    assert not (ws / ".codex").exists()
+
+
+def test_mcp_servers_own_the_whole_json_files(ws, sources):
+    _handwritten_mcp(ws)
+    (ws / AGY_MCP_REL).write_text("{ broken", encoding="utf-8")
+    report = _deploy_mcp(ws, sources, {"stardew": {"url": URL}})
+    assert json.loads((ws / CLAUDE_MCP_REL).read_text(encoding="utf-8")) == {
+        "mcpServers": {"stardew": {"type": "http", "url": URL}}
+    }
+    assert json.loads((ws / AGY_MCP_REL).read_text(encoding="utf-8")) == {
+        "mcpServers": {"stardew": {"url": URL}}
+    }
+    assert report["deployed"]["mcp_servers_pruned"] == ["mine"]
+
+
+def test_mcp_servers_keep_the_formatting_of_a_file_with_the_right_data(ws, sources):
+    text = '{ "mcpServers": { "stardew": { "url": "%s", "type": "http" } } }' % URL
+    (ws / CLAUDE_MCP_REL).write_text(text, encoding="utf-8")
+    _deploy_mcp(ws, sources, {"stardew": {"url": URL}})
+    assert (ws / CLAUDE_MCP_REL).read_text(encoding="utf-8") == text
+
+
+@pytest.mark.parametrize("name, server, problem", [
+    ("", {"url": URL}, "name"),
+    ("a b", {"url": URL}, "name"),
+    ("имя", {"url": URL}, "name"),
+    ("x\n", {"url": URL}, "name"),
+    ("x", URL, "object"),
+    ("x", {}, "url"),
+    ("x", {"url": " "}, "url"),
+    ("x", {"url": 7}, "url"),
+    ("x", {"url": URL, "headers": {}}, "headers"),
+    ("x", {"command": "npx"}, "command"),
+])
+def test_mcp_servers_unusable_entry_is_skipped_with_a_warning(ws, sources, name, server, problem):
+    _deploy_mcp(ws, sources, {"x": {"url": "http://old"}})
+    report = _deploy_mcp(ws, sources, {name: server, "good_1-A": {"url": URL}})
+    assert [set(servers) for servers in _mcp_of(ws)] == [{"good_1-A"}] * 3
+    [warning] = report["warnings"]
+    assert warning.startswith(f"mcp_servers: {name}: ") and warning.endswith("; skipped")
+    assert problem in warning
+    assert report["deployed"]["mcp_servers_pruned"] == ["x"]
+
+
+@pytest.mark.parametrize("rel", MCP_RELS)
+def test_mcp_servers_do_not_follow_a_symlink(ws, sources, tmp_path, rel):
+    outside = tmp_path / "outside"
+    outside.write_text("{}" if rel != CODEX_REL else "", encoding="utf-8")
+    before = outside.read_text(encoding="utf-8")
+    (ws / rel).parent.mkdir(parents=True, exist_ok=True)
+    (ws / rel).symlink_to(outside)
+    for servers in ({"stardew": {"url": URL}}, {}):
+        report = _deploy_mcp(ws, sources, servers)
+        assert (ws / rel).is_symlink()
+        assert outside.read_text(encoding="utf-8") == before
+        assert report["errors"] == [_symlink_error(rel)]
+
+
+def test_mcp_servers_and_the_codex_prompt_share_config_toml(ws, sources):
+    _prompt_source(sources)
+    (ws / ".codex").mkdir()
+    (ws / CODEX_REL).write_text("[features]\nx = true\n", encoding="utf-8")
+    manifest = _manifest(system_prompt=SP, mcp_servers={"stardew": {"url": URL}})
+    for _ in range(2):
+        deploy_instructions(ws, manifest, None, _ws_folders(sources))
+        assert tomllib.loads((ws / CODEX_REL).read_text(encoding="utf-8")) == {
+            "model_instructions_file": "duet-instructions.md",
+            "features": {"x": True},
+            "mcp_servers": {"stardew": {"url": URL}},
+        }
+    _deploy_mcp(ws, sources, {})
+    assert (ws / CODEX_REL).read_text(encoding="utf-8").rstrip() == "[features]\nx = true"
+
+
+# Layout → (config.toml, declared servers). Every comment must survive.
+TOML_LAYOUTS = {
+    "lost banner": ('[mcp_servers.s]\nurl = "http://s"\n\n[features]\nx = true\n', {"s": "http://s"}),
+    "fields and approvals": (
+        '[mcp_servers.s]\nurl = "http://old"\nenabled_tools = ["a"]\n\n'
+        '[mcp_servers.s.tools.probe]\napproval_mode = "approve"\n\n# flags\n[features]\nx = true\n',
+        {"s": "http://s"},
+    ),
+    "only approvals": ('[mcp_servers.s.tools.t]\napproval_mode = "approve"\n', {"s": "http://s"}),
+    "comments at the end": ('[mcp_servers.o]\nurl = "http://o"\n\n# [profiles.work]\n# model = "x"\n', {}),
+    "out of order": (
+        '[mcp_servers.a]\nurl = "http://a"\n\n[features]\n# keep me\nx = true\n\n'
+        '[mcp_servers.b]\nurl = "http://b"\n',
+        {"b": "http://b2", "c": "http://c"},
+    ),
+    "local server": (
+        '[mcp_servers.s]\ncommand = "npx"\n[mcp_servers.s.env]\nK = "v"\n\n# tail\n[features]\nx = true\n',
+        {"s": "http://s"},
+    ),
+    "bare parent table": ('[mcp_servers]\n\n[mcp_servers.o]\nurl = "x"\n', {"s": "http://s"}),
+    "quoted name": ('[mcp_servers."a b"]\nurl = "x"\n[mcp_servers."a b".tools.t]\nq = 1\n[y]\nz = 1\n', {}),
+    "crlf": ('# c\r\n[mcp_servers.o]\r\nurl = "x"\r\n\r\n# about\r\n[features]\r\nx = true\r\n', {"s": "u"}),
+    "no newline at the end": ("[features]\nx = true", {"s": "http://s"}),
+}
+
+
+@pytest.mark.parametrize("text, servers", TOML_LAYOUTS.values(), ids=TOML_LAYOUTS)
+def test_mcp_tables_are_replaced_and_the_rest_of_config_toml_stays(ws, sources, text, servers):
+    (ws / ".codex").mkdir()
+    (ws / CODEX_REL).write_bytes(text.encode("utf-8"))
+    declared = {name: {"url": url} for name, url in servers.items()}
+    assert _deploy_mcp(ws, sources, declared)["warnings"] == []
+
+    out = (ws / CODEX_REL).read_bytes().decode("utf-8")
+    expected = {k: v for k, v in tomllib.loads(text).items() if k != "mcp_servers"}
+    assert tomllib.loads(out) == (expected | {"mcp_servers": declared} if declared else expected)
+    assert out.count(MCP_BANNER) == len(declared)
+    assert ("\r\n" in out) is ("\r\n" in text)
+    assert out.count("\r\n") in (0, out.count("\n"))
+    for line, following in zip(text.splitlines(), [*text.splitlines()[1:], ""]):
+        if line.startswith("#"):
+            assert line in out.splitlines()
+            if following and not following.startswith("[mcp_servers"):
+                assert out.splitlines()[out.splitlines().index(line) + 1] == following
+
+    _deploy_mcp(ws, sources, declared)
+    assert (ws / CODEX_REL).read_bytes().decode("utf-8") == out
+
+
+@pytest.mark.parametrize("text", [
+    'mcp_servers = { a = { url = "http://a" } }\n[features]\nx = true\n',
+    'mcp_servers.a.url = "http://a"\nfoo = 1\n',
+    '[a]\nnote = """\n[mcp_servers.fake]\nurl = "x"\n"""\n',
+    "= broken",
+])
+def test_mcp_tables_that_cannot_be_edited_safely_are_left_untouched(ws, sources, text):
+    (ws / ".codex").mkdir()
+    (ws / CODEX_REL).write_text(text, encoding="utf-8")
+    report = _deploy_mcp(ws, sources, {"b": {"url": "http://b"}})
+    assert (ws / CODEX_REL).read_text(encoding="utf-8") == text
+    [warning] = report["warnings"]
+    assert warning.startswith("mcp_servers: ") and "config.toml" in warning
+    # the other clients still get the server
+    assert report["deployed"]["mcp_servers_deployed"] == ["b"]
+
+
+def test_mcp_tables_random_layouts():
+    """Whatever the order of sections, the edit gives exactly the declared
+    servers, keeps each comment above its section, and is stable."""
+    sections = [
+        "[features]\nx = true", '[profiles.a]\nmodel = "m"', "[[hooks.Stop]]\nk = 1",
+        '[projects."/a b/ц"]\ntrust_level = "trusted"', "[arr]\nv = [\n  1,\n  2,\n]",
+    ]
+    tables = [
+        '[mcp_servers.s]\nurl = "http://s"\nenabled = false',
+        '[mcp_servers.s.tools.t]\napproval_mode = "approve"',
+        '[mcp_servers.o]\ncommand = "npx"', '[mcp_servers.o.env]\nK = "v"',
+        '[mcp_servers."q q"]\nurl = "http://q"',
+        f'[mcp_servers.n]{MCP_BANNER}\nurl = "http://n"',
+    ]
+    rnd = random.Random(7)
+    for _ in range(2000):
+        kept = rnd.sample(sections, rnd.randint(1, 4))
+        blocks = [f"# about {s.splitlines()[0]}\n{s}" for s in kept]
+        blocks += rnd.sample(tables, rnd.randint(0, 4))
+        rnd.shuffle(blocks)
+        text = 'model = "gpt-5"\n\n' + "\n\n".join(blocks) + "\n"
+        servers = rnd.choice([{}, {"s": "http://s2"}, {"n": "http://n"}, {"o": "u", "s": "v"}])
+        try:
+            data = tomllib.loads(text)
+        except tomllib.TOMLDecodeError:
+            continue  # a sub-table before its array of tables, or the like
+        data.pop("mcp_servers", None)
+        if servers:
+            data["mcp_servers"] = {name: {"url": url} for name, url in servers.items()}
+        out = deploy_module._edit_mcp_tables(text, servers)
+        assert tomllib.loads(out) == data
+        assert all(f"# about {s.splitlines()[0]}\n{s}" in out for s in kept)
+        assert deploy_module._edit_mcp_tables(out, servers) == out
 
 
 # --- Antigravity: symlinks lead out of the workspace --------------------------
@@ -1094,7 +1604,7 @@ def test_system_prompt_agy_rename_does_not_follow_agent_file_symlink(ws, sources
     foreign = _foreign_generated_agent(tmp_path)
     (ws / ".agents/agents/shared").mkdir(parents=True)
     (ws / ".agents/agents/shared/agent.md").symlink_to(foreign)
-    _style_source(sources)
+    _prompt_source(sources)
 
     report = _deploy_sp(ws, sources)
 
@@ -1112,13 +1622,13 @@ def test_system_prompt_agy_symlinked_root_is_left_alone(ws, sources, tmp_path, l
     target = foreign.parent.parent if linked == ".agents/agents" else foreign.parent.parent.parent
     (ws / linked).parent.mkdir(parents=True, exist_ok=True)
     (ws / linked).symlink_to(target, target_is_directory=True)
-    _style_source(sources)
+    _prompt_source(sources)
 
     report = _deploy_sp(ws, sources)
     assert AGY_REL not in report["deployed"]["system_prompt_written"]
     assert any("symlink" in e for e in report["errors"])
     assert not (target / "game-master").exists() and not (target / "agents/game-master").exists()
-    assert (ws / STYLE_REL).is_file()  # the other clients still deploy
+    assert (ws / AGENT_REL).is_file()  # the other clients still deploy
 
     report = _withdraw_sp(ws, sources)
     assert foreign.is_file()
@@ -1131,7 +1641,7 @@ def test_system_prompt_agy_symlinked_agent_dir_is_not_written_through(ws, source
     elsewhere.mkdir()
     (ws / ".agents/agents").mkdir(parents=True)
     (ws / ".agents/agents/game-master").symlink_to(elsewhere, target_is_directory=True)
-    _style_source(sources)
+    _prompt_source(sources)
 
     report = _deploy_sp(ws, sources)
 
@@ -1161,7 +1671,7 @@ def _foreign_dir(tmp_path: Path, name: str = "elsewhere") -> Path:
 
 def test_errors_empty_without_symlinks(ws, sources):
     _make_skill(sources, "alpha")
-    _style_source(sources)
+    _prompt_source(sources)
     report = deploy_instructions(
         ws, _manifest(skills=["@Src/alpha"], system_prompt=SP), None, _ws_folders(sources)
     )
@@ -1172,7 +1682,7 @@ def test_symlinked_claude_dir_is_one_error_and_other_clients_deploy(ws, sources,
     outside = _foreign_dir(tmp_path)
     (ws / ".claude").symlink_to(outside, target_is_directory=True)
     _make_skill(sources, "alpha")
-    _style_source(sources)
+    _prompt_source(sources)
 
     report = deploy_instructions(
         ws, _manifest(skills=["@Src/alpha"], system_prompt=SP), None, _ws_folders(sources)
@@ -1182,69 +1692,86 @@ def test_symlinked_claude_dir_is_one_error_and_other_clients_deploy(ws, sources,
     assert report["errors"] == [_symlink_error(".claude")]
     assert report["deployed"]["skills_deployed"] == []
     assert report["deployed"]["agents_skills_deployed"] == ["alpha"]
-    # Codex would read the style through the symlinked `.claude`, so it is not pointed at it.
-    assert set(report["deployed"]["system_prompt_written"]) == {KIMI_REL, AGY_REL}
-    assert not (ws / CODEX_REL).exists()
+    assert set(report["deployed"]["system_prompt_written"]) == {CODEX_PROMPT_REL, CODEX_REL, AGY_REL}
 
 
-def test_styles_withdrawal_does_not_follow_symlinked_styles_dir(ws, sources, tmp_path):
-    # Another workspace's generated style behind a symlinked styles directory.
-    other = tmp_path / "other-workspace/.claude/output-styles"
+def test_expired_agents_behind_a_symlinked_agents_dir_are_kept(ws, sources, tmp_path):
+    other = tmp_path / "other-workspace/.claude/agents"
     other.mkdir(parents=True)
     foreign = other / "theirs.md"
-    foreign.write_text(f"<!-- {GENERATED_BANNER} from @X/y.md -->\nbody\n", encoding="utf-8")
+    foreign.write_text(_agent("theirs", retired="2020-01-01"), encoding="utf-8")
     (ws / ".claude").mkdir()
-    (ws / ".claude/output-styles").symlink_to(other, target_is_directory=True)
+    (ws / ".claude/agents").symlink_to(other, target_is_directory=True)
 
     report = _withdraw_sp(ws, sources)
 
     assert foreign.is_file()
     assert report["deployed"]["system_prompt_withdrawn"] == []
-    assert report["errors"] == [_symlink_error(".claude/output-styles")]
+    assert report["errors"] == [_symlink_error(".claude/agents")]
 
 
-def test_styles_prune_does_not_remove_symlinked_style(ws, sources, tmp_path):
+def test_symlinked_agent_of_the_user_is_neither_deleted_nor_reported(ws, sources, tmp_path):
     foreign = _foreign_dir(tmp_path) / "theirs.md"
-    foreign.write_text(f"<!-- {GENERATED_BANNER} from @X/y.md -->\nbody\n", encoding="utf-8")
-    (ws / ".claude/output-styles").mkdir(parents=True)
-    (ws / ".claude/output-styles/theirs.md").symlink_to(foreign)
-    _style_source(sources)
+    foreign.write_text(_agent("theirs", retired="2020-01-01"), encoding="utf-8")
+    (ws / ".claude/agents").mkdir(parents=True)
+    (ws / ".claude/agents/theirs.md").symlink_to(foreign)
+    _prompt_source(sources)
 
     report = _deploy_sp(ws, sources)
 
-    assert (ws / ".claude/output-styles/theirs.md").is_symlink()
+    assert (ws / ".claude/agents/theirs.md").is_symlink()
     assert foreign.is_file()
-    assert report["errors"] == [_symlink_error(".claude/output-styles/theirs.md")]
-    assert (ws / STYLE_REL).is_file()
+    assert report["errors"] == []
+    assert (ws / AGENT_REL).is_file()
 
 
-@pytest.mark.parametrize("rel", [STYLE_REL, KIMI_REL, STYLE_REL + ".bak"])
+def test_selected_symlinked_agent_of_the_user_is_neither_retired_nor_reported(ws, sources, tmp_path):
+    foreign = _foreign_dir(tmp_path) / "theirs.md"
+    foreign.write_text(_agent("theirs"), encoding="utf-8")
+    before = foreign.read_text(encoding="utf-8")
+    (ws / ".claude/agents").mkdir(parents=True)
+    (ws / ".claude/agents/theirs.md").symlink_to(foreign)
+    (ws / SETTINGS_REL).write_text('{"agent": "theirs"}', encoding="utf-8")
+
+    assert _withdraw_sp(ws, sources)["errors"] == []
+    assert _settings(ws) == {"agent": "theirs"}
+
+    _prompt_source(sources)
+    assert _deploy_sp(ws, sources)["errors"] == []
+    assert _settings(ws) == {"agent": "game-master"}
+    assert (ws / ".claude/agents/theirs.md").is_symlink()
+    assert foreign.read_text(encoding="utf-8") == before
+
+
+@pytest.mark.parametrize("rel", [AGENT_REL, CODEX_PROMPT_REL, AGENT_REL + ".bak"])
 def test_managed_file_symlink_is_not_replaced(ws, sources, tmp_path, rel):
     target = _foreign_dir(tmp_path) / "file.md"
     target.write_text("someone else's", encoding="utf-8")
     (ws / rel).parent.mkdir(parents=True, exist_ok=True)
     (ws / rel).symlink_to(target)
-    _style_source(sources)
+    _prompt_source(sources)
 
     report = _deploy_sp(ws, sources)
 
     assert (ws / rel).is_symlink()
     assert target.read_text(encoding="utf-8") == "someone else's"
     assert report["errors"] == [_symlink_error(rel)]
-    # Codex is pointed at the Claude copy only when that copy was written.
-    assert (CODEX_REL in report["deployed"]["system_prompt_written"]) is (rel == KIMI_REL)
+    # A client's key is set only when its prompt file was written.
+    written = report["deployed"]["system_prompt_written"]
+    assert (SETTINGS_REL in written) is (rel == CODEX_PROMPT_REL)
+    assert (CODEX_REL in written) is (rel != CODEX_PROMPT_REL)
 
 
 @pytest.mark.parametrize("rel", [SETTINGS_REL, CODEX_REL])
 def test_shared_config_symlink_is_neither_edited_nor_removed(ws, sources, tmp_path, rel):
     target = _foreign_dir(tmp_path) / "config"
-    original = '{"outputStyle": "game-master"}' if rel == SETTINGS_REL else (
-        f'model_instructions_file = "x"  # {GENERATED_BANNER} (system_prompt)\n'
+    original = '{"agent": "game-master"}' if rel == SETTINGS_REL else (
+        'model_instructions_file = "duet-instructions.md"\n'
     )
     target.write_text(original, encoding="utf-8")
     (ws / rel).parent.mkdir(parents=True, exist_ok=True)
     (ws / rel).symlink_to(target)
-    _style_source(sources)
+    _prompt_source(sources)
 
     for report in (_deploy_sp(ws, sources), _withdraw_sp(ws, sources)):
         assert (ws / rel).is_symlink()
@@ -1252,17 +1779,17 @@ def test_shared_config_symlink_is_neither_edited_nor_removed(ws, sources, tmp_pa
         assert _symlink_error(rel) in report["errors"]
 
 
-def test_kimi_withdrawal_does_not_remove_symlinked_agent(ws, sources, tmp_path):
-    foreign = _foreign_dir(tmp_path) / "agent.md"
-    foreign.write_text(f"<!-- {GENERATED_BANNER} -->", encoding="utf-8")
-    (ws / KIMI_REL).parent.mkdir(parents=True)
-    (ws / KIMI_REL).symlink_to(foreign)
+def test_codex_withdrawal_does_not_remove_symlinked_instructions(ws, sources, tmp_path):
+    foreign = _foreign_dir(tmp_path) / "instructions.md"
+    foreign.write_text(BANNER_LINE, encoding="utf-8")
+    (ws / CODEX_PROMPT_REL).parent.mkdir(parents=True)
+    (ws / CODEX_PROMPT_REL).symlink_to(foreign)
 
     report = _withdraw_sp(ws, sources)
 
-    assert (ws / KIMI_REL).is_symlink()
+    assert (ws / CODEX_PROMPT_REL).is_symlink()
     assert report["deployed"]["system_prompt_withdrawn"] == []
-    assert report["errors"] == [_symlink_error(KIMI_REL)]
+    assert report["errors"] == [_symlink_error(CODEX_PROMPT_REL)]
 
 
 def test_skills_symlinked_target_root_is_left_alone(ws, sources, tmp_path):
@@ -1354,7 +1881,7 @@ def test_mirror_leaves_symlinks_inside_a_deployed_skill(ws, sources, tmp_path):
     assert (out / "SKILL.md").is_file()
 
 
-@pytest.mark.parametrize("rel", [STYLE_REL, KIMI_REL, AGY_REL])
+@pytest.mark.parametrize("rel", [AGENT_REL, CODEX_PROMPT_REL, AGY_REL])
 def test_managed_write_does_not_follow_a_symlinked_tmp_name(ws, sources, tmp_path, rel):
     # A fixed `<name>.tmp` beside the target once stood in for the temp file:
     # the write went through the link, and the link took the target's place.
@@ -1364,7 +1891,7 @@ def test_managed_write_does_not_follow_a_symlinked_tmp_name(ws, sources, tmp_pat
     tmp_link = ws / (rel + ".tmp")
     tmp_link.parent.mkdir(parents=True, exist_ok=True)
     tmp_link.symlink_to(outside)
-    _style_source(sources)
+    _prompt_source(sources)
 
     _deploy_sp(ws, sources)
 

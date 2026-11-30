@@ -56,6 +56,13 @@ export interface SkippedAgent {
     reason: string;
 }
 
+/**
+ * The field with which Duet marks an agent that a renamed or withdrawn prompt
+ * left behind (backend, `services/deploy_instructions.py`). The file stays for
+ * the chats that already run the agent, so no new chat is offered with it.
+ */
+const RETIRED_FIELD = 'duet-retired';
+
 /** The largest agent file Claude Code reads; a larger one it skips. It reads the file whole. */
 export const AGENT_FILE_MAX_BYTES = 1024 * 1024;
 
@@ -289,6 +296,9 @@ export function agentOf(file: string, text: string): Agent | SkippedAgent {
     const claude = claudeAgentProblem(fields);
     if (claude) {
         return { file, reason: `Claude Code does not load it: ${claude}` };
+    }
+    if (RETIRED_FIELD in fields) {
+        return { file, reason: `Duet retired it: ${RETIRED_FIELD} is in its frontmatter` };
     }
     const name = fields.name as string;
     const problem = agentNameProblem(name);

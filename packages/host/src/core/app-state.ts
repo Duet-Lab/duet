@@ -8,12 +8,7 @@
  * - Не зависят от Electron
  */
 import { existsSync } from 'fs'
-import {
-  readConfig,
-  readDoNotDeployGlobalPrompts,
-  readMachineConfig,
-  readUserNameState
-} from './config'
+import { readConfig, readMachineConfig, readUserNameState } from './config'
 import type { AppState, DeployChannel } from '../shared/types'
 
 // Re-export types for existing importers (source of truth: shared/types.ts)
@@ -38,8 +33,7 @@ export const checkAppState = (): AppState => {
     duetConfigPath: config.duetConfigPath ?? null,
     machine: config.machine ?? null,
     userName: user.name,
-    userNameError: user.error,
-    doNotDeployGlobalPrompts: readDoNotDeployGlobalPrompts()
+    userNameError: user.error
   }
 
   // Все 3 поля обязательны
@@ -96,7 +90,6 @@ export const createInitialState = (): AppState => ({
   machine: null,
   userName: 'Human',
   userNameError: null,
-  doNotDeployGlobalPrompts: true,
   pathExists: false,
   deployChannel: 'prod',
   pythonPath: null,

@@ -14,8 +14,7 @@ import {
   setMachineConfigKey,
   ensureConfigDefaults,
   isValidMachineName,
-  saveUserName,
-  saveDoNotDeployGlobalPrompts
+  saveUserName
 } from '../core/config'
 import {
   resolveDeployStatus,
@@ -250,17 +249,6 @@ export const setupIpcHandlers = (context: IpcHandlersContext): void => {
     return context.getAppState()
   })
 
-  // Saves the option only; clients change on the next configure: "Настроить все", the
-  // configure after a backend deploy, or the startup one.
-  ipcMain.handle('config:set-do-not-deploy-global-prompts', (_event, value: unknown) => {
-    const critical = context.getMigrationStatus().critical
-    if (critical)
-      throw new Error(`Cannot save Do Not Deploy Global Prompts: ${critical.description}`)
-    saveDoNotDeployGlobalPrompts(value)
-    context.updateAppState()
-    return context.getAppState()
-  })
-
   // Открыть путь в Finder/Explorer
   ipcMain.handle('shell:open-path', async (_event, path: string) => {
     const error = await shell.openPath(path)
@@ -377,12 +365,12 @@ export const setupIpcHandlers = (context: IpcHandlersContext): void => {
         }
       )
       if (proc) monitorBackendProcess(proc, state.duetDataPath)
-      // Re-merge + re-deploy agents from the freshly deployed platform bundle, so
-      // duet.md never goes stale after a backend upgrade. Needs the
-      // backend running (merge is an HTTP call) — skip if it didn't start.
+      // Connect the AI clients to the deployed backend's MCP server, including clients
+      // installed since the last configure. Skip if the backend didn't start: there is
+      // no server to connect to.
       if (proc) {
         try {
-          await context.agents.configureAgents(state.duetDataPath, port)
+          context.agents.configureAgents(state.duetDataPath, port)
         } catch (e) {
           sendDeployLog(
             `Конфигурация агентов после деплоя не удалась: ${e instanceof Error ? e.message : String(e)}`
@@ -492,11 +480,11 @@ export const setupIpcHandlers = (context: IpcHandlersContext): void => {
     return context.agents.getAgents()
   })
 
-  ipcMain.handle('agents:configure', async () => {
+  ipcMain.handle('agents:configure', (): AgentInfo[] => {
     const state = context.getAppState()
     if (!state.duetDataPath) return []
     const port = readPort()
-    const result = await context.agents.configureAgents(state.duetDataPath, port)
+    const result = context.agents.configureAgents(state.duetDataPath, port)
     context.updateAppState()
     return result
   })

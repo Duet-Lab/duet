@@ -49,6 +49,9 @@ class Manifest:
     description: str | None = None
     skills: list[str] | None = None
     system_prompt: str | None = None
+    # `mcp_servers` as written: the deploy checks the entries, so that one bad
+    # server doesn't take the workspace out of the registry.
+    mcp_servers: dict | None = None
     # `ticket-code` as written: a code (`DUE`), `inherit`, or None.
     ticket_code: str | None = None
 
@@ -242,6 +245,14 @@ def read_manifest(
     if not ok:
         return None
 
+    mcp_servers = data.get("mcp_servers")
+    if mcp_servers is not None and not isinstance(mcp_servers, dict):
+        _record_invalid(
+            errors, manifest_path, folder,
+            f"`mcp_servers` must be an object when present, got {type(mcp_servers).__name__}",
+        )
+        return None
+
     fields = _read_index_fields(Path(folder), errors)
     if fields is None:
         return None
@@ -259,6 +270,7 @@ def read_manifest(
         description=description,
         skills=skills,
         system_prompt=system_prompt,
+        mcp_servers=mcp_servers,
         ticket_code=ticket_code,
         deploy_mode="agent" if has_agent and not legacy else "legacy",
         agent=data.get("agent") if not legacy else None,

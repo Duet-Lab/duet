@@ -6,7 +6,6 @@ const inputs = (overrides: Partial<AgentInputs> = {}): AgentInputs => ({
   duetDataPath: '/data',
   port: 19680,
   version: '0.1.28',
-  doNotDeployGlobalPrompts: true,
   ...overrides
 })
 
@@ -29,8 +28,7 @@ describe('agent status store', () => {
   it.each([
     ['port', { port: 19681 }],
     ['backend VERSION', { version: '0.1.29' }],
-    ['DuetData path', { duetDataPath: '/other' }],
-    ['Do Not Deploy Global Prompts option', { doNotDeployGlobalPrompts: false }]
+    ['DuetData path', { duetDataPath: '/other' }]
   ])('detects again when the %s changes', (_name, change) => {
     const detect = vi.fn(() => agent('configured'))
     const store = createAgentStatusStore(detect)
@@ -38,11 +36,7 @@ describe('agent status store', () => {
     store.ensureFresh(inputs(change))
     expect(detect).toHaveBeenCalledTimes(2)
     const next = inputs(change)
-    expect(detect).toHaveBeenLastCalledWith(
-      next.duetDataPath,
-      next.port,
-      next.doNotDeployGlobalPrompts
-    )
+    expect(detect).toHaveBeenLastCalledWith(next.duetDataPath, next.port)
   })
 
   it('refresh detects even when the inputs are unchanged', () => {
@@ -53,7 +47,7 @@ describe('agent status store', () => {
     expect(detect).toHaveBeenCalledTimes(2)
   })
 
-  it('keeps a configure result for the inputs it started with, without detecting', () => {
+  it('keeps a configure result that ran with the current inputs, without detecting', () => {
     const detect = vi.fn(() => agent('needs_setup'))
     const store = createAgentStatusStore(detect)
     store.record(inputs(), agent('configured'), inputs())
@@ -63,21 +57,20 @@ describe('agent status store', () => {
     expect(detect).not.toHaveBeenCalled()
   })
 
-  it('marks a configure result stale when the inputs changed while it ran', () => {
+  it('marks a configure result stale when it ran with other inputs', () => {
     const detect = vi.fn(() => agent('needs_setup'))
     const store = createAgentStatusStore(detect)
-    const before = inputs()
-    const after = inputs({ duetDataPath: '/other' })
+    const current = inputs({ duetDataPath: '/other' })
 
-    store.record(before, agent('configured'), after)
-    store.ensureFresh(after)
-    store.ensureFresh(after)
+    store.record(inputs(), agent('configured'), current)
+    store.ensureFresh(current)
+    store.ensureFresh(current)
     expect(detect).toHaveBeenCalledOnce()
-    expect(detect).toHaveBeenCalledWith('/other', 19680, true)
+    expect(detect).toHaveBeenCalledWith('/other', 19680)
     expect(store.get()).toEqual(agent('needs_setup'))
   })
 
-  it('marks a configure result stale when Host stopped being ready while it ran', () => {
+  it('marks a configure result stale when Host is not ready', () => {
     const detect = vi.fn(() => agent('needs_setup'))
     const store = createAgentStatusStore(detect)
     store.ensureFresh(inputs())

@@ -332,6 +332,35 @@ class TestDeployFieldsValidation:
         assert errors[0]["reason_code"] == "invalid_manifest"
         assert "system_prompt" in errors[0]["description"]
 
+    @pytest.mark.parametrize("value", [{}, {"stardew": {"url": "http://localhost:24842"}}, {"x": 1}])
+    def test_mcp_servers_object_is_kept_as_written(self, tmp_path: Path, value) -> None:
+        _write(tmp_path, {"version": 4, "name": "X", "mcp_servers": value})
+        errors: list[dict] = []
+        manifest = read_manifest(tmp_path, errors=errors)
+        assert errors == []
+        assert manifest.mcp_servers == value
+
+    def test_mcp_servers_null_is_the_same_as_absent(self, tmp_path: Path) -> None:
+        _write(tmp_path, {"version": 4, "name": "X", "mcp_servers": None})
+        assert read_manifest(tmp_path).mcp_servers is None
+
+    @pytest.mark.parametrize("value", [[], "http://localhost:24842", 1, False])
+    def test_mcp_servers_of_another_type(self, tmp_path: Path, value) -> None:
+        _write(tmp_path, {"version": 4, "name": "X", "mcp_servers": value})
+        errors: list[dict] = []
+        assert read_manifest(tmp_path, errors=errors) is None
+        assert [e["reason_code"] for e in errors] == ["invalid_manifest"]
+        assert "mcp_servers" in errors[0]["description"]
+
+    @pytest.mark.parametrize("declared, mode", [
+        ({}, "legacy"),
+        ({"agent": {}}, "agent"),
+        ({"agent": {}, "skills": []}, "legacy"),
+    ])
+    def test_mcp_servers_does_not_select_the_deploy_mode(self, tmp_path: Path, declared, mode) -> None:
+        _write(tmp_path, {"version": 4, "name": "X", "mcp_servers": {}, **declared})
+        assert read_manifest(tmp_path).deploy_mode == mode
+
     def test_system_prompt_empty_string(self, tmp_path: Path) -> None:
         _write(tmp_path, {"version": 4, "name": "X", "system_prompt": "  "})
         errors: list[dict] = []

@@ -6,7 +6,7 @@ import { FileSystem } from '../fs';
  * request into the launches folder of the window's workspace, then opens a new
  * Claude chat tab; the Duet wrapper that the Claude extension runs for that tab
  * takes the request and adds `--agent <name>` to the launch. The plain chat of the
- * card («Обычный чат без агента») publishes a request with no `agent:` line the same
+ * card («Обычный чат») publishes a request with no `agent:` line the same
  * way: its tab's wrapper takes it, launches `claude` unchanged and answers
  * `result: no-agent`, so the plain tab never takes the request of a tile pressed
  * right after it.

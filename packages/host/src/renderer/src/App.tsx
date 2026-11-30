@@ -213,12 +213,7 @@ function App(): React.JSX.Element {
       case 'workspaces':
         return <WorkspacesPage appState={appState} onStatusChange={statusCallbacks.workspaces} />
       case 'agents':
-        return (
-          <WizardAgentsPage
-            agents={cachedAgents}
-            doNotDeployGlobalPrompts={appState.doNotDeployGlobalPrompts}
-          />
-        )
+        return <WizardAgentsPage agents={cachedAgents} />
       case 'app:duet-backend': {
         const app = BUILTIN_APPS.find((a) => a.id === 'duet-backend')!
         return (

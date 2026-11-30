@@ -307,7 +307,7 @@ export class AgentCard {
     }
 
     /**
-     * «Обычный чат без агента»: a new Claude chat tab with the default agent.
+     * «Обычный чат»: a new Claude chat tab with the default agent.
      * Not while the card opens a chat. When the wrapper is ready it is a
      * launch like a tile's, with a request that names no agent: the request
      * is published, the tab opened, and the card held until the wrapper's

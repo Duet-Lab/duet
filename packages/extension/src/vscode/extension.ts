@@ -156,7 +156,7 @@ export async function activate(context: vscode.ExtensionContext) {
             vscode.commands.registerCommand('duet.selectNode', () => {})
         );
 
-        // Deploy the instruction components (skills / system_prompt) of the window's
+        // Deploy the instruction components (skills / system_prompt / mcp_servers) of the window's
         // workspace — its first folder — into its Drive folder. Fire-and-forget and
         // debounced: activation, workspace-folder changes and `duet.refresh` can fire
         // near-together; the backend is also idempotent + serialized per workspace.

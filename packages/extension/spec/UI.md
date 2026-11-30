@@ -384,7 +384,7 @@ Claude
 │ 🦉  Socrates              │ │ aristotle                 │
 │     Asks questions until… │ │ Sorts things into kinds   │
 └──────────────────────────┘ └──────────────────────────┘
-Обычный чат без агента
+Обычный чат
 
 ПОСЛЕДНИЕ СЕССИИ
 Открытие чатов Claude из истории пока не подключено.
@@ -399,7 +399,7 @@ Claude
 | Grid | Two columns; one when the card is narrower than two tiles of 180 px (the grid follows the card's own width, not the window's) |
 | Order | By name, without regard to case; names that differ only in case by the name |
 | Keyboard | Tiles and links are buttons: Tab reaches them, Enter and Space press them; the focus stays where it was when the card is redrawn |
-| «Обычный чат без агента» | A link under the grid: a new Claude chat tab with the default agent. Shown in every state of the card, the empty ones too. Disabled while a tile waits — a new tab then would take that tile's agent. When the wrapper is ready it is a launch like a tile's, with a request that names no agent ([A press of the plain chat](#a-press-of-the-plain-chat)); when it is not, the tab just opens. Either way, while its own tab opens the tiles are disabled and the link keeps focus but does nothing, and shows a spinner and «Открываю…» after its text. A chooser closed and opened again meanwhile shows the same |
+| «Обычный чат» | A link under the grid: a new Claude chat tab with the default agent. Shown in every state of the card, the empty ones too. Disabled while a tile waits — a new tab then would take that tile's agent. When the wrapper is ready it is a launch like a tile's, with a request that names no agent ([A press of the plain chat](#a-press-of-the-plain-chat)); when it is not, the tab just opens. Either way, while its own tab opens the tiles are disabled and the link keeps focus but does nothing, and shows a spinner and «Открываю…» after its text. A chooser closed and opened again meanwhile shows the same |
 | Empty | One line instead of the grid, first match wins: the window problem («Расширение Claude Code не установлено или выключено — без него Duet не откроет чат с агентом», «Окно удалённое — обёртка Duet работает только в локальном окне»), «Окно не открыто на воркспейсе Duet», «В воркспейсе нет агентов», or why the wrapper is not ready («Обёртка Duet не установлена — разверните бэкенд в Duet Host», «Обёртка Duet другой версии: …», «Настройка claudeCode.claudeProcessWrapper пуста, а записать в неё путь к обёртке Duet не удалось», «В claudeCode.claudeProcessWrapper указана другая программа — Duet не может выбрать агента», «Не удалось проверить обёртку Duet: …»). The problems are in the warning colour, the two others muted. Before the first read: «Загружаем агентов…» |
 | Follows the disk | The card is read again when a file below `.claude/agents/` changes, when the window's folders, the extensions or the wrapper's readiness change, and on «Обновить». The readiness is checked again when `claudeCode.claudeProcessWrapper` changes and on «Обновить»: a fixed setting brings the tiles back, a broken one hides them with its reason, with no reload |
 | Disabled | While a Codex action runs, like every other action of the page |

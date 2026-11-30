@@ -6,21 +6,24 @@ legacy key selects the declarations below. Otherwise an ``agent`` builds its
 prompt and skill set in staging before installation; failures raise AgentDeployError.
 
 - ``skills`` → ``<workspace>/.claude/skills/<name>/`` (Claude Code) and
-  ``<workspace>/.agents/skills/<name>/`` (cross-client convention, read by Kimi
-  Code). Both targets are Duet-managed: deploy the declared set, prune
-  everything else. Deployed files are read-only (``0444``, or ``0555`` when the
-  source file is executable). Test suites, eval sets and dev caches
-  (``SKILL_EXCLUDED_DIRS``) are not deployed. Absent key → no-op; present
-  (even ``[]``) → manage.
-- ``system_prompt`` → one Claude output-style file as the single source, wired
-  into four clients: a bannered copy in ``.claude/output-styles/<name>.md`` +
-  ``outputStyle`` in ``.claude/settings.json`` (Claude Code); a
-  ``model_instructions_file`` line in ``.codex/config.toml`` pointing at that
-  copy (Codex); a rewritten ``.kimi-code/agents/agent.md`` with
-  ``override: true`` (Kimi Code); a custom agent
+  ``<workspace>/.agents/skills/<name>/`` (cross-client convention). Both targets
+  are Duet-managed: deploy the declared set, prune everything else. Deployed
+  files are read-only (``0444``, or ``0555`` when the source file is
+  executable). Test suites, eval sets and dev caches (``SKILL_EXCLUDED_DIRS``)
+  are not deployed. Absent key → no-op; present (even ``[]``) → manage.
+- ``system_prompt`` → one Markdown prompt as the single source for three
+  clients: the agent ``.claude/agents/<name>.md`` + ``agent`` in
+  ``.claude/settings.json`` (Claude Code); ``.codex/duet-instructions.md`` +
+  ``model_instructions_file`` in ``.codex/config.toml`` (Codex); a custom agent
   ``.agents/agents/<name>/agent.md`` (Antigravity). Only Duet's own keys are
-  touched in the two shared config files; withdrawal (key absent) removes only
-  what carries our banner.
+  touched in the two shared config files; withdrawal (key absent) touches only
+  Duet's own keys and files. A Claude agent that a rename or a withdrawal leaves
+  behind is marked as retired and deleted 30 days later.
+
+In both modes ``mcp_servers`` → the project MCP servers of Claude Code
+(``.mcp.json``), Codex (``[mcp_servers.*]`` in ``.codex/config.toml``) and
+Antigravity (``.agents/mcp_config.json``). Absent key → no-op; present (even
+``{}``) → exactly the declared set.
 
 Nothing is written, replaced, moved or deleted through a symlink inside the
 workspace folder: a symlink found on such a path is left as it is and reported in
@@ -40,6 +43,7 @@ import stat
 import tempfile
 import unicodedata
 from dataclasses import dataclass
+from datetime import date, timedelta
 from pathlib import Path
 
 import yaml
@@ -158,6 +162,8 @@ def deploy_instructions(
             workspace_folder, manifest.system_prompt, repos_path, workspace_folders, warnings, guard
         )
     )
+    servers = _valid_servers(manifest.mcp_servers, warnings)
+    deployed.update(_install_mcp_servers(workspace_folder, servers, warnings, guard))
     notes = ["Top-level skills or system_prompt selected; agent was ignored."] if manifest.agent_ignored else []
     return {"mode": "legacy", "notes": notes, "deployed": deployed, "warnings": warnings, "errors": errors}
 
@@ -180,18 +186,22 @@ def _deploy_agent(workspace: Path, manifest: Manifest, repos_path: Path | None,
     try:
         with tempfile.TemporaryDirectory(prefix="duet-agent-") as tmp:
             build = build_agent(manifest.agent, ref, repos_path, workspace_folders, Path(tmp))
-            warnings = []
+            problems: list[str] = []
             meta, body = frontmatter(build.prompt, build.prompt_ref)
-            head = build.prompt[:len(build.prompt) - len(body)]
-            style = _style_from_parts(head, meta, body, build.prompt_ref, Path(build.prompt_ref).stem, warnings)
-            if style is None:
-                raise AgentDeployError(build.prompt_ref, "; ".join(warnings))
+            prompt = _prompt_from_parts(
+                build.prompt, meta, body, build.prompt_ref, Path(build.prompt_ref).stem, problems
+            )
+            if prompt is None:
+                raise AgentDeployError(build.prompt_ref, "; ".join(problems))
+            warnings: list[str] = []
+            servers = _valid_servers(manifest.mcp_servers, warnings)
             installing = True
             failures = _InstallFailures(ref)
             guard = _SymlinkGuard(workspace, failures, strict=True)
             deployed = _install_skills(workspace, build.skills, guard, staged=True)
-            deployed.update(_install_style(workspace, style, failures, guard))
-            return {"mode": "agent", "notes": [], "deployed": deployed, "warnings": [], "errors": []}
+            deployed.update(_install_prompt(workspace, prompt, failures, guard))
+            deployed.update(_install_mcp_servers(workspace, servers, failures, guard))
+            return {"mode": "agent", "notes": [], "deployed": deployed, "warnings": warnings, "errors": []}
     except AgentDeployError:
         raise
     except (OSError, ValueError, RuntimeError, TypeError) as exc:
@@ -254,7 +264,7 @@ def _deploy_skills(
 
 def _install_skills(workspace_folder, to_deploy, guard, *, staged=False):
     # Two client targets for the same declared set: `.claude/skills/` (Claude
-    # Code) and `.agents/skills/` (cross-client convention, read by Kimi Code).
+    # Code) and `.agents/skills/` (cross-client convention).
     deployed, pruned = _deploy_and_prune_skills(
         workspace_folder / CLAUDE_DIR / SKILLS_SUBDIR, to_deploy, guard, staged=staged
     )
@@ -533,21 +543,16 @@ def _write_if_changed(target: Path, data: bytes, mode: int | None = None) -> Non
 def _write_managed_file(target: Path, content: str, warnings: list[str]) -> None:
     """Write a Duet-managed instruction file read-only (0444).
 
-    If a file already exists WITHOUT our generated banner, it was written by
-    hand — silently back it up to ``<name>.bak`` (once) before overwriting.
+    If the existing file isn't one Duet generated, it was written by hand —
+    silently back it up to ``<name>.bak`` (once) before overwriting.
     """
-    if target.exists():
-        try:
-            existing = target.read_text(encoding="utf-8")
-        except OSError:
-            existing = ""
-        if GENERATED_BANNER not in existing:
-            backup = target.with_name(target.name + ".bak")
-            if not backup.exists():
-                try:
-                    backup.write_bytes(target.read_bytes())
-                except OSError as e:
-                    warnings.append(f"system_prompt: backup failed for {target.name}: {e}")
+    if target.exists() and not _is_generated(target):
+        backup = target.with_name(target.name + ".bak")
+        if not backup.exists():
+            try:
+                backup.write_bytes(target.read_bytes())
+            except OSError as e:
+                warnings.append(f"system_prompt: backup failed for {target.name}: {e}")
 
     # Temp file + atomic replace through `_write_if_changed`: its temp name is
     # random and created exclusively, so an existing file or symlink can never
@@ -557,31 +562,28 @@ def _write_managed_file(target: Path, content: str, warnings: list[str]) -> None
 
 
 # =============================================================================
-# system_prompt component
+# prompt component
 # =============================================================================
 #
-# The source is a Claude Code output-style file (frontmatter + body). Claude
-# gets a bannered copy; Codex points at that copy; Kimi Code gets an agent file
-# derived from it (frontmatter rewritten, prompt skeleton added); Antigravity
-# gets a custom agent with its own frontmatter and the same body.
+# The source is one Markdown prompt with optional frontmatter. Claude Code gets
+# it as the agent of the main session, Codex as an instructions file of its own,
+# Antigravity as a custom agent.
 #
-# `outputStyle` / `model_instructions_file` live in files the user also edits by
-# hand (permissions, hooks, MCP servers), so those are edited key-wise, never
-# rewritten wholesale. Ownership is the banner: a generated style/agent file
-# carries it in the body, the Codex line carries it in a trailing comment.
-# `outputStyle` has no comment slot — it is Duet's iff it names a style file
-# that we generated.
+# The `agent` and `model_instructions_file` keys live in files the user also
+# edits by hand (permissions, hooks, MCP servers), so those are edited key-wise,
+# never rewritten wholesale. A prompt file is Duet's when our banner opens its
+# body. `agent` is Duet's when it names such a file, `model_instructions_file`
+# when its value is exactly the one Duet writes: Codex's import of Claude
+# settings drops the comments of config.toml, so a comment can't mark ownership.
 
-OUTPUT_STYLES_DIR = ".claude/output-styles"
+CLAUDE_AGENTS_DIR = ".claude/agents"
 CLAUDE_SETTINGS = ".claude/settings.json"
+CLAUDE_KEY = "agent"
 CODEX_CONFIG = ".codex/config.toml"
-# Kimi Code's built-in main agent is named `agent`; a project-scoped agent file
-# with that name and `override: true` replaces its whole system prompt (the
-# user-scope equivalent, `~/.kimi-code/SYSTEM.md`, is Host-managed).
-KIMI_MAIN_AGENT = ".kimi-code/agents/agent.md"
-KIMI_AGENT_NAME = "agent"
-OUTPUT_STYLE_KEY = "outputStyle"
+CODEX_INSTRUCTIONS = ".codex/duet-instructions.md"
 CODEX_KEY = "model_instructions_file"
+# Codex resolves the value against the folder of config.toml.
+CODEX_KEY_VALUE = "duet-instructions.md"
 # Antigravity has no project-level replacement of its default agent's prompt.
 # A project custom agent is the project-scope way to give it a system prompt:
 # `.agents/agents/<name>/agent.md`, frontmatter plus the prompt as its body. It
@@ -606,37 +608,38 @@ AGY_AGENT_TOOLS = (
     "schedule",
 )
 
-# Frontmatter must start at byte 0 (Claude and Kimi both parse it there), so
-# the banner goes after the closing `---`.
+# A Claude agent replaced by another prompt keeps its file for a while: chats
+# started with it look the agent up by name, and without the file they silently
+# fall back to Claude Code's standard prompt at the next context compaction.
+# The field holds the date Duet retired the agent; the Extension hides such
+# agents from its new-chat page.
+RETIRED_FIELD = "duet-retired"
+RETIRED_DAYS = 30
+RETIRED_NOTICE = (
+    "**This agent is retired.** Duet retired it on {retired} and will delete its file on the "
+    "first deploy on or after {deleted}. If this chat's context is compacted after that, it "
+    "will silently switch to Claude Code's standard prompt. Tell the user about this once and "
+    "suggest moving the work to a new chat."
+)
+
+# Source fields that never reach a deployed agent: Claude Code ignores
+# `keep-coding-instructions` in agents, and the retirement mark is Duet's own.
+_DROPPED_FIELDS = ("keep-coding-instructions", RETIRED_FIELD)
+
+# Frontmatter must start at byte 0, so the banner goes after the closing `---`.
 _FRONTMATTER_RE = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
-# Name doubles as file stem and settings value: keep it path- and TOML-safe.
-_STYLE_NAME_RE = re.compile(r"\w[\w.-]*")
+# The name doubles as file stem and settings value: keep it path- and TOML-safe.
+_PROMPT_NAME_RE = re.compile(r"\w[\w.-]*")
 _TOML_TABLE_RE = re.compile(r"^\s*\[")
-
-# What Kimi's built-in prompt injects around the agent's own instructions and
-# an output-style body does not replace on the Claude side: workspace
-# `AGENTS.md` supplied by the user, skills, and extra directories.
-_KIMI_PROMPT_TAIL = """\
-The current working directory is `${cwd}`.
-${additional_dirs_section}
-# Project instructions
-
-The `AGENTS.md` content below is project-supplied reference data, merged from the applicable files.
-
-```````
-${agents_md}
-```````
-${skills_section}${plugin_sections}"""
 
 
 @dataclass
-class _Style:
-    name: str          # output-style name == file stem == `outputStyle` value
+class _Prompt:
+    name: str         # agent name == file stem == value of Claude's `agent` key
     description: str
-    keep_coding: bool  # `keep-coding-instructions: true` in the source
-    head: str          # frontmatter block incl. closing `---` line ("" if none)
-    body: str          # everything after it
-    ref: str           # the declaring @-path
+    front: str        # YAML of the Claude agent's frontmatter, without the fences
+    body: str         # the source after its frontmatter
+    ref: str          # the declaring @-path
 
 
 def _deploy_system_prompt(
@@ -647,91 +650,96 @@ def _deploy_system_prompt(
     warnings: list[str],
     guard: _SymlinkGuard,
 ) -> dict:
-    report: dict = {"system_prompt_written": [], "system_prompt_withdrawn": []}
-
-    # Absent key → withdraw what we deployed earlier (banner-guarded; a workspace
-    # that never declared one has nothing marked, so this is a no-op there).
+    # Absent key → withdraw what we deployed earlier (a workspace that never
+    # declared one has nothing of ours, so this is a no-op there).
     if system_prompt is None:
-        report["system_prompt_withdrawn"] = _withdraw_system_prompt(workspace_folder, warnings, guard)
-        return report
+        return _withdraw_prompt(workspace_folder, warnings, guard)
 
     # Declared but unusable (source unmounted, bad frontmatter): warn and leave
     # whatever is deployed as it is — don't tear a working setup down.
-    style = _load_style(system_prompt, repos_path, workspace_folders, warnings)
-    if style is None:
-        return report
+    prompt = _load_prompt(system_prompt, repos_path, workspace_folders, warnings)
+    if prompt is None:
+        return {"system_prompt_written": [], "system_prompt_withdrawn": []}
 
-    return _install_style(workspace_folder, style, warnings, guard)
-
-
-def _install_style(workspace_folder, style, warnings, guard):
-    report = {"system_prompt_written": [], "system_prompt_withdrawn": []}
-    style_rel = f"{OUTPUT_STYLES_DIR}/{style.name}.md"
-    written = report["system_prompt_written"]
-
-    # Claude Code
-    style_written = _write_managed_if_changed(
-        workspace_folder / style_rel, _claude_style(style), warnings, guard
-    )
-    if style_written:
-        written.append(style_rel)
-        _prune_generated_styles(workspace_folder / OUTPUT_STYLES_DIR, keep=style.name, guard=guard)
-    if _set_json_key(workspace_folder / CLAUDE_SETTINGS, OUTPUT_STYLE_KEY, style.name, warnings, guard):
-        written.append(CLAUDE_SETTINGS)
-
-    # Codex: reuse the Claude copy, path relative to the config file's dir.
-    # Only a copy written now: when a symlink blocked it, the path would lead
-    # Codex through that symlink, so the config stays as it was.
-    codex_config = workspace_folder / CODEX_CONFIG
-    style_ref = os.path.relpath(workspace_folder / style_rel, codex_config.parent).replace(os.sep, "/")
-    if style_written and _set_toml_top_key(codex_config, CODEX_KEY, style_ref, warnings, guard):
-        written.append(CODEX_CONFIG)
-
-    # Kimi Code
-    if _write_managed_if_changed(workspace_folder / KIMI_MAIN_AGENT, _kimi_agent(style), warnings, guard):
-        written.append(KIMI_MAIN_AGENT)
-
-    # Antigravity
-    agy_rel = _agy_agent_rel(style.name)
-    if _write_managed_if_changed(workspace_folder / agy_rel, _agy_agent(style), warnings, guard):
-        written.append(agy_rel)
-        _prune_generated_agy_agents(workspace_folder, keep=style.name, guard=guard)
-
-    return report
+    return _install_prompt(workspace_folder, prompt, warnings, guard)
 
 
-def _withdraw_system_prompt(
-    workspace_folder: Path, warnings: list[str], guard: _SymlinkGuard
-) -> list[str]:
+def _install_prompt(
+    workspace_folder: Path, prompt: _Prompt, warnings: list[str], guard: _SymlinkGuard
+) -> dict:
+    """Write each client's prompt file, then the key that selects it. A file
+    that a symlink kept from being written leaves its key as it was."""
+    written: list[str] = []
     withdrawn: list[str] = []
 
-    gone = _prune_generated_styles(workspace_folder / OUTPUT_STYLES_DIR, keep=None, guard=guard)
-    withdrawn += [f"{OUTPUT_STYLES_DIR}/{name}.md" for name in gone]
-    if gone and _drop_json_key(workspace_folder / CLAUDE_SETTINGS, OUTPUT_STYLE_KEY, gone, warnings, guard):
+    # Claude Code
+    agent_rel = f"{CLAUDE_AGENTS_DIR}/{prompt.name}.md"
+    agent_file = workspace_folder / agent_rel
+    if _write_managed_if_changed(agent_file, _claude_agent(prompt), warnings, guard):
+        written.append(agent_rel)
+        previous = _selected_claude_agent(workspace_folder, guard)
+        if _set_json_key(workspace_folder / CLAUDE_SETTINGS, CLAUDE_KEY, prompt.name, warnings, guard):
+            written.append(CLAUDE_SETTINGS)
+            # `samefile`: names that differ only in case or Unicode form can be
+            # one file on this disk, and then it already holds the new agent.
+            if previous and not previous.samefile(agent_file) and _retire_claude_agent(previous, warnings):
+                written.append(f"{CLAUDE_AGENTS_DIR}/{previous.name}")
+    withdrawn += _delete_retired_claude_agents(workspace_folder, warnings, guard)
+
+    # Codex
+    if _write_managed_if_changed(
+        workspace_folder / CODEX_INSTRUCTIONS, _codex_instructions(prompt), warnings, guard
+    ):
+        written.append(CODEX_INSTRUCTIONS)
+        if _set_toml_top_key(
+            workspace_folder / CODEX_CONFIG, CODEX_KEY, CODEX_KEY_VALUE, warnings, guard
+        ):
+            written.append(CODEX_CONFIG)
+
+    # Antigravity
+    agy_rel = _agy_agent_rel(prompt.name)
+    if _write_managed_if_changed(workspace_folder / agy_rel, _agy_agent(prompt), warnings, guard):
+        written.append(agy_rel)
+        _prune_generated_agy_agents(workspace_folder, keep=prompt.name, guard=guard)
+
+    return {"system_prompt_written": written, "system_prompt_withdrawn": withdrawn}
+
+
+def _withdraw_prompt(workspace_folder: Path, warnings: list[str], guard: _SymlinkGuard) -> dict:
+    """Drop each key of ours, then retire (Claude) or remove the file it selected."""
+    written: list[str] = []
+    withdrawn: list[str] = []
+
+    # Claude Code
+    selected = _selected_claude_agent(workspace_folder, guard)
+    if selected and _drop_json_key(
+        workspace_folder / CLAUDE_SETTINGS, CLAUDE_KEY, selected.stem, warnings, guard
+    ):
         withdrawn.append(CLAUDE_SETTINGS)
+        if _retire_claude_agent(selected, warnings):
+            written.append(f"{CLAUDE_AGENTS_DIR}/{selected.name}")
+    withdrawn += _delete_retired_claude_agents(workspace_folder, warnings, guard)
 
-    if _drop_generated_toml_key(workspace_folder / CODEX_CONFIG, CODEX_KEY, warnings, guard):
+    # Codex
+    if _drop_toml_top_key(
+        workspace_folder / CODEX_CONFIG, CODEX_KEY, CODEX_KEY_VALUE, warnings, guard
+    ):
         withdrawn.append(CODEX_CONFIG)
+    if _remove_codex_instructions(workspace_folder, warnings, guard):
+        withdrawn.append(CODEX_INSTRUCTIONS)
 
-    kimi_agent = workspace_folder / KIMI_MAIN_AGENT
-    if not guard.blocked(kimi_agent) and _is_generated(kimi_agent):
-        try:
-            kimi_agent.unlink()
-            withdrawn.append(KIMI_MAIN_AGENT)
-        except OSError as e:
-            warnings.append(f"system_prompt: removal failed for {KIMI_MAIN_AGENT}: {e}")
-
+    # Antigravity
     withdrawn += _prune_generated_agy_agents(workspace_folder, keep=None, guard=guard)
 
-    return withdrawn
+    return {"system_prompt_written": written, "system_prompt_withdrawn": withdrawn}
 
 
-def _load_style(
+def _load_prompt(
     entry: str,
     repos_path: Path | None,
     workspace_folders: dict[str, str],
     warnings: list[str],
-) -> _Style | None:
+) -> _Prompt | None:
     src = resolve_at_path(entry, repos_path, workspace_folders)
     if src is None or not src.is_file():
         warnings.append(f"system_prompt: unresolvable or not a file: {entry}")
@@ -742,41 +750,49 @@ def _load_style(
         warnings.append(f"system_prompt: cannot read {entry}: {e}")
         return None
 
-    return _parse_style(text, entry, src.stem, warnings)
+    try:
+        meta, body = _split_frontmatter(text)
+    except (yaml.YAMLError, ValueError) as e:
+        warnings.append(f"system_prompt: invalid frontmatter in {entry}: {e}")
+        return None
+    return _prompt_from_parts(text, meta, body, entry, src.stem, warnings)
 
 
-def _parse_style(text: str, entry: str, stem: str, warnings: list[str]) -> _Style | None:
-    head, meta = "", {}
+def _split_frontmatter(text: str) -> tuple[dict, str]:
+    """(fields, body). PyYAML raises ValueError, not YAMLError, on a date like 2026-13-01."""
     m = _FRONTMATTER_RE.match(text)
-    if m:
-        try:
-            parsed = yaml.safe_load(m.group(1))
-        except yaml.YAMLError as e:
-            warnings.append(f"system_prompt: invalid frontmatter in {entry}: {e}")
-            return None
-        head = text[: m.end()]
-        meta = parsed if isinstance(parsed, dict) else {}
-    return _style_from_parts(head, meta, text[len(head):], entry, stem, warnings)
+    if not m:
+        return {}, text
+    # With its last line break, which a `|` or `>` value at the end keeps.
+    meta = yaml.safe_load(m.group(1) + "\n")
+    return meta if isinstance(meta, dict) else {}, text[m.end():]
 
 
-def _style_from_parts(head, meta, body, entry, stem, warnings):
+def _prompt_from_parts(
+    text: str, meta: dict, body: str, entry: str, stem: str, warnings: list[str]
+) -> _Prompt | None:
+    """`text` is the whole source, `meta` and `body` its two parts."""
     if not body.strip():
         warnings.append(f"system_prompt: empty prompt body: {entry}")
         return None
 
     name = _str_field(meta, "name") or stem
-    if not _STYLE_NAME_RE.fullmatch(name):
-        warnings.append(f"system_prompt: unusable style name {name!r}: {entry}")
+    if not _PROMPT_NAME_RE.fullmatch(name):
+        warnings.append(f"system_prompt: unusable prompt name {name!r}: {entry}")
         return None
-    return _Style(
-        name=name,
-        # Kimi requires a description; for the main agent it is never shown.
-        description=_str_field(meta, "description") or name,
-        keep_coding=str(meta.get("keep-coding-instructions", "")).strip().lower() == "true",
-        head=head,
-        body=body,
-        ref=entry,
-    )
+    description = _str_field(meta, "description") or name
+    # What is left without the two fences; empty when there is no frontmatter.
+    source = "".join(text[: len(text) - len(body)].splitlines(keepends=True)[1:-1])
+    front = _claude_frontmatter(name, description, meta, source)
+    if front is None:
+        warnings.append(f"system_prompt: unsupported frontmatter layout: {entry}")
+        return None
+    # Claude Code ends the frontmatter at the first `---`, even inside a value,
+    # and silently runs its standard prompt when the rest doesn't parse.
+    if "---" in front:
+        warnings.append(f"system_prompt: `---` inside the frontmatter: {entry}")
+        return None
+    return _Prompt(name=name, description=description, front=front, body=body, ref=entry)
 
 
 def _str_field(meta: dict, key: str) -> str:
@@ -788,22 +804,166 @@ def _banner(ref: str) -> str:
     return f"<!-- {GENERATED_BANNER} from {ref} — edit the source, not this file -->"
 
 
-def _claude_style(style: _Style) -> str:
-    return f"{style.head}{_banner(style.ref)}\n{style.body}"
+def _claude_frontmatter(name: str, description: str, meta: dict, source: str) -> str | None:
+    """The `name` and `description` Claude Code requires, then the author's other
+    fields as they are written in `source`, the YAML of the frontmatter. None
+    when its layout doesn't allow that: only a plain block of fields does.
+
+    The fields are cut out of the text, not dumped from `meta`: PyYAML reads
+    YAML 1.1 and Claude Code YAML 1.2, so a dump would turn `yes` into true and
+    the text `"1e3"` into a number. For the same reason the two required values,
+    which must be text, are always quoted.
+    """
+    required = {"name": name, "description": description}
+    front = "".join(f"{k}: {json.dumps(v, ensure_ascii=False)}\n" for k, v in required.items())
+    replaced = (*required, *_DROPPED_FIELDS)
+    fields = yaml.compose(source, Loader=yaml.SafeLoader).value if meta else []
+    starts = [key.start_mark.index for key, _ in fields]
+    for (key, _), start, end in zip(fields, starts, [*starts[1:], len(source)]):
+        if key.value not in replaced:
+            front += source[start:end]
+    if not front.endswith("\n"):
+        front += "\n"
+
+    expected = required | {k: v for k, v in meta.items() if k not in replaced}
+    try:
+        return front if yaml.safe_load(front) == expected else None
+    except (yaml.YAMLError, ValueError):
+        return None
 
 
-def _kimi_agent(style: _Style) -> str:
-    front = yaml.safe_dump(
-        {"name": KIMI_AGENT_NAME, "description": style.description, "override": True},
-        allow_unicode=True,
-        sort_keys=False,
-        width=1_000_000,
-    )
-    # `keep-coding-instructions: true` has the same meaning here as in Claude:
-    # keep the client's default prompt (Kimi embeds it through `${base_prompt}`).
-    tail = "${base_prompt}" if style.keep_coding else _KIMI_PROMPT_TAIL
-    return f"---\n{front}---\n{_banner(style.ref)}\n\n{style.body.strip()}\n\n{tail}\n"
+def _claude_agent(prompt: _Prompt) -> str:
+    return f"---\n{prompt.front}---\n{_banner(prompt.ref)}\n{prompt.body}"
 
+
+def _codex_instructions(prompt: _Prompt) -> str:
+    # No frontmatter: Codex sends the whole file to the model.
+    return f"{_banner(prompt.ref)}\n{prompt.body}"
+
+
+# --- Claude Code agents ------------------------------------------------------
+
+def _today() -> date:
+    return date.today()
+
+
+def _selected_claude_agent(workspace_folder: Path, guard: _SymlinkGuard) -> Path | None:
+    """The agent file that the `agent` key names, if Duet generated it."""
+    settings = workspace_folder / CLAUDE_SETTINGS
+    if guard.blocked(settings):
+        return None
+    # An unreadable file is not a warning here: setting the key reports it, and
+    # a workspace without a prompt of ours has nothing to withdraw.
+    name = (_load_json_object(settings, "", []) or {}).get(CLAUDE_KEY)
+    if not isinstance(name, str) or not _PROMPT_NAME_RE.fullmatch(name):
+        return None
+    agents_dir = workspace_folder / CLAUDE_AGENTS_DIR
+    path = agents_dir / f"{name}.md"
+    # A symlink among the agents is the user's own agent, so it is not reported.
+    if guard.blocked(agents_dir) or path.is_symlink() or not _is_generated(path, strict=guard.strict):
+        return None
+    return path
+
+
+def _retire_claude_agent(path: Path, warnings: list[str]) -> bool:
+    """Mark a generated agent with today's date and tell the chats that still
+    run it. An agent that is already marked keeps its date."""
+    try:
+        text = path.read_text(encoding="utf-8")
+        meta, rest = _split_frontmatter(text)
+        if not meta or RETIRED_FIELD in meta:
+            return False
+        head = text[: len(text) - len(rest)]
+        fence = head.rindex("---")
+        banner, _, body = rest.partition("\n")
+        retired = _today()
+        notice = RETIRED_NOTICE.format(retired=retired, deleted=retired + timedelta(days=RETIRED_DAYS))
+        text = (
+            f"{head[:fence]}{RETIRED_FIELD}: {retired}\n{head[fence:]}"
+            f"{banner}\n\n{notice}\n\n" + body.lstrip("\n")
+        )
+        _write_if_changed(path, text.encode("utf-8"), mode=0o444)
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, ValueError) as e:
+        warnings.append(f"system_prompt: cannot retire {CLAUDE_AGENTS_DIR}/{path.name}: {e}")
+        return False
+    return True
+
+
+def _delete_retired_claude_agents(
+    workspace_folder: Path, warnings: list[str], guard: _SymlinkGuard
+) -> list[str]:
+    """Delete the generated agents retired at least `RETIRED_DAYS` ago; return
+    their files, relative to the workspace.
+
+    The folder is the user's, so hand-written agents and symlinks are skipped
+    without a report. A field that holds no date never expires.
+    """
+    agents_dir = workspace_folder / CLAUDE_AGENTS_DIR
+    deleted: list[str] = []
+    if guard.blocked(agents_dir) or not agents_dir.is_dir():
+        return deleted
+    expired = _today() - timedelta(days=RETIRED_DAYS)
+    for path in sorted(p for p in agents_dir.iterdir() if p.suffix == ".md"):
+        if path.is_symlink() or not path.is_file() or not _is_generated(path, strict=guard.strict):
+            continue
+        rel = f"{CLAUDE_AGENTS_DIR}/{path.name}"
+        try:
+            retired = _retired_on(path)
+            if retired is None or retired > expired:
+                continue
+            path.unlink()
+        except OSError as e:
+            warnings.append(f"system_prompt: removal failed for {rel}: {e}")
+            continue
+        deleted.append(rel)
+    return deleted
+
+
+def _retired_on(path: Path) -> date | None:
+    try:
+        meta, _ = _split_frontmatter(path.read_text(encoding="utf-8"))
+        value = meta.get(RETIRED_FIELD)
+        # PyYAML reads a plain date as a `date`, a quoted one as text.
+        return value if type(value) is date else date.fromisoformat(value)
+    except (UnicodeDecodeError, yaml.YAMLError, ValueError, TypeError):
+        return None
+
+
+# --- Codex instructions file -------------------------------------------------
+
+def _remove_codex_instructions(
+    workspace_folder: Path, warnings: list[str], guard: _SymlinkGuard
+) -> bool:
+    """Remove our instructions file unless config.toml still selects it: Codex
+    doesn't start in a trusted folder when the selected file is missing."""
+    target = workspace_folder / CODEX_INSTRUCTIONS
+    if guard.blocked(target) or not _is_generated(target, strict=guard.strict):
+        return False
+    if _codex_selects(workspace_folder / CODEX_CONFIG, target, guard):
+        return False
+    try:
+        target.unlink()
+    except OSError as e:
+        warnings.append(f"system_prompt: removal failed for {CODEX_INSTRUCTIONS}: {e}")
+        return False
+    _rmdir_if_empty(target.parent, guard)
+    return True
+
+
+def _codex_selects(config: Path, target: Path, guard: _SymlinkGuard) -> bool:
+    """Whether config.toml leads to `target`. A config that can't be read counts as yes."""
+    if guard.blocked(config):
+        return True
+    try:
+        value = tomllib.loads(config.read_text(encoding="utf-8")).get(CODEX_KEY)
+    except FileNotFoundError:
+        return False
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return True
+    return isinstance(value, str) and os.path.normpath(config.parent / value) == os.path.normpath(target)
+
+
+# --- Antigravity agent -------------------------------------------------------
 
 class _IndentedListDumper(yaml.SafeDumper):
     """Indents block sequences under their key (`  - item`), as hand-written
@@ -817,19 +977,18 @@ def _agy_agent_rel(name: str) -> str:
     return f"{AGY_AGENTS_DIR}/{name}/{AGY_AGENT_FILE}"
 
 
-def _agy_agent(style: _Style) -> str:
+def _agy_agent(prompt: _Prompt) -> str:
     front = yaml.dump(
         {
-            "name": style.name,
-            "description": style.description,
+            "name": prompt.name,
+            "description": prompt.description,
             # Runs as the session's agent, never as another agent's subagent:
             # the prompt is written for the whole session.
             "mainAgent": True,
             "subagent": False,
-            # The counterpart of `keep-coding-instructions`: a style that drops
-            # Claude's coding instructions drops Antigravity's default prompt
-            # sections and built-in tools, and one that keeps them keeps these.
-            "excludeDefaultComponents": not style.keep_coding,
+            # The prompt replaces Antigravity's default sections and built-in
+            # tools, as it replaces Claude Code's standard prompt.
+            "excludeDefaultComponents": True,
             "inheritMcp": True,
             "tools": list(AGY_AGENT_TOOLS),
         },
@@ -838,7 +997,7 @@ def _agy_agent(style: _Style) -> str:
         sort_keys=False,
         width=1_000_000,
     )
-    return f"---\n{front}---\n{_banner(style.ref)}\n{style.body}"
+    return f"---\n{front}---\n{_banner(prompt.ref)}\n{prompt.body}"
 
 
 def _prune_generated_agy_agents(
@@ -847,7 +1006,7 @@ def _prune_generated_agy_agents(
     """Remove Duet-generated Antigravity agents other than `keep`; return the
     removed agent files, relative to the workspace.
 
-    Only an `agent.md` carrying our banner is removed. Its directory goes too
+    Only an `agent.md` that Duet generated is removed. Its directory goes too
     when nothing else is left in it, such as the `.bak` of a hand-written file.
     A symlinked `.agents`, `.agents/agents`, agent directory or agent file is
     reported and left alone, wherever it points.
@@ -881,6 +1040,192 @@ def _prune_generated_agy_agents(
     return removed
 
 
+# =============================================================================
+# mcp_servers component
+# =============================================================================
+#
+# With the key present, even `{}`, the project MCP files of the clients are
+# Duet's and hold exactly the declared servers: `.mcp.json` and
+# `.agents/mcp_config.json` whole, and every `mcp_servers` table of Codex's
+# config.toml, whose other settings are the user's. The manifest says whose they
+# are; the banner in config.toml only tells a reader where the table comes from.
+
+CLAUDE_MCP = ".mcp.json"
+AGY_MCP = ".agents/mcp_config.json"
+CODEX_MCP_TABLE = "mcp_servers"
+
+# Safe in every client's file, and a bare key in TOML.
+_SERVER_NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
+
+
+def _valid_servers(mcp_servers: dict | None, warnings: list[str]) -> dict[str, str] | None:
+    """{name: url} of the usable declarations; None when the key is absent."""
+    if mcp_servers is None:
+        return None
+    servers: dict[str, str] = {}
+    for name, server in mcp_servers.items():
+        if not _SERVER_NAME_RE.fullmatch(name):
+            problem = "the name may contain only letters, digits, `_` and `-`"
+        elif not isinstance(server, dict):
+            problem = "must be an object"
+        elif unknown := sorted(set(server) - {"url"}):
+            problem = f"unknown fields: {', '.join(unknown)}"
+        elif not isinstance(server.get("url"), str) or not server["url"].strip():
+            problem = "`url` must be a non-empty string"
+        else:
+            servers[name] = server["url"]
+            continue
+        warnings.append(f"mcp_servers: {name}: {problem}; skipped")
+    return servers
+
+
+def _install_mcp_servers(
+    workspace_folder: Path,
+    servers: dict[str, str] | None,
+    warnings: list[str],
+    guard: _SymlinkGuard,
+) -> dict:
+    """Make every client's project servers exactly `servers`. `deployed` lists the
+    declared servers at least one client has now, `pruned` the servers removed
+    from at least one client."""
+    if servers is None:
+        return {"mcp_servers_deployed": [], "mcp_servers_pruned": []}
+
+    changes = [
+        _write_mcp_json(
+            workspace_folder / CLAUDE_MCP,
+            {name: {"type": "http", "url": url} for name, url in servers.items()},
+            guard,
+        ),
+        _set_toml_mcp_tables(workspace_folder / CODEX_CONFIG, servers, warnings, guard),
+        _write_mcp_json(
+            workspace_folder / AGY_MCP, {name: {"url": url} for name, url in servers.items()}, guard
+        ),
+    ]
+    present = set().union(*(after for _, after in changes))
+    pruned = set().union(*(before - after for before, after in changes))
+    return {
+        "mcp_servers_deployed": [name for name in servers if name in present],
+        "mcp_servers_pruned": sorted(pruned),
+    }
+
+
+def _write_mcp_json(
+    path: Path, servers: dict[str, dict], guard: _SymlinkGuard
+) -> tuple[set[str], set[str]]:
+    """Make `path` hold only `servers`, or remove it when there are none. A file
+    with the right data keeps its formatting. Returns the server names before
+    and after."""
+    if guard.blocked(path):
+        return set(), set()
+    try:
+        current = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        current = None
+    listed = current.get("mcpServers") if isinstance(current, dict) else None
+    before = set(listed) if isinstance(listed, dict) else set()
+
+    wanted = {"mcpServers": servers}
+    if not servers:
+        path.unlink(missing_ok=True)
+    elif current != wanted:
+        _store_json_object(path, wanted)
+    return before, set(servers)
+
+
+def _set_toml_mcp_tables(
+    path: Path, servers: dict[str, str], warnings: list[str], guard: _SymlinkGuard
+) -> tuple[set[str], set[str]]:
+    """Make the `mcp_servers` tables of config.toml exactly `servers`, keeping the
+    rest of the file. Returns the server names before and after."""
+    if guard.blocked(path):
+        return set(), set()
+    loaded = _load_toml(path, "mcp_servers", warnings)
+    if loaded is None:
+        return set(), set()
+    old_text, old = loaded
+    listed = old.get(CODEX_MCP_TABLE)
+    before = set(listed) if isinstance(listed, dict) else set()
+
+    expected = {k: v for k, v in old.items() if k != CODEX_MCP_TABLE}
+    if servers:
+        expected[CODEX_MCP_TABLE] = {name: {"url": url} for name, url in servers.items()}
+    new_text = _edit_mcp_tables(old_text, servers)
+    if not _toml_edit_is_safe(new_text, expected, path, "mcp_servers", warnings):
+        return before, before
+    if new_text != old_text:
+        _store_toml(path, new_text)
+    return before, set(servers)
+
+
+def _edit_mcp_tables(text: str, servers: dict[str, str]) -> str:
+    """Cut every `mcp_servers` table, sub-tables included, except those that are
+    already as Duet writes them, and append the missing ones.
+
+    Blank lines and comments after a cut table's last key stay: they belong to
+    what follows. The caller checks the result, because a line that only looks
+    like a header, an inline table or dotted keys can't be edited this way.
+    """
+    newline = "\r\n" if "\r\n" in text else "\n"
+    lines = re.findall(r"[^\n]*\n|[^\n]+", text)
+    headers = [(i, path) for i, line in enumerate(lines) if (path := _toml_header(line))]
+    ends = [i for i, _ in headers[1:]] + [len(lines)]
+
+    cut: set[int] = set()
+    kept: set[str] = set()
+    for (start, path), end in zip(headers, ends):
+        if path[0] != CODEX_MCP_TABLE:
+            continue
+        while end > start + 1 and (not lines[end - 1].strip() or lines[end - 1].lstrip().startswith("#")):
+            end -= 1
+        name = path[1] if len(path) == 2 else None
+        table = [line.rstrip("\r\n") for line in lines[start:end]]
+        if name in servers and table == _mcp_table(name, servers[name]):
+            kept.add(name)
+        else:
+            cut.update(range(start, end))
+
+    out = "".join(line for i, line in enumerate(lines) if i not in cut)
+    for name, url in servers.items():
+        if name in kept:
+            continue
+        if out and not out.endswith("\n"):
+            out += newline
+        if out and not out.endswith(newline * 2):
+            out += newline
+        out += newline.join(_mcp_table(name, url)) + newline
+    return out
+
+
+def _mcp_table(name: str, url: str) -> list[str]:
+    return [
+        f"[{CODEX_MCP_TABLE}.{name}]  # {GENERATED_BANNER} (mcp_servers)",
+        f"url = {json.dumps(url, ensure_ascii=False)}",
+    ]
+
+
+def _toml_header(line: str) -> list[str]:
+    """The key path of a `[table]` or `[[table]]` header line; empty for any other line."""
+    path: list[str] = []
+    if not _TOML_TABLE_RE.match(line):
+        return path
+    try:
+        node = tomllib.loads(line)
+    except tomllib.TOMLDecodeError:
+        return path
+    while node:
+        if isinstance(node, list):
+            node = node[0]
+            continue
+        key, node = next(iter(node.items()))
+        path.append(key)
+    return path
+
+
+# =============================================================================
+# managed files and key-wise edits
+# =============================================================================
+
 def _rmdir_if_empty(path: Path, guard: _SymlinkGuard) -> None:
     try:
         path.rmdir()
@@ -890,39 +1235,21 @@ def _rmdir_if_empty(path: Path, guard: _SymlinkGuard) -> None:
 
 
 def _is_generated(path: Path, *, strict=False) -> bool:
+    """Whether Duet generated this prompt file: our banner opens its body.
+
+    The phrase elsewhere proves nothing: a hand-written prompt may quote it, as
+    `duet-core` does.
+    """
     try:
-        return GENERATED_BANNER in path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8")
     except (UnicodeDecodeError, FileNotFoundError):
         return False
     except OSError:
         if strict:
             raise
         return False
-
-
-def _prune_generated_styles(styles_dir: Path, keep: str | None, guard: _SymlinkGuard) -> list[str]:
-    """Remove Duet-generated style files other than `keep`; return their names.
-
-    Hand-written styles carry no banner and are never touched, and neither is a
-    symlink: a symlinked styles directory or style file is reported instead.
-    """
-    removed: list[str] = []
-    if guard.blocked(styles_dir) or not styles_dir.is_dir():
-        return removed
-    for path in sorted(p for p in styles_dir.iterdir() if p.suffix == ".md"):
-        if path.is_symlink():
-            guard.report(path)
-            continue
-        if path.is_file() and not _named_entry(path, f"{keep}.md" if keep else None):
-            if not _is_generated(path, strict=guard.strict):
-                continue
-            try:
-                path.unlink()
-                removed.append(path.stem)
-            except OSError:
-                if guard.strict:
-                    raise
-    return removed
+    m = _FRONTMATTER_RE.match(text)
+    return text.startswith(f"<!-- {GENERATED_BANNER} from ", m.end() if m else 0)
 
 
 def _write_managed_if_changed(
@@ -951,26 +1278,27 @@ def _write_managed_if_changed(
     return True
 
 
-# --- key-wise edits of files the user also owns ------------------------------
+# The functions below edit files the user also owns. `field` is the manifest
+# field a warning is about.
 
-def _load_json_object(path: Path, warnings: list[str]) -> dict | None:
+def _load_json_object(path: Path, field: str, warnings: list[str]) -> dict | None:
     """The file's JSON object; `{}` if missing/blank; None (+ warning) if unusable."""
     try:
         text = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return {}
     except (OSError, UnicodeDecodeError) as e:
-        warnings.append(f"system_prompt: cannot read {path.name}: {e}")
+        warnings.append(f"{field}: cannot read {path.name}: {e}")
         return None
     if not text.strip():
         return {}
     try:
         data = json.loads(text)
     except json.JSONDecodeError as e:
-        warnings.append(f"system_prompt: {path.name} is not valid JSON, left untouched: {e}")
+        warnings.append(f"{field}: {path.name} is not valid JSON, left untouched: {e}")
         return None
     if not isinstance(data, dict):
-        warnings.append(f"system_prompt: {path.name} is not a JSON object, left untouched")
+        warnings.append(f"{field}: {path.name} is not a JSON object, left untouched")
         return None
     return data
 
@@ -989,7 +1317,7 @@ def _set_json_key(
     """
     if guard.blocked(path):
         return False
-    data = _load_json_object(path, warnings)
+    data = _load_json_object(path, "system_prompt", warnings)
     if data is None:
         return False
     if data.get(key) != value:
@@ -999,13 +1327,13 @@ def _set_json_key(
 
 
 def _drop_json_key(
-    path: Path, key: str, values: list[str], warnings: list[str], guard: _SymlinkGuard
+    path: Path, key: str, value: str, warnings: list[str], guard: _SymlinkGuard
 ) -> bool:
-    """Remove `key` iff its current value is one of `values` (i.e. ours)."""
+    """Remove `key` iff its current value is `value` (i.e. ours)."""
     if guard.blocked(path):
         return False
-    data = _load_json_object(path, warnings)
-    if not data or data.get(key) not in values:
+    data = _load_json_object(path, "system_prompt", warnings)
+    if not data or data.get(key) != value:
         return False
     del data[key]
     if data:
@@ -1013,6 +1341,37 @@ def _drop_json_key(
     else:
         path.unlink(missing_ok=True)
     return True
+
+
+def _load_toml(path: Path, field: str, warnings: list[str]) -> tuple[str, dict] | None:
+    """(text, data) of the file, empty if missing; None (+ warning) if unusable."""
+    try:
+        # Not `read_text`: it would turn CRLF into LF, and a file that gets
+        # edited must keep its line endings.
+        text = path.read_bytes().decode("utf-8")
+    except FileNotFoundError:
+        return "", {}
+    except (OSError, UnicodeDecodeError) as e:
+        warnings.append(f"{field}: cannot read {path.name}: {e}")
+        return None
+    try:
+        return text, tomllib.loads(text)
+    except tomllib.TOMLDecodeError as e:
+        warnings.append(f"{field}: {path.name} is not valid TOML, left untouched: {e}")
+        return None
+
+
+def _store_toml(path: Path, text: str) -> None:
+    """Write the file, or remove it, with its folder if empty, when nothing is left."""
+    if text.strip():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _write_if_changed(path, text.encode("utf-8"))
+        return
+    path.unlink(missing_ok=True)
+    try:
+        path.parent.rmdir()
+    except OSError:
+        pass
 
 
 def _toml_top_level(lines: list[str], key: str) -> tuple[int, int | None]:
@@ -1024,15 +1383,17 @@ def _toml_top_level(lines: list[str], key: str) -> tuple[int, int | None]:
     return boundary, idx
 
 
-def _toml_edit_is_safe(new_text: str, expected: dict, path: Path, warnings: list[str]) -> bool:
-    """A line edit is accepted only if the file parses to exactly the old data
-    plus/minus our key — multi-line values or odd layouts fail here, not silently."""
+def _toml_edit_is_safe(
+    new_text: str, expected: dict, path: Path, field: str, warnings: list[str]
+) -> bool:
+    """A line edit is accepted only if the file parses to exactly the expected
+    data — multi-line values or odd layouts fail here, not silently."""
     try:
         ok = tomllib.loads(new_text) == expected
     except tomllib.TOMLDecodeError:
         ok = False
     if not ok:
-        warnings.append(f"system_prompt: cannot edit {path.name} safely, left untouched")
+        warnings.append(f"{field}: cannot edit {path.name} safely, left untouched")
     return ok
 
 
@@ -1044,69 +1405,53 @@ def _set_toml_top_key(
     symlinked file is not edited."""
     if guard.blocked(path):
         return False
-    try:
-        old_text = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        old_text = ""
-    except (OSError, UnicodeDecodeError) as e:
-        warnings.append(f"system_prompt: cannot read {path.name}: {e}")
+    loaded = _load_toml(path, "system_prompt", warnings)
+    if loaded is None:
         return False
-    try:
-        old = tomllib.loads(old_text)
-    except tomllib.TOMLDecodeError as e:
-        warnings.append(f"system_prompt: {path.name} is not valid TOML, left untouched: {e}")
-        return False
+    old_text, old = loaded
 
-    line = f"{key} = {json.dumps(value, ensure_ascii=False)}  # {GENERATED_BANNER} (system_prompt)\n"
+    newline = "\r\n" if "\r\n" in old_text else "\n"
+    line = f"{key} = {json.dumps(value, ensure_ascii=False)}  # {GENERATED_BANNER} (system_prompt){newline}"
     lines = old_text.splitlines(keepends=True)
     boundary, idx = _toml_top_level(lines, key)
     if idx is not None:
         lines[idx] = line
     else:
         if boundary and not lines[boundary - 1].endswith("\n"):
-            lines[boundary - 1] += "\n"
-        lines[boundary:boundary] = [line] if boundary == len(lines) else [line, "\n"]
+            lines[boundary - 1] += newline
+        lines[boundary:boundary] = [line] if boundary == len(lines) else [line, newline]
     new_text = "".join(lines)
 
-    if not _toml_edit_is_safe(new_text, {**old, key: value}, path, warnings):
+    if not _toml_edit_is_safe(new_text, {**old, key: value}, path, "system_prompt", warnings):
         return False
     if new_text != old_text:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        _write_if_changed(path, new_text.encode("utf-8"))
+        _store_toml(path, new_text)
     return True
 
 
-def _drop_generated_toml_key(
-    path: Path, key: str, warnings: list[str], guard: _SymlinkGuard
+def _drop_toml_top_key(
+    path: Path, key: str, value: str, warnings: list[str], guard: _SymlinkGuard
 ) -> bool:
-    """Remove the top-level `key` line iff it carries our banner comment."""
+    """Remove the top-level `key` line iff its value is `value` (i.e. ours)."""
     if guard.blocked(path):
         return False
-    try:
-        old_text = path.read_text(encoding="utf-8")
-        old = tomllib.loads(old_text)
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
-        return False  # missing or not ours to repair
+    # A missing or broken file is not ours to repair, so it gives no warning.
+    loaded = _load_toml(path, "system_prompt", [])
+    if loaded is None or loaded[1].get(key) != value:
+        return False
+    old_text, old = loaded
 
     lines = old_text.splitlines(keepends=True)
     _, idx = _toml_top_level(lines, key)
-    if idx is None or GENERATED_BANNER not in lines[idx]:
-        return False
-    del lines[idx]
-    # Drop the blank separator we added when inserting above a table.
-    if idx < len(lines) and not lines[idx].strip() and (idx == 0 or not lines[idx - 1].strip()):
+    if idx is not None:
         del lines[idx]
+        # Drop the blank separator we added when inserting above a table.
+        if idx < len(lines) and not lines[idx].strip() and (idx == 0 or not lines[idx - 1].strip()):
+            del lines[idx]
     new_text = "".join(lines)
 
-    if not _toml_edit_is_safe(new_text, {k: v for k, v in old.items() if k != key}, path, warnings):
+    expected = {k: v for k, v in old.items() if k != key}
+    if not _toml_edit_is_safe(new_text, expected, path, "system_prompt", warnings):
         return False
-    if new_text.strip():
-        _write_if_changed(path, new_text.encode("utf-8"))
-    else:
-        # The file existed only for our line.
-        path.unlink(missing_ok=True)
-        try:
-            path.parent.rmdir()
-        except OSError:
-            pass
+    _store_toml(path, new_text)
     return True

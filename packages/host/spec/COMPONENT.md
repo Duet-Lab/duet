@@ -10,7 +10,7 @@ Host is the **single writer** of system configuration and the **owner of backend
 
 1. **Pointer + config.** Writes `~/.org.ve68.duet`. Writes and migrates `DuetConfig/settings.json` and `{machine}.json`. Writes and migrates workspace manifests (`context.json`) on disk and creates the `INDEX.md` frontmatter of a new workspace. Enforces structural invariants (meta workspace at position 0).
 2. **Deployment.** Deploys backend Python code from bundled `extraResources` to `DuetData/backend/`, manages venv + dependencies, installs the machine's Claude wrapper in `DuetData/bin/`, writes `VERSION`, owns process spawn / stop / health monitoring.
-3. **AI client integration.** Registers the Duet MCP server in Claude Code, Codex, Antigravity, Kimi Code, Posit Assistant and Claude Desktop. With the "Do Not Deploy Global Prompts" option off, also reads the platform session prompt (`DuetData/duet.md`) and writes it into the prompt-capable clients' config locations; with it on (the default), removes the prompts it deployed there.
+3. **AI client integration.** Registers the Duet MCP server in Claude Code, Codex, Antigravity, Claude Desktop and Posit Assistant. Prompts are not its job: Backend deploys a workspace's prompt into the workspace folder.
 
 Everything in this file describes how Host fulfils these three roles. UI surfaces (tray, wizard, pages) — see [UI.md](UI.md).
 
@@ -21,7 +21,7 @@ Everything in this file describes how Host fulfils these three roles. UI surface
 | Layer | Responsibility | Files |
 |-------|----------------|-------|
 | `shared/` | Types crossing process boundary (IPC) + pure mappers | `types.ts` (single source of truth), `mappers.ts` |
-| `core/` | Config, app state, deploy, Claude wrapper install, backend, AI clients, instructions, root workspaces, workspace files (manifest + `INDEX.md`), schema migrations, atomic JSON IO, wizard status, app registry | `config.ts`, `app-state.ts`, `deploy.ts`, `claudeWrapper.ts`, `backend.ts`, `ai-clients.ts`, `instructions.ts`, `root-workspaces.ts`, `workspace-index.ts`, `schema-migrations.ts`, `json-io.ts`, `wizard-status.ts`, `apps.ts` |
+| `core/` | Config, app state, deploy, Claude wrapper install, backend, AI clients, root workspaces, workspace files (manifest + `INDEX.md`), schema migrations, atomic JSON IO, wizard status, app registry | `config.ts`, `app-state.ts`, `deploy.ts`, `claudeWrapper.ts`, `backend.ts`, `ai-clients.ts`, `root-workspaces.ts`, `workspace-index.ts`, `schema-migrations.ts`, `json-io.ts`, `wizard-status.ts`, `apps.ts` |
 | `platform/` | Tray, autolaunch | `tray.ts`, `autolaunch.ts` |
 | `main/` | Window, IPC handlers, lifecycle | `index.ts`, `window.ts`, `ipc-handlers.ts` |
 | `preload/` | Bridge main ↔ renderer | `index.ts`, `index.d.ts` |
@@ -103,7 +103,6 @@ Host uses Electron `requestSingleInstanceLock()`. Second instance shows window o
 | `config:save-pointer` | renderer → main | Save pointer file (partial updates supported — missing fields preserved). Creates default DuetConfig files when both `duetConfigPath` and `machine` are present. Calls `updateAppState()`, returns new AppState |
 | `shell:open-path` | renderer → main | Open path in Finder/Explorer |
 | `config:set-user-name` | renderer → main | Validate and save shared `user_name`; reject a critical migration state; update AppState and return it |
-| `config:set-do-not-deploy-global-prompts` | renderer → main | Save the boolean `do_not_deploy_global_prompts` in `settings.json`; reject a non-boolean and a critical migration state; update AppState and return it. Configures no client |
 | `config:set-deploy-channel` | renderer → main | Set deploy channel (dev/prod) in machine config; calls `updateAppState()`, returns new AppState |
 | `config:get-backend-sources` | renderer → main | DEV backend sources: `{ current, sources }` — the main clone `devBackendPath` belongs to (`main`) and the worktrees of ticket branches beside it (`<alias>.wt-<ticket>`, labelled by branch), each by its `packages/backend` (`core/backend-sources.ts`) |
 | `config:set-dev-backend-path` | renderer → main | Set `devBackendPath` in machine config to one of the listed sources (anything else is refused); calls `updateAppState()`, returns new AppState |
@@ -138,8 +137,6 @@ Host uses Electron `requestSingleInstanceLock()`. Second instance shows window o
 **Config defaults** (`ensureConfigDefaults(duetConfigPath, machine)`): creates `settings.json` (`{ version: 3, user_name: "Human", root_workspace_folders: [], timestampTZ: { id: "Z", value: "UTC" } }`) and `{machine}.json` (`{ version: 2, port: 19680 }`) only if files don't exist. Never overwrites. Implementation: `core/config.ts`.
 
 **User name:** `readUserNameState()` exposes `settings.json.user_name` as `AppState.userName` plus `AppState.userNameError`: an absent field is the normal default (`Human`, no error), while a present value that breaks the rule is shown as `Human` with the violation in `userNameError`, because Backend refuses such a value and only Host can repair it. A `settings.json` whose root is not an object (a JSON primitive or an array) reads as absent settings (`readSettingsConfig()` returns `null`), so state reading never throws. Its repair is not this reader's job: the critical-migration banner reports it (a primitive or unparsable root as invalid JSON; an array root is read as a v1 file, which the schema migration cannot bring to v3). `saveUserName(unknown)` applies the shared user-name rule (`normalizeUserName`; the rule itself is in [/spec/PRODUCT.md → Orientation](/spec/PRODUCT.md#orientation)) and uses `setSettingsConfigKey` to preserve other settings. The IPC handler refuses to write while schema migration is in a critical state, like backend spawn. The renderer uses typed `setUserName` IPC and shows save errors; the existing settings watcher refreshes AppState after external edits. This is a shared personal preference, not a machine identifier or a new required setup step.
-
-**Do Not Deploy Global Prompts:** `readDoNotDeployGlobalPrompts()` reads `settings.json.do_not_deploy_global_prompts` as `AppState.doNotDeployGlobalPrompts`. The option is on unless the stored value is exactly `false`, so a missing key, a missing file and a non-boolean all read as on, and `ensureConfigDefaults` does not write the key. `saveDoNotDeployGlobalPrompts(boolean)` writes it through `setSettingsConfigKey`. It is shared across machines like `user_name`. What it changes is in Behaviors → AI Clients.
 
 **Machine config write** (`setMachineConfigKey(key, value)`): read-modify-write single field in `{machine}.json`. Throws if pointer incomplete, machine name invalid, or file missing/invalid JSON. `setSettingsConfigKey(key, value)` mirrors this for `settings.json`. Silent-recreate-from-`{}` paths are gone — they used to lose sibling fields (`timestampTZ`, `port`). Failures now surface to the UI so the user can re-run wizard step 1 (`ensureConfigDefaults`) to recover.
 
@@ -190,12 +187,12 @@ Recompute and publishing live in `core/host-sync.ts` (no Electron imports, unit-
 
 Host owns the AI-client status (`AgentInfo[]`, `core/agent-status.ts`); the tray severity and the "AI Агенты" page both use the stored value, and the page never detects on its own. Detection is a check of Host's own setup, not monitoring. The status changes only:
 
-1. when Host-owned inputs change — DuetData path, backend port, deployed backend `VERSION`, the "Do Not Deploy Global Prompts" option — including the first recompute after Host starts (one detection per launch). Toggling the option therefore re-detects at once, but only detects: client files change on the next configure;
-2. when Host configures clients itself (startup auto-configure, post-deploy configure, "Настроить все"): the result is stored with the inputs captured before the operation; if they changed meanwhile, the snapshot is marked stale and the next recompute detects once for the current inputs;
+1. when Host-owned inputs change — DuetData path, backend port, deployed backend `VERSION` — including the first recompute after Host starts (one detection per launch);
+2. when Host configures clients itself (startup auto-configure, post-deploy configure, "Настроить все"): the result is stored with the inputs the operation ran with. Startup and post-deploy take the path and port before a long wait (backend start, deploy); if those are not the current inputs when the operation runs, the result is marked stale and the next recompute detects once for the current inputs;
 3. after a successful `agents:fix-issue`;
 4. on the "Check" button (`agents:refresh`).
 
-The inputs are a refresh-policy key, not a full fingerprint: detection also reads `duet.md`, client config files and the bridge/venv. Host does not watch client files, so an edit made outside Host (by the user or a client update) shows only after "Check". This is deliberate: watching would trade a rare manual check for permanent background work.
+The inputs are a refresh-policy key, not a full fingerprint: detection also reads client config files and the bridge/venv. Host does not watch client files, so an edit made outside Host (by the user or a client update) shows only after "Check". This is deliberate: watching would trade a rare manual check for permanent background work.
 
 ### Deploy Service
 
@@ -206,8 +203,6 @@ Deploys backend from bundled resources to DuetData.
 | Backend | `backend/` | `DuetData/backend/` | Atomic swap (filtered): `.new` → rename → `.old` → delete |
 | Claude wrapper | `DuetData/backend/claude_wrapper.py` (deployed above), `resources/claude-wrapper/launcher.cs` | `DuetData/bin/` | Immutable release folder + launcher published by rename + description (see *Claude wrapper* below) |
 
-Platform instructions (`duet-core.md`) are product-bundled — they live inside the product at `packages/instructions/` (no external repo). In DEV mode `deployBackend()` copies `packages/instructions/*.md` (minus `README.md`) next to the deployed backend via the `copyPlatformInstructions()` helper; in PROD they ship via electron-builder.
-
 **Deploy filter:** copy operations exclude dev artifact directories (`.venv`, `__pycache__`, `.pytest_cache`, `node_modules`, `.git`). Prevents copying dev environment when deploying from source (`devBackendPath`).
 
 **Deploy channel:** when `deployChannel === 'dev'` in `{machine}.json`, deploy uses `devBackendPath` from machine config instead of bundled resources. Toggle via IPC `config:set-deploy-channel`. When the main clone has worktrees of ticket branches, the Backend page shows a «Ветка» dropdown under the DEV banner: `main` and the branches; choosing one sets `devBackendPath` to its `packages/backend`, and the next deploy takes the backend from there. If the chosen worktree has since been removed, the dropdown stays, shows «выбранная ветка удалена» and lets you pick an existing source (`shared/backend-source-choice.ts:showSourceChoice`).
@@ -216,7 +211,7 @@ Platform instructions (`duet-core.md`) are product-bundled — they live inside 
 
 **PROD deploy guard:** when `deployChannel === 'prod'` and Electron is not packaged (`!app.isPackaged`), deploy checks if bundled backend exists. If not → throws human-readable error: "PROD-деплой недоступен в dev-режиме. Соберите приложение или переключитесь на DEV." Prevents cryptic "Backend source not found" errors in development.
 
-**Flow:** PROD guard → VERSION check (semver) → skip if not newer → **stop backend** (POST `/stop` + grace sleep — no SIGTERM/SIGKILL because deploy has no process reference, see *Backend stop before deploy* below) → deploy backend (atomic swap; in DEV also copy platform instructions via `copyPlatformInstructions()`) → Python check → venv + pip → **Claude wrapper** (outcome logged, never fails the deploy) → write VERSION (only on full success).
+**Flow:** PROD guard → VERSION check (semver) → skip if not newer → **stop backend** (POST `/stop` + grace sleep — no SIGTERM/SIGKILL because deploy has no process reference, see *Backend stop before deploy* below) → deploy backend (atomic swap) → Python check → venv + pip → **Claude wrapper** (outcome logged, never fails the deploy) → write VERSION (only on full success).
 
 **Claude wrapper (DUE069).** The Claude Code extension for VS Code starts every `claude` process through the program in its machine-scoped setting `claudeCode.claudeProcessWrapper`; Duet's wrapper adds `--agent <name>` to agent chats (the logic is `backend/claude_wrapper.py`, see the Backend spec; the launch protocol and the setting are the Extension's, see the Extension spec, *Agent chats*). The wrapper is one per machine, shared by every VS Code fork, so Host installs it on every deploy, into `DuetData/bin/`:
 
@@ -244,7 +239,7 @@ Outcomes, logged as one deploy log line on the Backend page; none of them fails 
 
 `launcher.cs` ships as a file: `electron-builder.yml` copies `resources/` to `<resourcesPath>/resources/` (extraResources), so packaged `runDeploy` reads `<resourcesPath>/resources/claude-wrapper/launcher.cs`; in dev `main/ipc-handlers.ts` passes `packages/host/resources/claude-wrapper/launcher.cs` (relative to `out/main/`, as `platform/tray.ts` resolves tray icons) in `DeployPaths.claudeWrapperLauncherSource`. Only Windows reads it.
 
-**Post-deploy configure:** after `runDeploy()` completes, the deploy IPC handler calls `configureAllAgents(...)` so `duet.md` is rebuilt and redeployed — `duet.md` never goes stale after a backend upgrade.
+**Post-deploy configure:** after `runDeploy()` completes and the backend has started, the deploy IPC handler configures the AI clients through the agent status owner, whatever their status. This connects them to the deployed backend and reaches clients installed since the last configure. If the backend did not start, there is no server to connect to, and the step is skipped.
 
 **VERSION file:** `DuetData/backend/VERSION` contains version with build metadata:
 
@@ -288,13 +283,13 @@ Host is the single owner of backend process lifecycle (start, stop, health monit
 
 **Status:** `getBackendStatus(duetDataPath, port)` → `BackendStatus` (stopped | starting | running | stopping | error).
 
-**File watcher:** `main/index.ts` watches `DuetData/data/` via `fs.watch` (debounce 500ms). Detects external changes (Backend scan/merge) and triggers `updateAppState()`, which refreshes the tray and publishes the cached scan when it changed (`root-workspaces:scan-changed`). Lifecycle managed by `updateAppState()`: starts when `duetDataPath` appears, restarts on path change, retries when `data/` directory appears after deploy. Stopped on quit. Non-critical: silently handles missing directory or watch errors.
+**File watcher:** `main/index.ts` watches `DuetData/data/` via `fs.watch` (debounce 500ms). Detects external changes (a Backend scan) and triggers `updateAppState()`, which refreshes the tray and publishes the cached scan when it changed (`root-workspaces:scan-changed`). Lifecycle managed by `updateAppState()`: starts when `duetDataPath` appears, restarts on path change, retries when `data/` directory appears after deploy. Stopped on quit. Non-critical: silently handles missing directory or watch errors.
 
 **Auto-start on startup:** when `status === 'ready'` and VERSION file exists (`readDeployedVersion() !== null`) → `ensureBackendRunning()`. Deploy warnings (channel mismatch, stale version) do NOT block auto-start — backend is functional with warnings.
 
 **Auto-scan on startup:** after backend auto-start succeeds, if `root_workspace_folders` is non-empty and `readCachedScan()` returns `null` (scan never ran) → `triggerScan(port)`. Populates sidebar status for wizard step 4 without manual visit.
 
-**Auto-configure agents on startup:** after backend auto-start and auto-scan, if `readCachedErrors()` returns `null` (merge never ran) → `await configureAllAgents()`. The merge runs inside `configureAllAgents()` (it calls `triggerMerge()` first, then deploys). Its result becomes the stored agent status (see Agent Status). Both auto-scan and auto-configure finish with a single `updateAppState()` call.
+**Auto-configure agents on startup:** after backend auto-start and auto-scan, Host configures the AI clients when none of them is `configured` in the stored agent status (`hostSync.getAgents()`; Agent Status); a status not determined yet (`null`) counts as none. There is no second detection and no marker file. If at least one client is `configured`, the others wait for "Настроить все" or the next backend deploy. If the user removes the Duet server from every client, the next startup connects them again. While no client is `configured` (for example, the only one has an `additionalDirectories` issue), every startup repeats the configure, which writes the same values; with no client installed it writes nothing. The result becomes the stored agent status. Both auto-scan and auto-configure finish with a single `updateAppState()` call. Implementation: `core/startup-setup.ts`.
 
 **Auto-start after deploy:** `runDeploy()` calls `startBackend()` after writing VERSION.
 
@@ -308,63 +303,27 @@ Implementation: `core/backend.ts`.
 
 ### AI Clients
 
-Host configures AI clients through direct file writes. Backend builds one platform session prompt, `DuetData/duet.md`, and Host reads it through `readSessionPrompt()`. No client receives built-in Executor or Vizir subagents; role-specific behavior is supplied by explicitly invoked skills.
+Host connects AI clients to the Duet MCP server through direct file writes: it writes the client's Duet MCP entry, and a client is `configured` when that entry is in place (Claude Desktop also needs the deployed bridge, and an issue keeps Claude Code in `needs_setup`; both below). Host neither writes, checks nor removes prompt files, nor the settings that select them. Workspace prompts, skills and MCP servers are deployed by Backend (`POST /deploy-instructions`).
 
-`configureAllAgents()` first calls `triggerMerge(port)`, then reads and deploys the rebuilt prompt. A failed build leaves client files unchanged and reports `needs_setup` for installed clients. Manual configure, startup, and post-deploy configure share this path.
-
-| Client | Config files | What |
+| Client | Config file | Duet MCP entry |
 |--------|-------------|------|
-| Claude Code | `~/.claude/output-styles/duet-core.md` | Thin session prompt (`duet.md` / `sessionPrompt`) as output style. Frontmatter `name: duet-core`, `keep-coding-instructions: true` |
-| Claude Code | `~/.claude/settings.json` | `outputStyle: "duet-core"` |
-| Claude Code | `~/.claude.json` | MCP server (`mcpServers.duet`, HTTP) |
-| Codex | `~/.codex/duet_instructions.md` | Host-managed instructions file (thin session prompt) |
-| Codex | `~/.codex/config.toml` | `model_instructions_file` + `[mcp_servers.duet]` |
-| Antigravity | `~/.gemini/GEMINI.md` | Host-managed instructions file (thin session prompt) |
-| Antigravity | `~/.gemini/antigravity/mcp_config.json` | MCP server (`mcpServers.duet`, HTTP) |
-| Kimi Code | `~/.kimi-code/SYSTEM.md` | Host-managed system prompt — full replacement of the main agent's system prompt (Claude output-style equivalent): thin session prompt + `${base_prompt}`, which re-embeds Kimi's built-in default prompt (`keep-coding-instructions: true` counterpart) |
-| Kimi Code | `~/.kimi-code/mcp.json` | MCP server (`mcpServers.duet`, HTTP; `url` without `type` — a `url` entry implies HTTP transport) |
-| Claude Desktop | `claude_desktop_config.json` in Desktop's config dir | MCP server only (`mcpServers.duet`, stdio): `command` = `DuetData/.venv` Python, `args` = [`DuetData/backend/mcp_stdio_bridge.py`, `http://127.0.0.1:<port>/mcp/`] |
-| Posit Assistant (Positron) | `~/.posit/assistant/AGENTS.md` | Complete platform session prompt; setup replaces this file, not just a section |
-| Posit Assistant (Positron) | `~/.posit/assistant/settings.json` | Only `mcpServers.duet`: remote HTTP server at `http://127.0.0.1:<port>/mcp` |
+| Claude Code | `~/.claude.json` | `mcpServers.duet`, HTTP |
+| Codex | `~/.codex/config.toml` (`$CODEX_HOME` overrides the folder) | `[mcp_servers.duet]`, `url` |
+| Antigravity | `~/.gemini/antigravity/mcp_config.json` (`$GEMINI_HOME` overrides `~/.gemini`) | `mcpServers.duet`, HTTP |
+| Claude Desktop | `claude_desktop_config.json` in Desktop's config dir | `mcpServers.duet`, stdio: `command` = `DuetData/.venv` Python, `args` = [`DuetData/backend/mcp_stdio_bridge.py`, `http://127.0.0.1:<port>/mcp/`] |
+| Posit Assistant (Positron) | `~/.posit/assistant/settings.json` | `mcpServers.duet`: remote HTTP server at `http://127.0.0.1:<port>/mcp` |
 
-**Do Not Deploy Global Prompts** (`settings.json.do_not_deploy_global_prompts`, on by default; see Surface → Config). `configureAllAgents()`, `detectAgents()` and every per-client function take it as `doNotDeployGlobalPrompts`; Agent Status passes the value read when the operation starts. While it is on:
-
-- **MCP only.** Every client gets its Duet MCP entry exactly as above; no prompt file is written and `~/.claude/output-styles/` is not created. `duet.md` is still rebuilt, and Backend refreshes the build-error cache on every build it handles, but a failed build no longer blocks the setup, because no client receives the prompt: its errors go to the Host log (`console.warn`) instead.
-- **Withdrawal.** Configure removes each prompt file in the table above that carries the platform banner (`AUTO-GENERATED by Duet from @Duet.git/packages/instructions/`) anywhere in it: `duet-core.md`, `duet_instructions.md`, `GEMINI.md`, Kimi's `SYSTEM.md`, Posit's `AGENTS.md`, the whole file, including anything the user or the assistant added to it. Before removing a file, it drops the key that selects it. `outputStyle` is dropped from `~/.claude/settings.json` when it names a style Host deployed — `duet-core` or the retired `duet` / `duet-executor`, which `cleanupLegacyClaudeFiles()` removes — and that style's file carries the banner or is gone. `model_instructions_file` is dropped from `~/.codex/config.toml` when it names `duet_instructions.md`. The rest of both files stays, and `~/.claude/settings.json` is written in place, so a symlinked settings file stays a symlink. A file without the banner is the user's: it stays, and so does the key that selects it. A file Host cannot read is neither judged nor removed: an unreadable or non-object `~/.claude/settings.json`, or an unreadable prompt file, leaves the client `needs_setup` with the path and the reason. Retired role files are cleaned up as in deploy mode.
-- **Detection.** A client is `configured` when its MCP entry is in place and no prompt Host deployed is left, including a selection of a Duet style or a `model_instructions_file` whose file is gone; otherwise it is `needs_setup`, and the details name the leftover prompt or the file Host could not read. The card's checked files are the MCP files, and a prompt path only while it still needs something, unticked: a ticked prompt path would read as a deployed prompt. `duet.md` is not read.
-
-A workspace whose manifest has no `system_prompt` then runs with the client's default prompt, without Duet Core; that is the intended result of the option. Workspace-level deployment (Backend, `POST /deploy-instructions`) does not depend on it.
-
-**Provenance banner:** every body Host deploys opens with Backend's line `<!-- AUTO-GENERATED by Duet from @Duet.git/packages/instructions/… — edit the source, not this file -->` (see Backend spec, `/merge-duet-instructions`). Host adds frontmatter around it and never strips it, so an agent that opens `~/.claude/output-styles/duet-core.md` or a Codex / Antigravity / Kimi prompt file is told where the source lives.
-
-**Platform coverage:** with Do Not Deploy Global Prompts off, Claude Code, Codex, Antigravity, Kimi Code, and Posit Assistant receive the platform session prompt. Claude Desktop receives only MCP configuration because its chats have no system-prompt file.
+`configureAllAgents(duetDataPath, port)` configures every installed client, detects all of them again and returns the result; a failed write stays visible as `needs_setup` even when detection passes. It is synchronous and sends no request to Backend. Manual, startup and post-deploy configure all use it. `detectAgents(duetDataPath, port)` only reads. A card lists the checked files. Card order: Claude Code, Codex, Antigravity, Claude Desktop, Posit Assistant. Missing clients are informational, not errors.
 
 **Claude Desktop.** Its config file launches only stdio servers (`type: "http"` is not read), so Desktop reaches the backend's HTTP MCP through the backend's stdio bridge (Backend spec, *MCP stdio bridge*). Python and the bridge are put in place by the backend deploy (`DuetData/.venv`, `DuetData/backend/`), so the entry is the same on macOS and Windows and needs no Node/npx. The bridge keeps its original `/mcp/` URL; the backend also accepts `/mcp` without a redirect. Config dir (`claudeDesktopConfigDir()`, as documented on modelcontextprotocol.io, *Connect to local MCP servers*): macOS `~/Library/Application Support/Claude`, Windows `%APPDATA%\Claude`, Linux `$XDG_CONFIG_HOME/Claude` (no official Linux build). The Microsoft Store (MSIX) install reads a different path and is not supported. The file is Desktop's own (it keeps its preferences there), so configure touches only `mcpServers.duet`, writes atomically and only when the entry differs, and leaves an unreadable file untouched (`needs_setup`). Detect checks three things — the entry, the venv Python, the bridge script — and stays `needs_setup` until a backend deploy has put the last two in place. Desktop reads the file at launch, so a fresh entry takes effect only after a full Desktop restart, which the configure result asks for; a running Desktop may also rewrite the file from memory, and detect then shows `needs_setup` until the next configure.
 
-**Posit Assistant (experimental).** Host detects the assistant's configuration directory, not the Positron executable. It never creates an absent directory. Setup owns all of user-level `AGENTS.md`; it overwrites personal notes there, including those saved by the assistant. The JSON file is shared: Host preserves unrelated settings and servers, skips a matching entry, and leaves unreadable or unsupported input (including comments, trailing commas, or a non-object server map) alone. Check compares both files and does not write. A configured card indicates matching files, not a live connection. The built-in agent receives the platform prompt; Host does not install a workspace prompt into project memory. Existing deployed project skills and the Claude engine's workspace output style are unchanged.
-
-**Pattern:** read `DuetData/duet.md` → detect installed clients → configure → show results. Card order: Claude Code, Codex, Antigravity, Kimi Code, Claude Desktop, Posit Assistant. Missing clients are informational, not errors. A direct per-client configure call without a prompt may configure MCP but skips the prompt (`needs_setup`).
-
-**Content freshness:** Claude Code detection checks the shared output style (frontmatter plus body), the `outputStyle` setting, and MCP configuration. Custom agent files are neither required nor checked. Other prompt-capable clients compare their own wrapper and body against the same platform source.
+**Posit Assistant (experimental).** Host detects the assistant's configuration directory, not the Positron executable. It never creates an absent directory. `settings.json` is shared with the assistant: Host preserves unrelated settings and servers, skips a matching entry, and leaves unreadable or unsupported input (including comments, trailing commas, or a non-object server map) alone. Check compares the entry and does not write. A configured card indicates a matching entry, not a live connection.
 
 **Issues:** `AgentIssue[]` — actionable problems beyond basic config (e.g. `additionalDirectories` in Claude Code `settings.json`). Each issue has `reason_code`, `description`, `fixable`. Fix via `fixAgentIssue(agentId, reasonCode)`.
 
 **`additionalDirectories` check:** Claude Code `settings.json` may contain `additionalDirectories`, which adds extra folders to the VS Code multi-root workspace. Detect reports issue with `reason_code: "additional_directories"`, fixable by removing the key.
 
-**Retired role files:** after writing `~/.claude/output-styles/duet-core.md` and selecting `outputStyle: "duet-core"`, `cleanupLegacyClaudeFiles()` removes the old `duet` and `duet-executor` output styles, the `duet-executor` / `duet-vizir` custom agents, their DuetData prompt files, and older `agents/duet.md` / `duet-instructions.md` artifacts. Only files bearing the platform provenance banner are removed. Unmarked files and a user's personal `agents/vizir.md` are preserved. Cleanup is idempotent and runs only after a replacement style is ready; failures are returned to the caller.
-
 Implementation: `core/ai-clients.ts`.
-
-### Instructions
-
-The `duet-core.md` platform prompt ships in `packages/instructions/`. Backend builds the session prompt through `POST /merge-duet-instructions`; Host does not read an agent registry or role-specific prompt files.
-
-**Operations:**
-- `triggerMerge(port)` calls the build endpoint and returns `{ status, output_style, errors }`.
-- `readSessionPrompt(duetDataPath)` reads `duet.md`, returning `null` if unavailable.
-- `readCachedErrors(duetDataPath)` reads `data/duet-instructions-errors.json`.
-
-Implementation: `core/instructions.ts`.
 
 ### Root Workspaces
 
@@ -622,7 +581,7 @@ npm run typecheck    # tsc
 
 | Suite | Files | What |
 |-------|-------|------|
-| Unit | `__tests__/unit/core/`, `__tests__/unit/main/`, `__tests__/unit/platform/`, `__tests__/unit/shared/`, `__tests__/unit/renderer/` | core-flow, config, app-state, deploy, Claude wrapper (real POSIX install into a temp DuetData with a space, Cyrillic and `'` in its path, a fake claude run through the published launcher incl. missing interpreter / script, protocol read from the script, release reuse and rebuild of an incomplete release folder, publish order, busy launcher, cleanup through `.tmp-` renames, a launch across the backend folder swap; Windows build with an injected compiler incl. rename retries and a build leftover after publication; one launch protocol across Extension, Backend and Host), backend, backend start, apps, ai-clients, agent-status, host-sync, instructions, root-workspaces, workspace-index, schema-migrations, wizard-status, agents IPC, user-name IPC, global-prompts IPC, preload channels, Idle structure, tray updates, App idle (jsdom), user name and global prompts on the pages, mappers, navigation |
+| Unit | `__tests__/unit/core/`, `__tests__/unit/main/`, `__tests__/unit/platform/`, `__tests__/unit/shared/`, `__tests__/unit/renderer/` | core-flow, config, app-state, deploy, Claude wrapper (real POSIX install into a temp DuetData with a space, Cyrillic and `'` in its path, a fake claude run through the published launcher incl. missing interpreter / script, protocol read from the script, release reuse and rebuild of an incomplete release folder, publish order, busy launcher, cleanup through `.tmp-` renames, a launch across the backend folder swap; Windows build with an injected compiler incl. rename retries and a build leftover after publication; one launch protocol across Extension, Backend and Host), backend, backend start, apps, ai-clients, agent-status, host-sync, startup setup, root-workspaces, workspace-index, schema-migrations, wizard-status, agents IPC, user-name IPC, deploy → agents configure, preload channels, Idle structure, tray updates, App idle (jsdom), user name and AI agents pages, mappers, navigation |
 | E2E | Disabled (CI) | WebdriverIO, monorepo symlink issues |
 
 **Testability:**
@@ -631,7 +590,7 @@ npm run typecheck    # tsc
 |--------|--------------------------|
 | `core/config.ts` | Yes — pure fs, env override via `DUET_CONFIG_FILE` |
 | `core/app-state.ts` | Yes — pure functions, depends only on config + fs |
-| `core/agent-status.ts`, `core/host-sync.ts` | Yes — dependencies injected, no Electron imports |
+| `core/agent-status.ts`, `core/host-sync.ts`, `core/startup-setup.ts` | Yes — dependencies injected, no Electron imports |
 | `platform/tray.ts` | Update logic with a mocked `electron`; icons and menu need manual testing |
 | `main/window.ts` | No — requires Electron |
 
@@ -648,6 +607,7 @@ npm run typecheck    # tsc
 | Pointer file path / machine config | `core/config.ts` |
 | What triggers tray icon change | `main/index.ts:updateAppState()` → `core/host-sync.ts:recompute()` |
 | Who owns the agent status, when it is detected | `core/agent-status.ts`, `core/host-sync.ts` (Behaviors → Agent Status) |
+| When startup configures the AI clients | `core/startup-setup.ts` |
 | Why a push is skipped | `core/host-sync.ts:createChangeGate()` (Behaviors → Idle) |
 | How IPC channels are registered | `main/ipc-handlers.ts:setupIpcHandlers()` |
 | What renderer exposes to pages | `preload/index.ts` (window.api shape) |

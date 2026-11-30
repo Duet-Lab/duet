@@ -793,7 +793,7 @@ def workspace_tree() -> list[dict]:
 
 @mcp.tool()
 def deploy_instructions(workspace_paths: list[str]) -> dict:
-    """Deploy a workspace's skills and system prompt from its context.json into its folder.
+    """Deploy a workspace's skills, prompt and MCP servers from its context.json into its folder.
 
     Call it only when the user or your session's instructions allow it: a deploy replaces
     the instruction files that every session of that workspace reads.

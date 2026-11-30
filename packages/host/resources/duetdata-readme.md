@@ -10,9 +10,8 @@ Local cache directory for [Duet](https://github.com/anthropics/duet) — knowled
 |-----------|---------|
 | `backend/` | Deployed Python HTTP API + MCP server |
 | `repos/` | Cloned git repositories (products, instructions) |
-| `data/` | JSON cache files (scan, streams, errors) |
+| `data/` | JSON cache files (scan, streams) |
 | `.pid` | Backend process PID file |
-| `duet.md` | Platform session prompt built from duet-core.md |
 
 ## Files in `data/`
 
@@ -20,7 +19,6 @@ Local cache directory for [Duet](https://github.com/anthropics/duet) — knowled
 |------|--------|---------|
 | `scan.json` | `POST /scan` | Entity scan results |
 | `streams.json` | `GET /streams` | Streams hierarchy cache |
-| `duet-instructions-errors.json` | `POST /merge-duet-instructions` | Instruction validation errors |
 
 ## Notes
 

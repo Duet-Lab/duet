@@ -90,7 +90,7 @@ function renderAgents(panel, state) {
   panel.append(grid);
  }
  if(card&&card.line){const line=el('div',undefined,'agent-line '+card.line.kind);line.setAttribute('role',card.line.kind==='error'?'alert':'status');line.append(el('span',card.line.text));if(card.line.log){const log=button('Открыть журнал','agent-log','agent-log');log.className='link';line.append(log);}panel.append(line);}
- const plain=button('Обычный чат без агента','plain-chat','plain-chat',null,state.busy||(waiting&&!plainOpening));plain.className='link plain';if(plainOpening){plain.setAttribute('aria-disabled','true');plain.setAttribute('aria-busy','true');const status=el('span',undefined,'plain-busy');status.setAttribute('role','status');const spin=el('span',undefined,'spinner');spin.setAttribute('aria-hidden','true');status.append(spin,el('span','Открываю…'));plain.append(status);}panel.append(plain);
+ const plain=button('Обычный чат','plain-chat','plain-chat',null,state.busy||(waiting&&!plainOpening));plain.className='link plain';if(plainOpening){plain.setAttribute('aria-disabled','true');plain.setAttribute('aria-busy','true');const status=el('span',undefined,'plain-busy');status.setAttribute('role','status');const spin=el('span',undefined,'spinner');spin.setAttribute('aria-hidden','true');status.append(spin,el('span','Открываю…'));plain.append(status);}panel.append(plain);
 }
 function render(state) {
  const focused=document.hasFocus()&&document.activeElement&&document.activeElement.dataset.focus;

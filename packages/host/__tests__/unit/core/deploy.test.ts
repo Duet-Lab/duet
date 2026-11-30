@@ -2,7 +2,7 @@
  * Unit тесты для src/core/deploy.ts
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { existsSync, mkdirSync, writeFileSync, readFileSync } from 'fs'
+import { existsSync, mkdirSync, readdirSync, writeFileSync, readFileSync } from 'fs'
 import { join } from 'path'
 import { createTestContext, type TestContext } from '../../helpers'
 
@@ -736,48 +736,22 @@ describe('core/deploy', () => {
       expect(readFileSync(join(ctx.duetDataDir, 'backend', 'app.py'), 'utf-8')).toBe('print("dev")')
     })
 
-    it('DEV: copies sibling packages/instructions (session prompt, not registry or README) next to backend', () => {
-      const devBackend = join(ctx.tmpDir, 'dev-backend')
+    it('DEV: deploys the backend source only, not the folders next to it', () => {
+      const devBackend = join(ctx.tmpDir, 'dev', 'backend')
       mkdirSync(devBackend, { recursive: true })
       writeFileSync(join(devBackend, 'server.py'), 'print("dev")')
+      const sibling = join(ctx.tmpDir, 'dev', 'instructions')
+      mkdirSync(sibling, { recursive: true })
+      writeFileSync(join(sibling, 'prompt.md'), '# Prompt')
 
-      // Sibling packages/instructions — ../instructions relative to backendSourcePath.
-      const instr = join(ctx.tmpDir, 'instructions')
-      mkdirSync(instr, { recursive: true })
-      writeFileSync(join(instr, 'duet-core.md'), '# boot')
-      writeFileSync(join(instr, 'index.json'), '{}')
-      writeFileSync(join(instr, 'README.md'), '# dev-only docs')
-
-      const paths: DeployPaths = {
+      deployBackend({
         resourcesPath: join(ctx.tmpDir, 'nonexistent'),
         duetDataPath: ctx.duetDataDir,
         appVersion: '1.0.0',
         backendSourcePath: devBackend
-      }
+      })
 
-      deployBackend(paths)
-
-      const dest = join(ctx.duetDataDir, 'backend')
-      // Platform instructions land next to server.py so the merge finds them as siblings.
-      expect(existsSync(join(dest, 'duet-core.md'))).toBe(true)
-      expect(existsSync(join(dest, 'index.json'))).toBe(false)
-      // README is dev-only docs — excluded (mirrors electron-builder prod filter).
-      expect(existsSync(join(dest, 'README.md'))).toBe(false)
-    })
-
-    it('DEV: no sibling instructions dir → no throw (merge surfaces the miss later)', () => {
-      const devBackend = join(ctx.tmpDir, 'dev-backend')
-      mkdirSync(devBackend, { recursive: true })
-      writeFileSync(join(devBackend, 'server.py'), 'print("dev")')
-
-      const paths: DeployPaths = {
-        resourcesPath: join(ctx.tmpDir, 'nonexistent'),
-        duetDataPath: ctx.duetDataDir,
-        appVersion: '1.0.0',
-        backendSourcePath: devBackend
-      }
-
-      expect(() => deployBackend(paths)).not.toThrow()
+      expect(readdirSync(join(ctx.duetDataDir, 'backend'))).toEqual(['server.py'])
     })
 
     it('excludes dev artifacts (.venv, __pycache__, .pytest_cache)', () => {

@@ -332,23 +332,3 @@ export const normalizeUserName = (value: unknown): string => {
 export const saveUserName = (value: unknown): void => {
   setSettingsConfigKey('user_name', normalizeUserName(value))
 }
-
-// =============================================================================
-// GLOBAL PROMPTS (settings.json.do_not_deploy_global_prompts)
-// =============================================================================
-
-/** settings.json key of the "Do Not Deploy Global Prompts" option. */
-export const DO_NOT_DEPLOY_GLOBAL_PROMPTS_KEY = 'do_not_deploy_global_prompts'
-
-/**
- * Whether Host keeps the platform prompt out of the AI clients' home folders
- * (`~/.claude/output-styles/duet-core.md`, `~/.gemini/GEMINI.md`, …). On by default:
- * only an explicit `false` turns global prompts back on. Shared across machines.
- */
-export const readDoNotDeployGlobalPrompts = (): boolean =>
-  readSettingsConfig()?.[DO_NOT_DEPLOY_GLOBAL_PROMPTS_KEY] !== false
-
-export const saveDoNotDeployGlobalPrompts = (value: unknown): void => {
-  if (typeof value !== 'boolean') throw new Error('Do Not Deploy Global Prompts must be a boolean.')
-  setSettingsConfigKey(DO_NOT_DEPLOY_GLOBAL_PROMPTS_KEY, value)
-}

@@ -51,14 +51,6 @@ extraResources:
       - "!**/tests/**"
       - "!**/__pycache__/**"
       - "!**/.pytest_cache/**"
-  # Platform instructions (duet-core) live in
-  # packages/instructions; bundle them next to backend so server.py finds them
-  # as siblings (Path(__file__).parent). README.md is dev-only docs, excluded.
-  - from: ../../packages/instructions/
-    to: backend/
-    filter:
-      - "*.md"
-      - "!README.md"
 win:
   executableName: Duet
   icon: build/icon.ico         # Иконка для .exe и ярлыков

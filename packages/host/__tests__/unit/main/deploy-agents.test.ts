@@ -45,7 +45,7 @@ describe('deploy:start re-configures agents', () => {
     handlers.clear()
     vi.clearAllMocks()
     order = []
-    configureAgents = vi.fn(async () => {
+    configureAgents = vi.fn(() => {
       order.push('configure')
       return []
     })

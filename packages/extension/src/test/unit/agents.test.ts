@@ -105,6 +105,13 @@ describe('agents of a workspace (DUE069)', () => {
         expect(agentOf('/c.md', agentText(['name: C', 'icon: 5', 'description: d', 'initialPrompt: 5']))).toMatchObject({ icon: '', hasInitialPrompt: false });
     });
 
+    it('an agent Duet retired is not shown, whatever the field holds', () => {
+        for (const value of ['2026-11-30', '"2026-11-30"', 'soon', '']) {
+            expect(agentOf('/r.md', agentText(['name: R', 'description: d', `duet-retired: ${value}`]))).toEqual(
+                { file: '/r.md', reason: 'Duet retired it: duet-retired is in its frontmatter' });
+        }
+    });
+
     it('an icon of more than one character keeps its first one, an emoji of several code points whole', () => {
         const icon = (value: string) => (agentOf('/i.md', agentText(['name: I', `icon: ${value}`, 'description: d'])) as Agent).icon;
         expect(icon('robot-helper')).toBe('r');

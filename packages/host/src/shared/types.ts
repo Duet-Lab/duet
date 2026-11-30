@@ -40,8 +40,6 @@ export interface AppState {
   userName: string
   /** Rule violation of the stored `user_name`, when present but invalid; null otherwise. */
   userNameError: string | null
-  /** The "Do Not Deploy Global Prompts" option (`settings.json`); true when absent. */
-  doNotDeployGlobalPrompts: boolean
   pathExists: boolean
   deployChannel: DeployChannel
   /** Python interpreter path from machine.json (null if not configured). */
@@ -141,27 +139,6 @@ export interface AgentInfo {
   version?: string
   checkedFiles?: AgentCheckedFile[]
   issues?: AgentIssue[]
-}
-
-// =============================================================================
-// INSTRUCTIONS (IPC: instructions:merge, instructions:get-errors)
-// =============================================================================
-
-export interface InstructionsError {
-  path: string
-  reason_code: string
-  description: string
-}
-
-/**
- * Result shape returned by Backend POST /merge-duet-instructions.
- *
- * Backend writes one platform session prompt, without role-specific outputs.
- */
-export interface InstructionsMergeResult {
-  status: 'ok' | 'error'
-  output_style: string | null
-  errors: InstructionsError[]
 }
 
 // =============================================================================

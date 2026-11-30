@@ -22,7 +22,6 @@ import { checkAppState, createInitialState, type AppState } from '../core/app-st
 import {
   getConfigFile,
   readPort,
-  readDoNotDeployGlobalPrompts,
   readMachineConfig,
   readPointerStrict,
   isValidMachineName
@@ -46,7 +45,6 @@ import {
   loadOrUpgradeMachineConfig,
   loadOrUpgradeSettings
 } from '../core/schema-migrations'
-import { readCachedErrors } from '../core/instructions'
 import { detectAgents, configureAllAgents } from '../core/ai-clients'
 import { createChangeGate, createHostSync } from '../core/host-sync'
 import { runPostStartSetup } from '../core/startup-setup'
@@ -91,7 +89,6 @@ const hostSync = createHostSync({
   readPort,
   readDeployedVersion,
   readCachedScan,
-  readDoNotDeployGlobalPrompts,
   detectAgents,
   configureAgents: configureAllAgents,
   publish: publishToWindows,
@@ -208,7 +205,7 @@ let debounceTimer: ReturnType<typeof setTimeout> | null = null
 let lastWatchedPath: string | null = null
 
 /**
- * Watch DuetData/data/ for external changes (scan.json, errors.json written by Backend CLI).
+ * Watch DuetData/data/ for external changes (scan.json, workspaces.json written by Backend).
  * Debounced: multiple rapid changes coalesce into one updateAppState() call.
  */
 function startDataWatcher(duetDataPath: string): void {
@@ -345,7 +342,7 @@ function stopPointerWatcher(): void {
  * Обновляет AppState и уведомляет tray + renderer.
  * Tray показывает warning/error если:
  * - VERSION mismatch (нужен деплой)
- * - Любой шаг визарда в состоянии 'error' (scan/instruction/agent проблемы)
+ * - Любой шаг визарда в состоянии 'error' (scan/agent проблемы)
  * - Schema-migration critical/per-workspace errors
  */
 const updateAppState = (): void => {
@@ -513,7 +510,7 @@ if (gotTheLock) {
             hasRootWorkspaces: () => getRootWorkspaceFolders().length > 0,
             readCachedScan,
             triggerScan,
-            readCachedErrors,
+            getAgents: hostSync.getAgents,
             configureAgents: hostSync.configureAgents,
             updateAppState
           })

@@ -658,7 +658,7 @@ describe('the agent tiles of the Claude card (DUE069, Р9)', () => {
         expect(second.all().find(node => node.className === 'tile-desc')?.textContent).toBe('Asks questions\nuntil clear');
         expect(second.title).toBe('Asks questions\nuntil clear');
         second.events.click(); expect(postMessage).toHaveBeenLastCalledWith({ action: 'agent', name: 'Socrates' });
-        expect(plain(nodes).textContent).toBe('Обычный чат без агента'); expect(plain(nodes).disabled).toBe(false);
+        expect(plain(nodes).textContent).toBe('Обычный чат'); expect(plain(nodes).disabled).toBe(false);
         plain(nodes).events.click(); expect(postMessage).toHaveBeenLastCalledWith({ action: 'plain-chat' });
         expect(nodes.find(node => node.className.includes('history-note'))?.textContent).toContain('пока не подключено');
     });

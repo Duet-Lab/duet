@@ -42,11 +42,11 @@ describe('Idle contract structure', () => {
     expect(filesMatching('main', /configureAllAgents\s*\(/)).toEqual([])
   })
 
-  it("startup runs the post-start setup with the status owner's configure", () => {
+  it("startup runs the post-start setup with the status owner's status and configure", () => {
     // The setup itself is tested in core/startup-setup.test.ts; this pins its wiring.
     const index = readFileSync(join(SRC, 'main/index.ts'), 'utf-8')
     expect(index).toMatch(
-      /runPostStartSetup\(duetDataPath,[\s\S]*?configureAgents: hostSync\.configureAgents/
+      /runPostStartSetup\(duetDataPath,[\s\S]*?getAgents: hostSync\.getAgents,\s*configureAgents: hostSync\.configureAgents/
     )
   })
 

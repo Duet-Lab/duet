@@ -44,7 +44,6 @@ from config import (
     get_version,
 )
 from services.agent_templates import AgentDeployError
-from instructions import merge_duet_instructions
 from db import DatabaseManager
 from watcher import ManifestWatcher
 from mcp_handler import (
@@ -277,26 +276,6 @@ async def tickets_handler(request: Request) -> JSONResponse:
         {"text": result.text, "is_error": result.is_error, "tickets": result.tickets})
 
 
-async def merge_instructions_handler(request: Request) -> JSONResponse:
-    """POST /merge-duet-instructions: build the platform session prompt."""
-    # Bundled/deployed: electron-builder copies duet-core.md next to server.py
-    # (packages/instructions/ -> backend/). Dev: read it from the sibling package.
-    core_prompt_path = Path(__file__).parent / "duet-core.md"
-    if not core_prompt_path.exists():
-        core_prompt_path = Path(__file__).parent.parent / "instructions" / "duet-core.md"
-    try:
-        duet_data = get_duet_data_path()
-        errors_path = duet_data / "data" / "duet-instructions-errors.json"
-
-        result = merge_duet_instructions(core_prompt_path, duet_data, errors_path)
-        return JSONResponse(result)
-    except ConfigError as e:
-        return JSONResponse(
-            {"error": str(e), "code": "CONFIG_ERROR"},
-            status_code=422,
-        )
-
-
 # === Application Setup ===
 
 
@@ -417,7 +396,6 @@ def create_app() -> Starlette:
         Route("/workspaces", workspaces_handler, methods=["GET"]),
         Route("/scan", scan_handler, methods=["POST"]),
         Route("/deploy-instructions", deploy_instructions_handler, methods=["POST"]),
-        Route("/merge-duet-instructions", merge_instructions_handler, methods=["POST"]),
         Route("/tickets/{action}", tickets_handler, methods=["POST"]),
         # Mount MCP at /mcp (streamable HTTP transport)
         Mount("/mcp", app=mcp_app),

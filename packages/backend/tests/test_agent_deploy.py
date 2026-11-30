@@ -5,7 +5,7 @@ import stat
 
 import pytest
 
-from services.agent_templates import AgentDeployError
+from services.agent_templates import AgentDeployError, AgentInstallError
 from services.deploy_instructions import deploy_instructions
 from services.manifest import read_manifest
 
@@ -54,7 +54,7 @@ def agent_lab(tmp_path):
 def snapshot(ws):
     return {str(p.relative_to(ws)): (stat.S_IMODE(p.stat().st_mode), p.stat().st_mtime_ns,
                                     p.read_bytes() if p.is_file() else None)
-            for root in (".claude", ".codex", ".kimi-code", ".agents")
+            for root in (".claude", ".codex", ".agents")
             for p in [ws / root, *(ws / root).rglob("*")] if p.exists()}
 
 
@@ -77,11 +77,12 @@ def test_complete_build_and_idempotent_reinstall(agent_lab):
         assert not (root / "parts").exists() and not (root / "tests").exists()
         assert "{{as_written}}" in (root.parent / "ordinary/SKILL.md").read_text()
         assert not (root.parent / "ordinary/tests").exists()
-    for rel in (".claude/output-styles/Role.md", ".agents/agents/Role/agent.md", ".kimi-code/agents/agent.md"):
+    for rel in (".claude/agents/Role.md", ".codex/duet-instructions.md", ".agents/agents/Role/agent.md"):
         text = (ws / rel).read_text()
         assert "Сократ" in text and "@Library/style.md" in text
         assert "@Library\n---\nafter" in text and "unused: metadata" not in text
-    assert "../.claude/output-styles/Role.md" in (ws / ".codex/config.toml").read_text()
+    assert json.loads((ws / ".claude/settings.json").read_text()) == {"agent": "Role"}
+    assert '"duet-instructions.md"' in (ws / ".codex/config.toml").read_text()
     before = snapshot(ws)
     run()
     assert before == snapshot(ws)
@@ -106,7 +107,82 @@ def test_switch_modes_and_prune_old_set(agent_lab):
     run()
     run(skills=["@Library/ordinary"])
     assert (ws / ".claude/skills/.pruned/onboarding/SKILL.md").is_file()
-    assert not (ws / ".claude/output-styles/Role.md").exists()
+    assert not (ws / ".claude/settings.json").exists()
+    assert "\nduet-retired: " in (ws / ".claude/agents/Role.md").read_text()
+
+
+def test_switch_modes_with_a_new_prompt_name_retires_the_old_agent(agent_lab):
+    ws, home, _, run = agent_lab
+    run()
+    put(home / "other.md", "Other prompt")
+    report = run(system_prompt="@Library/other.md")
+    assert report["mode"] == "legacy"
+    assert json.loads((ws / ".claude/settings.json").read_text()) == {"agent": "other"}
+    assert "\nduet-retired: " in (ws / ".claude/agents/Role.md").read_text()
+    run()
+    assert json.loads((ws / ".claude/settings.json").read_text()) == {"agent": "Role"}
+    assert "duet-retired" not in (ws / ".claude/agents/Role.md").read_text()
+
+
+def test_mcp_servers_in_agent_mode(agent_lab):
+    ws, home, _, run = agent_lab
+    servers = {"stardew": {"url": "http://localhost:24842"}, "bad": {"command": "npx"}}
+    report = run(mcp_servers=servers)
+    assert report["mode"] == "agent"
+    assert report["warnings"] == ["mcp_servers: bad: unknown fields: command; skipped"]
+    assert report["deployed"]["mcp_servers_deployed"] == ["stardew"]
+    claude = {"mcpServers": {"stardew": {"type": "http", "url": "http://localhost:24842"}}}
+    assert json.loads((ws / ".mcp.json").read_text()) == claude
+    assert "[mcp_servers.stardew]" in (ws / ".codex/config.toml").read_text()
+
+    # A failed build changes nothing, `.mcp.json` included.
+    put(home / "head.md", "{{oops}}")
+    before = snapshot(ws)
+    with pytest.raises(AgentDeployError):
+        run(mcp_servers={})
+    assert snapshot(ws) == before
+    assert json.loads((ws / ".mcp.json").read_text()) == claude
+
+
+def test_unsafe_config_toml_stops_the_agent_install(agent_lab):
+    ws, _, _, run = agent_lab
+    put(ws / ".codex/config.toml", "mcp_servers = { a = { url = 'http://a' } }\n")
+    with pytest.raises(AgentInstallError, match="config.toml"):
+        run(mcp_servers={})
+
+
+def test_agent_mode_keeps_the_authors_fields_as_written(agent_lab):
+    ws, home, _, run = agent_lab
+    fields = 'initialPrompt: "1e3"\nplain: yes\ntools:\n  - "0o17"\ntext: |\n  last\n'
+    put(home / "style.md", f"---\nname: Role\n{fields}---\nPrompt\n")
+    run()
+    text = (ws / ".claude/agents/Role.md").read_text()
+    assert text.startswith(f'---\nname: "Role"\ndescription: "Role"\n{fields}---\n<!-- ')
+
+    put(home / "style.md", "---\n{name: Role, model: opus}\n---\nPrompt\n")
+    with pytest.raises(AgentDeployError, match="frontmatter layout"):
+        run()
+    assert (ws / ".claude/agents/Role.md").read_text() == text
+
+
+def test_agent_install_replaces_a_selected_symlinked_agent_of_the_user(agent_lab, tmp_path):
+    ws, _, _, run = agent_lab
+    mine = put(tmp_path / "shared/Mine.md", "---\nname: Mine\ndescription: d\n---\nMine")
+    put(ws / ".claude/settings.json", '{"agent": "Mine"}')
+    (ws / ".claude/agents").mkdir()
+    (ws / ".claude/agents/Mine.md").symlink_to(mine)
+    run()
+    assert json.loads((ws / ".claude/settings.json").read_text()) == {"agent": "Role"}
+    assert (ws / ".claude/agents/Mine.md").is_symlink() and mine.read_text().endswith("Mine")
+    assert (ws / ".codex/duet-instructions.md").is_file()
+
+
+def test_fence_inside_the_frontmatter_fails_before_install(agent_lab):
+    ws, home, _, run = agent_lab
+    put(home / "style.md", "---\nname: Role\ndescription: a---b\n---\nPrompt")
+    with pytest.raises(AgentDeployError, match="---"):
+        run(mcp_servers={"stardew": {"url": "http://localhost:24842"}})
+    assert not snapshot(ws) and not (ws / ".mcp.json").exists()
 
 
 @pytest.mark.parametrize(("source", "bad", "reason"), [
@@ -143,7 +219,7 @@ def test_scoped_strict_json_lookup(agent_lab):
         "{{#agent.empty}}{{bogus}}{{/agent.empty}}{{^agent.dict}}empty{{/agent.dict}}/"
         "{{agent.zero}}/{{agent.nil}}/{{agent.rows.1.name}}/{{{agent.name}}}")
     run()
-    assert "[R&amp;D][R&amp;D]/empty/0//row2/R&D" in (ws / ".claude/output-styles/style.md").read_text()
+    assert "[R&amp;D][R&amp;D]/empty/0//row2/R&D" in (ws / ".claude/agents/style.md").read_text()
 
 
 @pytest.mark.parametrize("field,value", [("boot-skill", None), ("workspace", "@Nobody"), ("skills", 1)])
@@ -172,12 +248,12 @@ def test_asset_symlink_never_copied(agent_lab, tmp_path):
     assert not snapshot(ws)
 
 
-def test_case_only_style_rename_keeps_both_live_client_entries(agent_lab):
+def test_case_only_rename_keeps_every_live_client_entry(agent_lab):
     ws, home, _, run = agent_lab
     run()
     put(home / "style.md", "---\nname: role\n---\nNew prompt")
     run()
-    for rel in (".claude/output-styles/role.md", ".agents/agents/role/agent.md"):
+    for rel in (".claude/agents/role.md", ".agents/agents/role/agent.md"):
         assert "New prompt" in (ws / rel).read_text()
 
 

@@ -111,9 +111,7 @@ export function computePageStatuses(input: PageStatusInput): PageStatuses {
     s['workspaces'] = scanResultToPageStatus(cachedScan)
   }
 
-  // AI Agents — needs_setup is warning, none found is skipped. Also the surface for
-  // a failed instructions merge: configureAllAgents merges before deploying, so a
-  // broken platform bundle leaves merged content missing → agents show needs_setup.
+  // AI Agents — needs_setup is warning, none found is skipped.
   if (agents !== null) {
     const found = agents.filter((a) => a.status !== 'not_found')
     if (found.length === 0) {

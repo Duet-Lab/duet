@@ -65,8 +65,6 @@ export interface DuetAPI {
 
   // Config
   setUserName: (name: string) => Promise<AppState>
-  /** Save the "Do Not Deploy Global Prompts" option; applied on the next configure. */
-  setDoNotDeployGlobalPrompts: (value: boolean) => Promise<AppState>
   setDeployChannel: (channel: 'dev' | 'prod') => Promise<AppState>
   getBackendSources: () => Promise<BackendSources>
   setDevBackendPath: (path: string) => Promise<AppState>

@@ -88,7 +88,7 @@ async function openWorkspaceWindow(
     forceNewWindow: boolean,
     paths: Paths
 ): Promise<void> {
-    const workspaceManager = new WorkspaceManager(paths.workspacesPath, paths.reposPath);
+    const workspaceManager = new WorkspaceManager(paths.workspacesPath);
     const workspaceFile = workspaceManager.workspaceFilePath(node.label);
 
     // The window of a workspace gets a colour by the same rules as the window of an intent.

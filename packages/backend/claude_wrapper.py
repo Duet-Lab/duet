@@ -16,7 +16,7 @@ The script adds `--agent <name>` to two kinds of launch in a Duet workspace wind
   agent;
 - a resumed chat (`--resume <session id>`): the agent the session first ran with, read
   from the session history.
-The card's plain chat («Обычный чат без агента») publishes a request with no `agent:` line
+The card's plain chat («Обычный чат») publishes a request with no `agent:` line
 in the same way: the new chat that takes it launches unchanged and answers
 `result: no-agent`, so that the plain tab claims a request of its own and never the one of
 a tile pressed right after it.

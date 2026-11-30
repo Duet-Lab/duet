@@ -57,9 +57,6 @@ const api = {
   setUserName: (name: string): Promise<AppState> =>
     ipcRenderer.invoke('config:set-user-name', name),
 
-  setDoNotDeployGlobalPrompts: (value: boolean): Promise<AppState> =>
-    ipcRenderer.invoke('config:set-do-not-deploy-global-prompts', value),
-
   setDeployChannel: (channel: 'dev' | 'prod'): Promise<AppState> =>
     ipcRenderer.invoke('config:set-deploy-channel', channel),
 
