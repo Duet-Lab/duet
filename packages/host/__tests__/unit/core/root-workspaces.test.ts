@@ -122,7 +122,7 @@ describe('core/root-workspaces', () => {
         JSON.stringify({
           version: 3,
           root_workspace_folders: [],
-          timestampTZ: { id: 'Z', value: 'UTC' }
+          custom: { key: 'value' }
         }),
         'utf-8'
       )
@@ -132,7 +132,7 @@ describe('core/root-workspaces', () => {
 
       const settings = JSON.parse(readFileSync(join(ctx.duetConfigDir, 'settings.json'), 'utf-8'))
       expect(settings.root_workspace_folders).toEqual(folders)
-      expect(settings.timestampTZ).toEqual({ id: 'Z', value: 'UTC' })
+      expect(settings.custom).toEqual({ key: 'value' })
     })
 
     it('throws if settings.json does not exist (caller must run wizard step 1 first)', () => {

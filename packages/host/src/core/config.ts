@@ -195,7 +195,7 @@ export const readSettingsConfig = (): Record<string, unknown> | null => {
  * - settings.json отсутствует или содержит невалидный JSON
  *
  * Раньше функция тихо начинала с пустого `{}` если файл отсутствовал/побит,
- * что приводило к беззвучной потере `timestampTZ` и других полей.
+ * что приводило к беззвучной потере остальных полей.
  * Теперь — fail loud (см. setMachineConfigKey).
  */
 export const setSettingsConfigKey = (key: string, value: unknown): void => {
@@ -231,8 +231,7 @@ export const setSettingsConfigKey = (key: string, value: unknown): void => {
 const DEFAULT_SETTINGS = {
   version: 3,
   user_name: 'Human',
-  root_workspace_folders: [] as string[],
-  timestampTZ: { id: 'Z', value: 'UTC' }
+  root_workspace_folders: [] as string[]
 }
 
 const DEFAULT_MACHINE_CONFIG = {

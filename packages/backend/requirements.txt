@@ -22,5 +22,8 @@ watchfiles>=1.0.0
 # TOML parsing for the system_prompt deploy (stdlib `tomllib` only from Python 3.11)
 tomli>=2.0; python_version < "3.11"
 
+# Time zones of change files (Windows has no system database)
+tzdata; sys_platform == "win32"
+
 # Render workspace agent instruction templates
 chevron==0.14.0

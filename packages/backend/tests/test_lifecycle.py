@@ -86,33 +86,6 @@ class TestStartupValidation:
         output = result.stderr + result.stdout
         assert "Port" in output or "port" in output or "Config error" in output
 
-    def test_startup_fails_without_timezone(self, tmp_path: Path) -> None:
-        """main() exits with error if timestampTZ not in settings."""
-        builder = DuetDataBuilder(tmp_path)
-        builder.build()
-
-        # Remove timestampTZ from settings
-        settings_path = builder.duet_config_path / "settings.json"
-        with open(settings_path, "r") as f:
-            settings = json.load(f)
-        del settings["timestampTZ"]
-        with open(settings_path, "w") as f:
-            json.dump(settings, f)
-
-        server_py = Path(__file__).parent.parent / "server.py"
-        env = {**os.environ, "DUET_POINTER_FILE": str(builder.pointer_path)}
-        result = subprocess.run(
-            [sys.executable, str(server_py)],
-            capture_output=True,
-            text=True,
-            timeout=5,
-            env=env,
-        )
-
-        assert result.returncode == 1
-        output = result.stderr + result.stdout
-        assert "timestampTZ" in output or "Config error" in output
-
     def test_startup_fails_without_root_workspace_folders(self, tmp_path: Path) -> None:
         """main() exits with error if root_workspace_folders not in settings."""
         builder = DuetDataBuilder(tmp_path)

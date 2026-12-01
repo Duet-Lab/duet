@@ -25,6 +25,10 @@ In both modes ``mcp_servers`` → the project MCP servers of Claude Code
 Antigravity (``.agents/mcp_config.json``). Absent key → no-op; present (even
 ``{}``) → exactly the declared set.
 
+In both modes the workspace's change files are read and checked before anything
+else; the banner of a prompt or a skill names the last one that affects it
+(`changeset.py`).
+
 Nothing is written, replaced, moved or deleted through a symlink inside the
 workspace folder: a symlink found on such a path is left as it is and reported in
 the result's ``errors``, and what lies behind it is skipped (`_SymlinkGuard`).
@@ -56,6 +60,7 @@ except ModuleNotFoundError:  # Python 3.10 (Host supports 3.10+): same parser, p
 from .agent_build import build_agent
 from .agent_templates import AgentDeployError, AgentInstallError, frontmatter
 from .at_paths import resolve_at_path
+from .changeset import Versions, read_versions
 from .manifest import Manifest
 from .skill_files import SKILL_EXCLUDED_DIRS
 
@@ -144,10 +149,14 @@ def deploy_instructions(
     """Deploy all instruction components for one workspace. Idempotent.
 
     Returns ``{mode, notes, deployed, warnings, errors}`` on success.
-    ``errors`` lists the symlinks the deploy refused to follow.
+    ``errors`` lists the symlinks the deploy refused to follow. An invalid
+    change file raises AgentDeployError.
     """
+    # Before the sources are read: a change file added during the deploy may
+    # describe an edit that this deploy misses, so it must not become the version.
+    versions = read_versions(workspace_folder, manifest.name)
     if manifest.deploy_mode == "agent":
-        return _deploy_agent(workspace_folder, manifest, repos_path, workspace_folders)
+        return _deploy_agent(workspace_folder, manifest, repos_path, workspace_folders, versions)
 
     warnings: list[str] = []
     errors: list[str] = []
@@ -155,11 +164,13 @@ def deploy_instructions(
     deployed: dict = {}
 
     deployed.update(
-        _deploy_skills(workspace_folder, manifest.skills, repos_path, workspace_folders, warnings, guard)
+        _deploy_skills(
+            workspace_folder, manifest.skills, repos_path, workspace_folders, warnings, guard, versions
+        )
     )
     deployed.update(
         _deploy_system_prompt(
-            workspace_folder, manifest.system_prompt, repos_path, workspace_folders, warnings, guard
+            workspace_folder, manifest.system_prompt, repos_path, workspace_folders, warnings, guard, versions
         )
     )
     servers = _valid_servers(manifest.mcp_servers, warnings)
@@ -180,7 +191,7 @@ class _InstallFailures(list):
 
 
 def _deploy_agent(workspace: Path, manifest: Manifest, repos_path: Path | None,
-                  workspace_folders: dict[str, str]) -> dict:
+                  workspace_folders: dict[str, str], versions: Versions) -> dict:
     ref = f"@{manifest.name}/context.json"
     installing = False
     try:
@@ -198,8 +209,8 @@ def _deploy_agent(workspace: Path, manifest: Manifest, repos_path: Path | None,
             installing = True
             failures = _InstallFailures(ref)
             guard = _SymlinkGuard(workspace, failures, strict=True)
-            deployed = _install_skills(workspace, build.skills, guard, staged=True)
-            deployed.update(_install_prompt(workspace, prompt, failures, guard))
+            deployed = _install_skills(workspace, build.skills, guard, versions, staged=True)
+            deployed.update(_install_prompt(workspace, prompt, failures, guard, versions))
             deployed.update(_install_mcp_servers(workspace, servers, failures, guard))
             return {"mode": "agent", "notes": [], "deployed": deployed, "warnings": warnings, "errors": []}
     except AgentDeployError:
@@ -221,6 +232,7 @@ def _deploy_skills(
     workspace_folders: dict[str, str],
     warnings: list[str],
     guard: _SymlinkGuard,
+    versions: Versions,
 ) -> dict:
     # Absent key → don't manage the skills dirs at all.
     if skills is None:
@@ -259,17 +271,17 @@ def _deploy_skills(
         seen[name] = entry
         to_deploy.append((name, src, entry))
 
-    return _install_skills(workspace_folder, to_deploy, guard)
+    return _install_skills(workspace_folder, to_deploy, guard, versions)
 
 
-def _install_skills(workspace_folder, to_deploy, guard, *, staged=False):
+def _install_skills(workspace_folder, to_deploy, guard, versions, *, staged=False):
     # Two client targets for the same declared set: `.claude/skills/` (Claude
     # Code) and `.agents/skills/` (cross-client convention).
     deployed, pruned = _deploy_and_prune_skills(
-        workspace_folder / CLAUDE_DIR / SKILLS_SUBDIR, to_deploy, guard, staged=staged
+        workspace_folder / CLAUDE_DIR / SKILLS_SUBDIR, to_deploy, guard, versions, staged=staged
     )
     agents_deployed, agents_pruned = _deploy_and_prune_skills(
-        workspace_folder / AGENTS_DIR / SKILLS_SUBDIR, to_deploy, guard, staged=staged
+        workspace_folder / AGENTS_DIR / SKILLS_SUBDIR, to_deploy, guard, versions, staged=staged
     )
 
     return {
@@ -295,7 +307,8 @@ def _named_entry(path: Path, name: str | None) -> bool:
 
 
 def _deploy_and_prune_skills(
-    target_root: Path, to_deploy: list[tuple[str, Path, str]], guard: _SymlinkGuard, *, staged=False
+    target_root: Path, to_deploy: list[tuple[str, Path, str]], guard: _SymlinkGuard, versions: Versions,
+    *, staged=False
 ) -> tuple[list[str], list[str]]:
     """Mirror the declared skill set into `target_root`, then prune.
 
@@ -318,7 +331,8 @@ def _deploy_and_prune_skills(
         for name, src, ref in to_deploy:
             if guard.blocked(target_root / name):
                 continue
-            _mirror_tree_bytes(src, target_root / name, ref, guard, staged=staged)
+            banner = _banner(ref, versions.skill(name))
+            _mirror_tree_bytes(src, target_root / name, banner, guard, staged=staged)
             deployed.append(name)
 
     pruned: list[str] = []
@@ -350,14 +364,14 @@ def _deploy_and_prune_skills(
 
 
 def _mirror_tree_bytes(
-    src_dir: Path, dst_dir: Path, ref: str | None = None, guard: _SymlinkGuard | None = None, *, staged=False
+    src_dir: Path, dst_dir: Path, banner: str | None = None, guard: _SymlinkGuard | None = None, *, staged=False
 ) -> None:
     """Mirror `src_dir` onto `dst_dir` as raw bytes (binary-safe), touching only
     what actually differs.
 
-    `ref` is the declared `@`-path of the skill. When given, the root
-    `SKILL.md` is written with the provenance banner inserted after its
-    frontmatter (`_bannered_skill_manifest`); every other file is a byte copy.
+    When `banner` is given, the root `SKILL.md` is written with it inserted
+    after the frontmatter (`_bannered_skill_manifest`); every other file is a
+    byte copy.
     The read-only mode says "not yours"; the banner says whose it is.
 
     Deliberately incremental rather than rmtree-and-rebuild. These trees are
@@ -429,8 +443,8 @@ def _mirror_tree_bytes(
             out.parent.mkdir(parents=True, exist_ok=True)
             executable = bool(src.stat().st_mode & stat.S_IXUSR)
             data = src.read_bytes()
-            if ref is not None and rel == Path(SKILL_MANIFEST):
-                data = _bannered_skill_manifest(data, ref)
+            if banner is not None and rel == Path(SKILL_MANIFEST):
+                data = _bannered_skill_manifest(data, banner)
             _write_if_changed(out, data, mode=0o555 if executable else 0o444)
 
     # Pass 2 — drop what the source no longer has. Deepest paths first, so a
@@ -461,7 +475,7 @@ def _is_excluded(rel: Path, is_dir: bool) -> bool:
     return any(part in SKILL_EXCLUDED_DIRS for part in dirs)
 
 
-def _bannered_skill_manifest(data: bytes, ref: str) -> bytes:
+def _bannered_skill_manifest(data: bytes, banner: str) -> bytes:
     """Insert the provenance banner into a `SKILL.md` body.
 
     The banner goes right after the closing `---` of the frontmatter, so the
@@ -474,7 +488,6 @@ def _bannered_skill_manifest(data: bytes, ref: str) -> bytes:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         return data
-    banner = _banner(ref)
     if text.startswith("---\n"):
         end = text.find("\n---\n", 4)
         if end != -1:
@@ -649,6 +662,7 @@ def _deploy_system_prompt(
     workspace_folders: dict[str, str],
     warnings: list[str],
     guard: _SymlinkGuard,
+    versions: Versions,
 ) -> dict:
     # Absent key → withdraw what we deployed earlier (a workspace that never
     # declared one has nothing of ours, so this is a no-op there).
@@ -661,21 +675,22 @@ def _deploy_system_prompt(
     if prompt is None:
         return {"system_prompt_written": [], "system_prompt_withdrawn": []}
 
-    return _install_prompt(workspace_folder, prompt, warnings, guard)
+    return _install_prompt(workspace_folder, prompt, warnings, guard, versions)
 
 
 def _install_prompt(
-    workspace_folder: Path, prompt: _Prompt, warnings: list[str], guard: _SymlinkGuard
+    workspace_folder: Path, prompt: _Prompt, warnings: list[str], guard: _SymlinkGuard, versions: Versions
 ) -> dict:
     """Write each client's prompt file, then the key that selects it. A file
     that a symlink kept from being written leaves its key as it was."""
     written: list[str] = []
     withdrawn: list[str] = []
+    banner = _banner(prompt.ref, versions.agent(prompt.name))
 
     # Claude Code
     agent_rel = f"{CLAUDE_AGENTS_DIR}/{prompt.name}.md"
     agent_file = workspace_folder / agent_rel
-    if _write_managed_if_changed(agent_file, _claude_agent(prompt), warnings, guard):
+    if _write_managed_if_changed(agent_file, _claude_agent(prompt, banner), warnings, guard):
         written.append(agent_rel)
         previous = _selected_claude_agent(workspace_folder, guard)
         if _set_json_key(workspace_folder / CLAUDE_SETTINGS, CLAUDE_KEY, prompt.name, warnings, guard):
@@ -688,7 +703,7 @@ def _install_prompt(
 
     # Codex
     if _write_managed_if_changed(
-        workspace_folder / CODEX_INSTRUCTIONS, _codex_instructions(prompt), warnings, guard
+        workspace_folder / CODEX_INSTRUCTIONS, _codex_instructions(prompt, banner), warnings, guard
     ):
         written.append(CODEX_INSTRUCTIONS)
         if _set_toml_top_key(
@@ -698,7 +713,7 @@ def _install_prompt(
 
     # Antigravity
     agy_rel = _agy_agent_rel(prompt.name)
-    if _write_managed_if_changed(workspace_folder / agy_rel, _agy_agent(prompt), warnings, guard):
+    if _write_managed_if_changed(workspace_folder / agy_rel, _agy_agent(prompt, banner), warnings, guard):
         written.append(agy_rel)
         _prune_generated_agy_agents(workspace_folder, keep=prompt.name, guard=guard)
 
@@ -800,8 +815,9 @@ def _str_field(meta: dict, key: str) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
-def _banner(ref: str) -> str:
-    return f"<!-- {GENERATED_BANNER} from {ref} — edit the source, not this file -->"
+def _banner(ref: str, version: str | None) -> str:
+    changeset = f"; changeset: {version}" if version else ""
+    return f"<!-- {GENERATED_BANNER} from {ref} — edit the source, not this file{changeset} -->"
 
 
 def _claude_frontmatter(name: str, description: str, meta: dict, source: str) -> str | None:
@@ -832,13 +848,13 @@ def _claude_frontmatter(name: str, description: str, meta: dict, source: str) ->
         return None
 
 
-def _claude_agent(prompt: _Prompt) -> str:
-    return f"---\n{prompt.front}---\n{_banner(prompt.ref)}\n{prompt.body}"
+def _claude_agent(prompt: _Prompt, banner: str) -> str:
+    return f"---\n{prompt.front}---\n{banner}\n{prompt.body}"
 
 
-def _codex_instructions(prompt: _Prompt) -> str:
+def _codex_instructions(prompt: _Prompt, banner: str) -> str:
     # No frontmatter: Codex sends the whole file to the model.
-    return f"{_banner(prompt.ref)}\n{prompt.body}"
+    return f"{banner}\n{prompt.body}"
 
 
 # --- Claude Code agents ------------------------------------------------------
@@ -977,7 +993,7 @@ def _agy_agent_rel(name: str) -> str:
     return f"{AGY_AGENTS_DIR}/{name}/{AGY_AGENT_FILE}"
 
 
-def _agy_agent(prompt: _Prompt) -> str:
+def _agy_agent(prompt: _Prompt, banner: str) -> str:
     front = yaml.dump(
         {
             "name": prompt.name,
@@ -997,7 +1013,7 @@ def _agy_agent(prompt: _Prompt) -> str:
         sort_keys=False,
         width=1_000_000,
     )
-    return f"---\n{front}---\n{_banner(prompt.ref)}\n{prompt.body}"
+    return f"---\n{front}---\n{banner}\n{prompt.body}"
 
 
 def _prune_generated_agy_agents(

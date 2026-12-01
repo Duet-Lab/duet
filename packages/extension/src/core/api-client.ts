@@ -15,10 +15,6 @@ export interface StopResponse {
     status: 'stopping';
 }
 
-export interface TimestampResponse {
-    timestamp: string;
-}
-
 export interface DuetDataPathResponse {
     path: string;
 }
@@ -113,10 +109,6 @@ export class DuetApiClient {
 
     async stop(): Promise<StopResponse> {
         return this.post('/stop');
-    }
-
-    async timestamp(): Promise<TimestampResponse> {
-        return this.get('/timestamp');
     }
 
     async duetDataPath(): Promise<DuetDataPathResponse> {

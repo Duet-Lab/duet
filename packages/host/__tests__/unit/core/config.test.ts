@@ -132,8 +132,7 @@ describe('core/config', () => {
       expect(settings).toEqual({
         version: 3,
         user_name: 'Human',
-        root_workspace_folders: [],
-        timestampTZ: { id: 'Z', value: 'UTC' }
+        root_workspace_folders: []
       })
     })
 
@@ -151,7 +150,7 @@ describe('core/config', () => {
       const settingsPath = join(ctx.duetConfigDir, 'settings.json')
       const custom = {
         root_workspace_folders: ['@MyWorkspace'],
-        timestampTZ: { id: 'M', value: 'Europe/Moscow' }
+        custom: { key: 'value' }
       }
       writeFileSync(settingsPath, JSON.stringify(custom))
 
@@ -262,14 +261,14 @@ describe('core/config', () => {
       })
       writeFileSync(
         join(ctx.duetConfigDir, 'settings.json'),
-        JSON.stringify({ root_workspace_folders: [], timestampTZ: { id: 'Z', value: 'UTC' } })
+        JSON.stringify({ root_workspace_folders: [], custom: { key: 'value' } })
       )
 
       setSettingsConfigKey('root_workspace_folders', ['/new/path'])
 
       const settings = JSON.parse(readFileSync(join(ctx.duetConfigDir, 'settings.json'), 'utf-8'))
       expect(settings.root_workspace_folders).toEqual(['/new/path'])
-      expect(settings.timestampTZ).toEqual({ id: 'Z', value: 'UTC' })
+      expect(settings.custom).toEqual({ key: 'value' })
     })
 
     it('throws if settings.json is missing (fail-loud, not silent recreate)', () => {

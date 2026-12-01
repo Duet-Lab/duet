@@ -136,7 +136,6 @@ class DuetDataBuilder:
 
     DEFAULT_SETTINGS = {
         "root_workspace_folders": [],
-        "timestampTZ": {"id": "Z", "value": "UTC"},
     }
 
     DEFAULT_MACHINE_CONFIG = {
@@ -177,10 +176,6 @@ class DuetDataBuilder:
 
     def with_port(self, port: int) -> "DuetDataBuilder":
         self._machine_config["port"] = port
-        return self
-
-    def with_timezone(self, tz_id: str, tz_value: str) -> "DuetDataBuilder":
-        self._settings["timestampTZ"] = {"id": tz_id, "value": tz_value}
         return self
 
     def with_root_workspace_folders(self, folders: list[str]) -> "DuetDataBuilder":

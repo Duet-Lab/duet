@@ -6,12 +6,10 @@ Tools delegate to services for the work itself.
 
 import functools
 import time
-from datetime import datetime
 from html import escape
 from pathlib import Path
 from collections.abc import Awaitable, Callable
 from typing import Annotated
-from zoneinfo import ZoneInfo
 
 import anyio
 from mcp.server.fastmcp import FastMCP
@@ -19,7 +17,7 @@ from mcp.shared.exceptions import McpError
 from mcp.types import CallToolResult, ErrorData, INVALID_PARAMS, TextContent, ToolAnnotations
 from pydantic import Field, ValidationError
 
-from config import get_duet_data_path, get_timezone, get_version
+from config import get_duet_data_path, get_version
 from services.agent_templates import AgentDeployError
 from services.entities import EntitiesService
 from services.resolve_paths import render_markdown
@@ -99,31 +97,12 @@ def get_entities_service() -> EntitiesService:
 # === Utility functions (stateless, no services needed) ===
 
 
-def get_timestamp() -> str:
-    """Get current timestamp in format YYMMDD_HHMMSS<tz>.
-
-    Uses timezone from settings.json (timestampTZ field).
-    """
-    tz_config = get_timezone()
-    tz = ZoneInfo(tz_config["value"])
-    return datetime.now(tz).strftime(f"%y%m%d_%H%M%S{tz_config['id']}")
-
-
 def get_duet_data_path_str() -> str:
     """Get absolute path to DuetData directory."""
     return str(get_duet_data_path().resolve())
 
 
 # === MCP Tool registrations ===
-
-
-@mcp.tool()
-def timestamp() -> str:
-    """Get current timestamp in format YYMMDD_HHMMSS<tz> (e.g., 260131_143052M).
-
-    Uses timezone from settings.json (timestampTZ field).
-    """
-    return get_timestamp()
 
 
 @mcp.tool()
@@ -516,7 +495,7 @@ async def move_ticket(
     """Close, reopen, shelve, or resume a ticket by moving it to work, backlog, or archive.
 
     Don't move ticket folders by hand. Moving a ticket to the archive closes
-    it: today's date (in the timezone from Duet's settings) is appended to
+    it: today's date on this machine is appended to
     `closed` in the frontmatter and the folder goes into the current month's
     archive folder. Moving it out of the archive reopens it and appends the
     date to `reopened`. Dates accumulate; nothing is overwritten. Moves
@@ -805,7 +784,9 @@ def deploy_instructions(workspace_paths: list[str]) -> dict:
 
     Returns the same report as `POST /deploy-instructions`: `{status: "ok", deployed,
     warnings, errors, mode, notes}`. An active agent builds before client writes; a failed
-    build or partial installation returns an MCP error. Returns `{status: "unknown", reason}` when the first path is not a
+    build, a partial installation, or an invalid change file in
+    `<workspace>/instructions/changeset/`, which is found before any write, returns an MCP
+    error. Returns `{status: "unknown", reason}` when the first path is not a
     workspace folder (`not_a_workspace_folder`) or the workspace has no readable manifest
     (`no_workspace_manifest`).
     """

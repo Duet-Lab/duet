@@ -40,7 +40,6 @@ from config import (
     get_log_path,
     get_port,
     get_root_workspace_folders,
-    get_timezone,
     get_version,
 )
 from services.agent_templates import AgentDeployError
@@ -49,7 +48,6 @@ from watcher import ManifestWatcher
 from mcp_handler import (
     get_duet_data_path_str,
     get_entities_service,
-    get_timestamp,
     get_orientation_service,
     init_services,
     mcp,
@@ -147,11 +145,6 @@ async def stop_handler(request: Request) -> JSONResponse:
     if _shutdown_event:
         _shutdown_event.set()
     return JSONResponse({"status": "stopping"})
-
-
-async def timestamp_handler(request: Request) -> JSONResponse:
-    """GET /timestamp - Current timestamp."""
-    return JSONResponse({"timestamp": get_timestamp()})
 
 
 async def duet_data_path_handler(request: Request) -> JSONResponse:
@@ -391,7 +384,6 @@ def create_app() -> Starlette:
     routes = [
         Route("/health", health_handler, methods=["GET"]),
         Route("/stop", stop_handler, methods=["POST"]),
-        Route("/timestamp", timestamp_handler, methods=["GET"]),
         Route("/duet-data-path", duet_data_path_handler, methods=["GET"]),
         Route("/workspaces", workspaces_handler, methods=["GET"]),
         Route("/scan", scan_handler, methods=["POST"]),
@@ -486,7 +478,6 @@ def main() -> None:
         duet_data = get_duet_data_path()
         get_version()
         get_port()
-        get_timezone()
         get_root_workspace_folders()
     except ConfigError as e:
         logger.error(f"Config error: {e}")

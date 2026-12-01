@@ -71,9 +71,9 @@ interface SchemaSpec {
 
 /**
  * settings.json schema:
- * - v1 (implicit): { business_folders: [...], timestampTZ: ... }  — no `version` field.
- * - v2: { version: 2, root_context_folders: [...], timestampTZ: ... }
- * - v3: { version: 3, root_workspace_folders: [...], timestampTZ: ... } — key renamed (DUE063).
+ * - v1 (implicit): { business_folders: [...] }  — no `version` field.
+ * - v2: { version: 2, root_context_folders: [...] }
+ * - v3: { version: 3, root_workspace_folders: [...] } — key renamed (DUE063).
  *
  * There is no v2 → v3 step: the DUE063 data migration (`migrate.py`, run while Host is stopped)
  * renames the key and sets `version: 3`. Host has no migration code for it, so a v2 file (and a
@@ -94,7 +94,7 @@ export const SETTINGS_SCHEMA: SchemaSpec = {
       } else {
         next.root_context_folders = []
       }
-      // preserve unrelated keys (timestampTZ, future custom keys)
+      // preserve unrelated keys
       for (const [k, v] of Object.entries(data)) {
         if (k === 'business_folders' || k === 'root_context_folders' || k === 'version') continue
         next[k] = v

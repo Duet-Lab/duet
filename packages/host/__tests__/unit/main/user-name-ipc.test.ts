@@ -61,7 +61,7 @@ describe('user-name IPC', () => {
 
   it('repairs a stored invalid value by saving the shown Human (UN1)', () => {
     const path = join(ctx.duetConfigDir, 'settings.json')
-    const settings = JSON.parse(readFileSync(path, 'utf-8'))
+    const settings = { ...JSON.parse(readFileSync(path, 'utf-8')), custom: { key: 'value' } }
     writeFileSync(path, JSON.stringify({ ...settings, user_name: null }))
     const broken = checkAppState()
     expect(broken.userName).toBe('Human')
@@ -73,7 +73,7 @@ describe('user-name IPC', () => {
     const saved = JSON.parse(readFileSync(path, 'utf-8'))
     expect(saved.user_name).toBe('Human')
     expect(saved.root_workspace_folders).toEqual(settings.root_workspace_folders)
-    expect(saved.timestampTZ).toEqual(settings.timestampTZ)
+    expect(saved.custom).toEqual(settings.custom)
   })
 
   it('does not write when schema migration is critically blocked', () => {

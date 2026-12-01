@@ -132,6 +132,22 @@ class TestEntries:
         content = result[0] if isinstance(result, tuple) else result
         assert json.loads(content[0].text) == http
 
+    async def test_bad_change_file_is_an_error_in_both(self, lab: dict, client: AsyncClient) -> None:
+        init_services(lab["service"], EntitiesService(lab["service"].db), time.time())
+        bad = lab["proj"] / "instructions/changeset/2026/11/30/1738_Bad.md"
+        bad.parent.mkdir(parents=True)
+        bad.write_text("---\ntimezone: America/Vancouver\n---\n", encoding="utf-8")
+        text = "Error: @Proj/instructions/changeset/2026/11/30/1738_Bad.md: 'affects' must be"
+
+        response = await client.post("/deploy-instructions", json={"workspace_paths": ["@Proj"]})
+        assert response.status_code == 422
+        assert response.json()["error"].startswith(text)
+
+        result = await mcp.call_tool("deploy_instructions", {"workspace_paths": ["@Proj"]})
+        assert result.isError
+        assert result.content[0].text.startswith(text)
+        assert not (lab["proj"] / ".claude").exists()
+
     async def test_tool_and_http_deploys_run_one_at_a_time(
         self, lab: dict, client: AsyncClient, monkeypatch: pytest.MonkeyPatch
     ) -> None:

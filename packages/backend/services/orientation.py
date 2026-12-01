@@ -36,9 +36,8 @@ import functools
 import re
 import unicodedata
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
 import yaml
 
@@ -46,7 +45,6 @@ from config import (
     get_duet_data_path,
     get_repos_path,
     get_root_workspace_folders,
-    get_timezone,
     get_user_name,
 )
 from db import DatabaseManager, Entity
@@ -633,11 +631,10 @@ class OrientationService:
         or `add_worktree`.
 
         Workspaces come from the entities DB, ticket codes are read from their
-        `INDEX.md` on every call, and "today" is the current date in the
-        timezone configured in settings.json. See `services/tickets/`.
+        `INDEX.md` on every call, and "today" is the machine's
+        local date. See `services/tickets/`.
         """
-        today = datetime.now(ZoneInfo(get_timezone()["value"])).date()
-        return _run_ticket_action(action, self._workspace_refs(), today,
+        return _run_ticket_action(action, self._workspace_refs(), date.today(),
                                   repos=get_repos_path(), **arguments)
 
     @_one_registry
@@ -651,7 +648,7 @@ class OrientationService:
         (`@DuetDev`). A folder inside a workspace (`@DUE062`, `@DuetDev/notes`),
         a repo folder, or an alpha path that doesn't resolve deploys nothing.
 
-        Agent build and installation failures raise AgentDeployError.
+        Agent build and installation failures and invalid change files raise AgentDeployError.
         Returns `{status, mode, notes, deployed, warnings, errors}` or `{status: "unknown", reason}`
         when the first path is no workspace folder (`not_a_workspace_folder`) or it has no
         readable manifest (`no_workspace_manifest`).

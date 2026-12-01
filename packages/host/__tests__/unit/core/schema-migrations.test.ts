@@ -54,7 +54,7 @@ describe('core/schema-migrations', () => {
       const v2 = {
         version: 2,
         root_context_folders: ['@A'],
-        timestampTZ: { id: 'Z', value: 'UTC' }
+        custom: { key: 'value' }
       }
       const result = applyMigrations(SETTINGS_SCHEMA, v2)
       expect(result.ok).toBe(false)
@@ -65,7 +65,7 @@ describe('core/schema-migrations', () => {
     })
 
     it('SETTINGS_SCHEMA: v1 reaches v2 and stops there → not ok', () => {
-      const v1 = { business_folders: ['@A'], timestampTZ: { id: 'Z', value: 'UTC' } }
+      const v1 = { business_folders: ['@A'], custom: { key: 'value' } }
       const result = applyMigrations(SETTINGS_SCHEMA, v1)
       expect(result.ok).toBe(false)
       if (!result.ok) {
@@ -78,7 +78,7 @@ describe('core/schema-migrations', () => {
       const v3 = {
         version: 3,
         root_workspace_folders: ['@A'],
-        timestampTZ: { id: 'Z', value: 'UTC' }
+        custom: { key: 'value' }
       }
       const result = applyMigrations(SETTINGS_SCHEMA, v3)
       expect(result.ok).toBe(true)
@@ -394,7 +394,7 @@ describe('core/schema-migrations', () => {
         version: 2,
         user_name: 'Andrei',
         root_context_folders: ['@БАЗА', '@МетаЛаб'],
-        timestampTZ: { id: 'Z', value: 'UTC' }
+        custom: { key: 'value' }
       })
       writeFileSync(filePath, raw, 'utf-8')
 
@@ -411,7 +411,7 @@ describe('core/schema-migrations', () => {
       const filePath = join(tr.tmpDir, 'settings.json')
       const raw = JSON.stringify({
         business_folders: ['@A'],
-        timestampTZ: { id: 'Z', value: 'UTC' }
+        custom: { key: 'value' }
       })
       writeFileSync(filePath, raw, 'utf-8')
 
@@ -427,7 +427,7 @@ describe('core/schema-migrations', () => {
       const v3 = {
         version: 3,
         root_workspace_folders: ['@A'],
-        timestampTZ: { id: 'Z', value: 'UTC' }
+        custom: { key: 'value' }
       }
       writeFileSync(filePath, JSON.stringify(v3, null, 2) + '\n', 'utf-8')
       const before = readFileSync(filePath, 'utf-8')

@@ -2,7 +2,7 @@
 
 Pointer-based architecture:
 - ~/.org.ve68.duet (pointer) → duetDataPath, duetConfigPath, machine
-- DuetConfig/settings.json → root_workspace_folders (@aliases), timestampTZ
+- DuetConfig/settings.json → root_workspace_folders (@aliases)
 - DuetConfig/{machine}.json → port, @alias mappings
 
 Backend reads pointer at startup, resolves all paths itself.
@@ -128,7 +128,7 @@ def read_settings() -> dict:
     """Read settings.json from DuetConfig.
 
     Returns:
-        Dict with root_workspace_folders (list of @aliases), timestampTZ.
+        Dict with root_workspace_folders (list of @aliases).
 
     Raises:
         ConfigError: If file is missing or invalid.
@@ -252,37 +252,6 @@ def get_port() -> int:
         )
 
     return port
-
-
-def get_timezone() -> dict:
-    """Get timezone configuration from settings.
-
-    Returns:
-        Dict with 'id' and 'value' keys.
-
-    Raises:
-        ConfigError: If timestampTZ is not set or invalid.
-    """
-    settings = read_settings()
-    timezone = settings.get("timestampTZ")
-
-    if timezone is None:
-        raise ConfigError(
-            "timestampTZ not set in settings.json. "
-            "Add 'timestampTZ' field with 'id' and 'value'."
-        )
-
-    if not isinstance(timezone, dict):
-        raise ConfigError(
-            f"timestampTZ must be a dict in settings.json, got {type(timezone).__name__}"
-        )
-
-    if "id" not in timezone or "value" not in timezone:
-        raise ConfigError(
-            "timestampTZ must have 'id' and 'value' keys in settings.json"
-        )
-
-    return timezone
 
 
 def get_root_workspace_folders() -> list[str]:

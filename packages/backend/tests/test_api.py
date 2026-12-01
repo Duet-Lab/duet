@@ -1,7 +1,9 @@
 """Tests for server.py - HTTP API endpoints."""
 
 import time
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -67,21 +69,6 @@ class TestHealthEndpoint:
         assert "version" in data
         assert data["version"] == "test"
         assert "uptime_seconds" in data
-
-
-@pytest.mark.asyncio
-class TestTimestampEndpoint:
-    """Tests for /timestamp endpoint."""
-
-    async def test_timestamp_format(self, client: AsyncClient) -> None:
-        response = await client.get("/timestamp")
-        assert response.status_code == 200
-
-        data = response.json()
-        ts = data["timestamp"]
-
-        assert len(ts) >= 14
-        assert "_" in ts
 
 
 @pytest.mark.asyncio
@@ -396,6 +383,25 @@ class TestTicketsEndpoint:
             "branch": None, "worktrees": [], "parked": {},
         }]
         assert (lab / "work" / "DUE037_Thesaurus" / "INDEX.md").is_file()
+
+    @pytest.mark.skipif(not hasattr(time, "tzset"), reason="needs time.tzset")
+    async def test_ticket_date_is_the_local_date_of_the_machine(
+        self, client: AsyncClient, lab: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # These two zones are 26 hours apart, so their dates always differ.
+        opened = []
+        try:
+            for name, zone in (("East", "Pacific/Kiritimati"), ("West", "Etc/GMT+12")):
+                monkeypatch.setenv("TZ", zone)
+                time.tzset()
+                response = await client.post("/tickets/new_ticket", json={"name": name, "code": "DUE"})
+                index = Path(response.json()["tickets"][0]["folder"]) / "INDEX.md"
+                opened.append(f"opened: {datetime.now(ZoneInfo(zone)).date()}")
+                assert opened[-1] in index.read_text(encoding="utf-8").splitlines()
+        finally:
+            monkeypatch.undo()
+            time.tzset()
+        assert opened[0] != opened[1]
 
     async def test_move_reports_the_new_place_as_data(
         self, client: AsyncClient, lab: Path

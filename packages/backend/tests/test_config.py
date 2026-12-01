@@ -2,7 +2,7 @@
 
 New architecture:
 - ~/.org.ve68.duet (pointer) → duetDataPath, duetConfigPath, machine
-- DuetConfig/settings.json → root_workspace_folders (@aliases), timestampTZ
+- DuetConfig/settings.json → root_workspace_folders (@aliases)
 - DuetConfig/{machine}.json → port, @alias mappings
 """
 
@@ -65,7 +65,6 @@ class TestReadSettings:
         """read_settings() reads settings.json from DuetConfig."""
         result = config.read_settings()
         assert "root_workspace_folders" in result
-        assert "timestampTZ" in result
 
     def test_raises_if_settings_not_found(
         self, duet_data: Path, tmp_path: Path
@@ -156,70 +155,6 @@ class TestGetPort:
             config.get_port()
 
 
-class TestGetTimezone:
-    """Tests for get_timezone()."""
-
-    def test_returns_timezone(self, duet_data: Path) -> None:
-        """get_timezone() returns timezone from settings."""
-        # Default timezone in DuetDataBuilder is {"id": "Z", "value": "UTC"}
-        result = config.get_timezone()
-        assert result["id"] == "Z"
-        assert result["value"] == "UTC"
-
-    def test_custom_timezone(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """get_timezone() returns custom timezone."""
-        builder = DuetDataBuilder(tmp_path)
-        builder.with_timezone("M", "Europe/Moscow")
-        builder.build()
-        monkeypatch.setenv("DUET_POINTER_FILE", str(builder.pointer_path))
-        config.reset_cache()
-
-        result = config.get_timezone()
-        assert result["id"] == "M"
-        assert result["value"] == "Europe/Moscow"
-
-    def test_raises_if_not_set(
-        self, duet_data: Path, tmp_path: Path
-    ) -> None:
-        """get_timezone() raises ConfigError if timestampTZ not set."""
-        settings_path = tmp_path / "DuetConfig" / "settings.json"
-        settings_path.write_text(json.dumps({"root_workspace_folders": []}))
-        config.reset_cache()
-
-        with pytest.raises(config.ConfigError, match="timestampTZ not set"):
-            config.get_timezone()
-
-    def test_raises_if_invalid_type(
-        self, duet_data: Path, tmp_path: Path
-    ) -> None:
-        """get_timezone() raises ConfigError if timestampTZ is not dict."""
-        settings_path = tmp_path / "DuetConfig" / "settings.json"
-        settings_path.write_text(json.dumps({
-            "root_workspace_folders": [],
-            "timestampTZ": "UTC"  # Should be dict
-        }))
-        config.reset_cache()
-
-        with pytest.raises(config.ConfigError, match="must be a dict"):
-            config.get_timezone()
-
-    def test_raises_if_missing_keys(
-        self, duet_data: Path, tmp_path: Path
-    ) -> None:
-        """get_timezone() raises ConfigError if missing id/value keys."""
-        settings_path = tmp_path / "DuetConfig" / "settings.json"
-        settings_path.write_text(json.dumps({
-            "root_workspace_folders": [],
-            "timestampTZ": {"id": "M"}  # Missing 'value'
-        }))
-        config.reset_cache()
-
-        with pytest.raises(config.ConfigError, match="must have 'id' and 'value'"):
-            config.get_timezone()
-
-
 class TestGetRootContextFolders:
     """Tests for get_root_workspace_folders()."""
 
@@ -248,7 +183,7 @@ class TestGetRootContextFolders:
         """get_root_workspace_folders() raises ConfigError if not set."""
         settings_path = tmp_path / "DuetConfig" / "settings.json"
         settings_path.write_text(json.dumps({
-            "timestampTZ": {"id": "Z", "value": "UTC"}
+            "version": 3
         }))
         config.reset_cache()
 
@@ -261,7 +196,6 @@ class TestGetRootContextFolders:
         """get_root_workspace_folders() raises ConfigError if not a list."""
         settings_path = tmp_path / "DuetConfig" / "settings.json"
         settings_path.write_text(json.dumps({
-            "timestampTZ": {"id": "Z", "value": "UTC"},
             "root_workspace_folders": "@БАЗА"  # Should be list
         }))
         config.reset_cache()
@@ -275,7 +209,6 @@ class TestGetRootContextFolders:
         """get_root_workspace_folders() raises ConfigError if alias not found."""
         settings_path = tmp_path / "DuetConfig" / "settings.json"
         settings_path.write_text(json.dumps({
-            "timestampTZ": {"id": "Z", "value": "UTC"},
             "root_workspace_folders": ["@Unknown"]
         }))
         config.reset_cache()
