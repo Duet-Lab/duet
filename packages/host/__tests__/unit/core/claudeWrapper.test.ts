@@ -176,12 +176,13 @@ describe('core/claudeWrapper', () => {
   describe('claudeWrapperLayout', () => {
     it('names the POSIX launcher and the backend venv interpreter bin/python3', () => {
       const layout = claudeWrapperLayout('/D', 'darwin')
-      expect(layout.launcherPath).toBe('/D/bin/claude-wrapper')
-      expect(layout.descriptionPath).toBe('/D/bin/claude-wrapper.json')
-      expect(layout.releasesDir).toBe('/D/bin/claude-wrapper-releases')
-      expect(layout.pythonPath).toBe('/D/.venv/bin/python3')
+      // Paths are joined with the host's separator, so expectations use join too.
+      expect(layout.launcherPath).toBe(join('/D', 'bin', 'claude-wrapper'))
+      expect(layout.descriptionPath).toBe(join('/D', 'bin', 'claude-wrapper.json'))
+      expect(layout.releasesDir).toBe(join('/D', 'bin', 'claude-wrapper-releases'))
+      expect(layout.pythonPath).toBe(join('/D', '.venv', 'bin', 'python3'))
       expect(layout.pythonPath).toBe(venvPythonPath(join('/D', '.venv'), 'darwin'))
-      expect(layout.backendScriptPath).toBe('/D/backend/claude_wrapper.py')
+      expect(layout.backendScriptPath).toBe(join('/D', 'backend', 'claude_wrapper.py'))
     })
 
     it('names the Windows .exe launcher and the venv Scripts/python.exe', () => {
