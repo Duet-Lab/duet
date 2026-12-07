@@ -1,1 +1,1 @@
-Error: `default_workspace` names Genesis, which is not a registered workspace. A ticket of DuetLab is worked on only in DuetLab or a desk inheriting its tickets: DuetLab, DuetDev. Nothing was changed.
+Error: `default_workspace` names Genesis, which is not a registered workspace. The default workspace of a DuetLab ticket is DuetLab or a desk inheriting its tickets: DuetLab, DuetDev. Nothing was changed.

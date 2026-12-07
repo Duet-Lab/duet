@@ -128,7 +128,8 @@ export function ownerOfTicketPath(ticketPath: string): string | null {
  * Whether a workspace may work on the tickets of an owner: its tickets
  * workspace is that owner — the owner itself, or a desk
  * (`ticket-code: inherit`) whose nearest ancestor with a code of its own is the
- * owner. Work on a ticket anywhere else — a satellite edit — is not allowed.
+ * owner. These are the workspaces a ticket's window is built around; an agent
+ * may still work on the ticket in any workspace.
  */
 export function worksOnTicketsOf(all: readonly WorkspaceEntity[], workspace: WorkspaceEntity, ownerPath: string): boolean {
     const tickets = ticketsWorkspaceOf(workspace, all);

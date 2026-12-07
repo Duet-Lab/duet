@@ -15,12 +15,11 @@ first folder is:
 
 The other folders of the window (`additional_folders`) are walked in order,
 and the first ticket folder among them — on the shelf of a registered
-workspace — is the window's ticket folder; it binds the window to that
-ticket when its owner is the tickets workspace of the first folder, and
-nothing further down the list is looked at. A `ticket` argument wins over
-the window's ticket and passes the same check. Satellite work is not allowed:
-a ticket of another owner is never given as the ticket of work, and the
-answer says in one line where it can be worked on.
+workspace — is the window's ticket folder, whoever owns it, and nothing
+further down the list is looked at. A `ticket` argument wins over the
+window's ticket. Any workspace may work on any ticket; only a first folder
+that is no workspace gets no ticket of work, and the answer says in one
+line to open a workspace instead.
 
 A session may also send a reading of its system prompt for calibration; the
 answer then echoes it and, when the key its prompt names matches, adds the
@@ -85,6 +84,7 @@ NOT_REGISTERED = (
 # them and asks to read their entry points.
 ROOT_LABEL = "root workspace folder"
 TICKETS_WORKSPACE_LABEL = "tickets workspace — the tickets this workspace works on live here"
+OWNER_LABEL = "ticket owner workspace — the ticket of work lives here"
 ACTIVE_LABEL = "active workspace folder — this session's system prompt and skills are deployed here"
 ACTIVE_ROOT_LABEL = (
     "active root workspace folder — this session's system prompt and skills are deployed here"
@@ -108,6 +108,7 @@ class _WindowTicket:
 
     section: str
     index: Path | None = None
+    owner: Path | None = None
 
 
 def _one_registry(method):
@@ -193,9 +194,9 @@ class OrientationService:
 
         `path` is the first folder of the window, `additional_folders` the
         others in their order. The ticket is `ticket` when given, otherwise
-        the window's ticket (`_window_ticket`); either is the ticket of work
-        only when its owner is the tickets workspace of `path`, and then a
-        section on it follows the plain answer. `key` and `interpretation`
+        the window's ticket (`_window_ticket`); either is the ticket of work,
+        whoever owns it, when `path` is itself a registered workspace folder,
+        and then a section on it follows the plain answer. `key` and `interpretation`
         serve calibration (see `_calibration`): without them the answer is
         exactly the plain orientation.
         """
@@ -213,64 +214,56 @@ class OrientationService:
                 additional_folders: list[str] | None) -> _WindowTicket | None:
         """The ticket this orientation is about: `ticket` if given, else the window's.
 
-        A ticket is the ticket of work only when the first folder is a
-        workspace whose tickets workspace is the ticket's owner; otherwise the
-        answer gets one line on where it can be worked on instead. A first
-        folder that is no workspace (a repo, a ticket's worktree, outside Duet)
-        has no ticket of work at all, whichever way the ticket was passed.
+        In a workspace any ticket is the ticket of work, whoever owns it. A
+        first folder that is no workspace (a repo, a ticket's worktree, outside
+        Duet) has no ticket of work at all, whichever way the ticket was
+        passed: the answer gets one line on how to work on the ticket instead.
         """
-        active = self.resolve_workspace(path)
-        tickets_home = self._tickets_workspace(active)[0] if active else None
-        home_folder = self._resolve_drive_path(tickets_home) if tickets_home else None
-
-        def mine(owner_folder: Path) -> bool:
-            return home_folder is not None and (
-                home_folder.resolve() == Path(owner_folder).resolve())
-
         window = self._window_ticket(additional_folders)
         explicit = (ticket or "").strip()
-        if window and not mine(window[1]):
-            if not explicit:
-                return _WindowTicket(self._foreign_line(window[0], active, window[1],
-                                                        window=True))
-            window = None
         if not explicit and not window:
             return None
+        if self.resolve_workspace(path) is None:
+            if explicit:
+                return self._outside_line(explicit)
+            return self._outside_line(window[0], window[1])
         env = self._ticket_env(date.today())
         try:
             owner, item = find_for_orientation(env, explicit or window[0])
         except TicketError as error:
             return _WindowTicket(f"**Ticket:** Error: {error}")
-        if not mine(owner.folder):
-            return _WindowTicket(self._foreign_line(item.number, active, owner.folder))
         note = ""
         if explicit and window and item.number != window[0]:
             note = (f"**Note:** the window's ticket folder is `@{window[0]}`, but `ticket` "
                     f"names `{explicit}`; this answer is about `{explicit}`.\n\n")
         index = item.index_path if item.has_index and item.index_path.is_file() else None
-        return _WindowTicket(note + ticket_orientation(env, owner, item), index=index)
+        return _WindowTicket(note + ticket_orientation(env, owner, item), index=index,
+                             owner=Path(owner.folder))
 
-    def _foreign_line(self, number: str, active: Entity | None, owner_folder: Path,
-                      window: bool = False) -> str:
-        """The one line for a ticket that can't be worked on where the session is.
+    def _outside_line(self, number: str, owner_folder: Path | None = None) -> _WindowTicket:
+        """The one line for a ticket named outside every workspace.
 
-        Inside a workspace it names that workspace; outside every workspace (a
-        repo, a ticket's worktree, outside Duet) it says where the ticket is
-        worked on and where to read its card.
+        A repo, a ticket's worktree or a folder outside Duet has no ticket of
+        work; the line says to open a workspace, names the owner, and says
+        where to read its card. `owner_folder` is given for the window's ticket folder; an
+        explicit `ticket` is looked up, and one that can't be found gets the
+        lookup's error.
         """
-        owner = self.resolve_workspace(str(owner_folder))
-        owner_name = owner.name if owner else Path(owner_folder).name
-        if active is None:
-            where = (f"The window's ticket folder `@{number}` is no ticket of work here, "
-                     f"because this folder is no workspace folder: it" if window else
-                     f"Ticket `@{number}` is no ticket of work here, because this folder is "
-                     f"no workspace folder: it")
-            return (f"{where} is worked on in its owner workspace `@{owner_name}` or a desk "
-                    f"inheriting its tickets; `tickets(number=\"{number}\")` gives its card.")
-        where = (f"The window's ticket folder `@{number}` cannot be worked "
-                 if window else f"Ticket `@{number}` cannot be worked ")
-        return (f"{where}on in `@{active.name}`; open it in its owner workspace "
-                f"`@{owner_name}` or a desk inheriting its tickets.")
+        if owner_folder is None:
+            try:
+                owner, item = find_for_orientation(self._ticket_env(date.today()), number)
+            except TicketError as error:
+                return _WindowTicket(f"**Ticket:** Error: {error}")
+            number, owner_folder = item.number, owner.folder
+            where = f"Ticket `@{number}`"
+        else:
+            where = f"The window's ticket folder `@{number}`"
+        found = self.resolve_workspace(str(owner_folder))
+        owner_name = found.name if found else Path(owner_folder).name
+        return _WindowTicket(
+            f"{where} is no ticket of work here, because this folder is no workspace "
+            f"folder: open a workspace to work on it (its owner workspace is "
+            f"`@{owner_name}`); `tickets(number=\"{number}\")` gives its card.")
 
     def _window_ticket(self, additional_folders: list[str] | None) -> tuple[str, Path] | None:
         """The number and owner folder of the window's ticket folder, or None.
@@ -278,8 +271,7 @@ class OrientationService:
         `additional_folders` are walked in order and the first ticket folder
         among them is the window's ticket folder; folders before it that are
         no ticket folders (repos, worktrees, the owner) are skipped, and the
-        search stops there whether or not that ticket may be worked on here.
-        Whether it may is decided against the first folder (`_ticket`).
+        search stops there.
         """
         for raw in additional_folders or []:
             found = self._ticket_folder(raw)
@@ -430,9 +422,10 @@ class OrientationService:
 
         The folders are named in reading order: the root workspace; for a
         workspace with `ticket-code: inherit` (a desk), its tickets workspace;
-        and the active workspace itself. The owner of a ticket of work is
-        always one of these. Other intermediate parents, desks or workspaces
-        without a code included, are left to the entry points. Repos are listed as the manifest declares them, at the
+        the active workspace itself; and the owner of the ticket of work when
+        it is none of these, a ticket of another owner. Other intermediate
+        parents, desks or workspaces without a code included, are left to the
+        entry points. Repos are listed as the manifest declares them, at the
         expected clone path, whether or not the clone exists yet. The ticket
         code comes in one line, for the ticket tools. A meta root workspace
         also gets the other root workspaces (`_other_root_lines`).
@@ -462,6 +455,10 @@ class OrientationService:
             add(entity, folder, ACTIVE_ROOT_LABEL, "root workspace")
         else:
             add(entity, folder, ACTIVE_LABEL, "workspace")
+        if ticket and ticket.owner is not None:
+            owner = self.resolve_workspace(str(ticket.owner))
+            if owner and all(item.entity.id != owner.id for item in listed):
+                add(owner, ticket.owner, OWNER_LABEL, "ticket owner workspace")
 
         paths = [_duet_data_line()]
         paths += [_path_line(item.entity.name, "; ".join(item.labels), item.folder)

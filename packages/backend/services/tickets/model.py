@@ -14,9 +14,9 @@ the same ones:
 - The **workspace of a ticket**: the one its `default-workspace` names when
   that is the owner or one of its desks, otherwise its owner.
 
-Satellite work is not allowed: a ticket is worked on only in a workspace
-whose tickets workspace is its owner — the owner itself or one of its desks
-(`allowed_workspaces`).
+Any workspace may work on any ticket, but what a ticket is tied to — its
+`default-workspace` and the repos it branches in — belongs to its owner and
+the owner's desks (`allowed_workspaces`).
 """
 
 from __future__ import annotations
@@ -363,7 +363,7 @@ def check_same_owner(workspaces: list[WorkspaceRef], owner: TicketOwner, number:
 
 def allowed_workspaces(workspaces: list[WorkspaceRef],
                        owner_folder: Path) -> list[WorkspaceRef]:
-    """Where a ticket of this owner may be worked on: the owner, then its desks.
+    """The workspaces a ticket of this owner is tied to: the owner, then its desks.
 
     A desk is a workspace whose tickets workspace is the owner. A workspace
     nested in the owner with no code, or with a code of its own, is not one.
@@ -401,15 +401,14 @@ def check_default_workspace(workspaces: list[WorkspaceRef], owner: TicketOwner,
                             raw: str) -> str:
     """The `default-workspace` value to write for a name a caller gave: `@<name>`.
 
-    The name must be the owner or one of its desks: a ticket is worked on
-    nowhere else. `@` in front is allowed.
+    The name must be the owner or one of its desks. `@` in front is allowed.
     """
     name = raw.strip().removeprefix("@").strip()
     problem = default_workspace_problem(workspaces, owner.folder, name)
     if problem:
         allowed = ", ".join(w.name for w in allowed_workspaces(workspaces, owner.folder))
-        raise TicketError(f"`default_workspace` names {name}, which {problem}. A ticket of "
-                          f"{owner.name} is worked on only in {owner.name} or a desk "
+        raise TicketError(f"`default_workspace` names {name}, which {problem}. The default "
+                          f"workspace of a {owner.name} ticket is {owner.name} or a desk "
                           f"inheriting its tickets: {allowed}. Nothing was changed.")
     return f"@{name}"
 

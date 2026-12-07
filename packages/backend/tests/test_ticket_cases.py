@@ -470,14 +470,14 @@ class TestWorkspaces:
 
     @pytest.mark.parametrize("code", [None, "GEN"])
     def test_foreign_default_workspace_creates_nothing(self, tree: dict, code) -> None:
-        """No satellite work: Genesis, with or without a code, is no desk of DuetLab."""
+        """`default-workspace` names only the owner or its desks; Genesis is no desk of DuetLab."""
         write_workspace(tree["genesis"], "Genesis", code)
         before = tree_of(tree["lab"])
         result = self.run(tree, "new_ticket", name="Agent Notes", code="DUE",
                           default_workspace="@Genesis")
         assert result.is_error
-        assert ("Genesis, which is neither the owner nor a desk inheriting its tickets. A "
-                "ticket of DuetLab is worked on only in DuetLab or a desk inheriting its "
+        assert ("Genesis, which is neither the owner nor a desk inheriting its tickets. The "
+                "default workspace of a DuetLab ticket is DuetLab or a desk inheriting its "
                 "tickets: DuetLab, DuetDev.") in result.text
         assert tree_of(tree["lab"]) == before
 

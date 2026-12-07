@@ -13,6 +13,7 @@ from scanner import Scanner
 from services.orientation import (
     ACTIVE_LABEL,
     ACTIVE_ROOT_LABEL,
+    OWNER_LABEL,
     INSIDE_REPO,
     INSIDE_WORKTREE,
     NOT_REGISTERED,
@@ -251,7 +252,7 @@ class TestOrientationWorkspace:
         else:
             answer = service.get_orientation(str(first), additional_folders=[str(lab), str(ticket)])
         assert answer.startswith("**User:** `Human`\n\n" + OUTSIDE_DUET + "\n\n")
-        assert "no workspace folder: it is worked on in its owner workspace `@Lab`" in answer
+        assert "open a workspace to work on it (its owner workspace is `@Lab`)" in answer
         assert "**Ticket:**" not in answer
 
     def test_entry_point_body_is_not_needed(self, tmp_path, db, monkeypatch) -> None:
@@ -463,26 +464,39 @@ class TestOrientationTicket:
         Scanner(db).scan()
         return OrientationService(db), lab, genesis
 
-    FOREIGN = ("open it in its owner workspace `@Lab` or a desk inheriting its tickets.")
-
     @pytest.mark.parametrize("code", ["GEN", None])
-    def test_foreign_ticket_as_second_folder_is_not_the_windows(self, tmp_path, db, monkeypatch,
-                                                               code) -> None:
-        """No satellite work: a Lab ticket in a Genesis window is not the ticket of work."""
+    def test_ticket_of_another_owner_as_second_folder(self, tmp_path, db, monkeypatch,
+                                                      code) -> None:
+        """Any workspace works on any ticket: a Lab ticket in a Genesis window is its ticket."""
         service, lab, genesis = self._genesis(tmp_path, db, monkeypatch, code)
-        ticket = _ticket(lab, "work", "LAB001_Agents", 'default-workspace: "@Genesis"\n')
+        ticket = _ticket(lab, "work", "LAB001_Agents")
 
         answer = service.get_orientation(str(genesis), additional_folders=[str(ticket), str(lab)])
 
-        plain = service.get_orientation(str(genesis))
-        assert answer == (
-            f"{plain}\n\nThe window's ticket folder `@LAB001` cannot be "
-            f"worked on in `@Genesis`; {self.FOREIGN}")
-        assert "**Ticket:**" not in answer and "@Lab`:" not in plain
+        assert "**Ticket:** `@LAB001` Agents — project, in work. Owner workspace: Lab." in answer
+        assert f"* `@Lab` ({OWNER_LABEL}): `{lab}`" in answer
+        steps = answer.split("**Next immediate steps:**\n")[1].split("\n\n")[0]
+        assert steps.endswith(
+            f"* Read workspace entry point: `{genesis / 'INDEX.md'}`\n"
+            f"* Read ticket owner workspace entry point: `{lab / 'INDEX.md'}`\n"
+            f"* Read ticket entry point: `{ticket / 'INDEX.md'}`")
+        assert "cannot be worked on" not in answer
+
+    def test_owner_already_listed_gets_no_second_line(self, tmp_path, db, monkeypatch) -> None:
+        """A ticket of the window's own tickets workspace, or of the root, adds no owner line."""
+        builder, service, lab = _lab(tmp_path, db, monkeypatch, ticket_code="LAB")
+        desk = lab / "Desk"
+        ManifestBuilder.workspace(desk, "Desk", ticket_code="inherit")
+        Scanner(db, repos_path=builder.get_repos_path()).scan()
+        _ticket(lab, "work", "LAB001_Task")
+        for first in (lab, desk):
+            answer = service.get_orientation(str(first), ticket="LAB001")
+            assert OWNER_LABEL not in answer and "ticket owner workspace entry point" not in answer
+            assert answer.count(f": `{lab}`") == 1
 
     @pytest.mark.parametrize("with_folders", [False, True])
-    def test_foreign_explicit_ticket_is_not_given(self, tmp_path, db, monkeypatch,
-                                                  with_folders) -> None:
+    def test_explicit_ticket_of_another_owner(self, tmp_path, db, monkeypatch,
+                                              with_folders) -> None:
         service, lab, genesis = self._genesis(tmp_path, db, monkeypatch)
         ticket = _ticket(lab, "work", "LAB001_Agents")
         folders = [str(ticket), str(lab)] if with_folders else None
@@ -490,22 +504,20 @@ class TestOrientationTicket:
         answer = service.get_orientation(str(genesis), additional_folders=folders,
                                          ticket="LAB001")
 
-        assert answer == (
-            f"{service.get_orientation(str(genesis))}\n\n"
-            f"Ticket `@LAB001` cannot be worked on in `@Genesis`; {self.FOREIGN}")
+        assert answer == service.get_orientation(str(genesis), additional_folders=[str(ticket)])
+        assert "**Ticket:** `@LAB001` Agents" in answer
 
-    def test_foreign_explicit_ticket_with_an_own_ticket_in_the_window(
+    def test_explicit_ticket_of_another_owner_wins_over_the_window(
         self, tmp_path, db, monkeypatch
     ) -> None:
-        """The explicit ticket is checked on its own: an allowed window ticket doesn't save it."""
         service, lab, genesis = self._genesis(tmp_path, db, monkeypatch)
         own = _ticket(genesis, "work", "GEN001_Own")
         _ticket(lab, "work", "LAB001_Agents")
         answer = service.get_orientation(str(genesis), additional_folders=[str(own)],
                                          ticket="LAB001")
-        assert answer.endswith(f"Ticket `@LAB001` cannot be worked on in `@Genesis`; "
-                               f"{self.FOREIGN}")
-        assert "**Ticket:**" not in answer
+        assert ("**Note:** the window's ticket folder is `@GEN001`, but `ticket` names "
+                "`LAB001`; this answer is about `LAB001`.") in answer
+        assert "**Ticket:** `@LAB001` Agents" in answer
 
     def test_desk_explicit_ticket_of_its_tickets_workspace(self, tmp_path, db, monkeypatch):
         builder, service, lab = _lab(tmp_path, db, monkeypatch, ticket_code="LAB")
@@ -531,20 +543,19 @@ class TestOrientationTicket:
         if how == "ticket":
             answer = service.get_orientation(str(first), ticket="LAB001")
             line = ("Ticket `@LAB001` is no ticket of work here, because this folder is no "
-                    "workspace folder: it is worked on in its owner workspace `@Lab` or a desk "
-                    'inheriting its tickets; `tickets(number="LAB001")` gives its card.')
+                    "workspace folder: open a workspace to work on it (its owner workspace is "
+                    '`@Lab`); `tickets(number="LAB001")` gives its card.')
         else:
             answer = service.get_orientation(
                 str(first), additional_folders=[str(builder.get_repo_path("Duet")), str(ticket)])
             line = ("The window's ticket folder `@LAB001` is no ticket of work here, because "
-                    "this folder is no workspace folder: it is worked on in its owner workspace "
-                    '`@Lab` or a desk inheriting its tickets; `tickets(number="LAB001")` gives '
-                    "its card.")
+                    "this folder is no workspace folder: open a workspace to work on it (its "
+                    'owner workspace is `@Lab`); `tickets(number="LAB001")` gives its card.')
         assert answer == f"{service.get_orientation(str(first))}\n\n{line}"
         assert "**Ticket:**" not in answer and "Read ticket entry point" not in answer
 
     def test_meta_workspace_window_with_a_ticket_of_another_root(self, tmp_path, db, monkeypatch):
-        """The meta workspace manages the other roots but doesn't work on their tickets."""
+        """The meta workspace works on the tickets of the other roots too."""
         builder = DuetDataBuilder(tmp_path)
         builder.add_root_workspace("Base", meta=True)
         builder.add_root_workspace("Family")
@@ -558,11 +569,9 @@ class TestOrientationTicket:
         answer = OrientationService(db).get_orientation(
             str(base), additional_folders=[str(ticket), str(family)])
 
-        assert answer.endswith("The window's ticket folder `@DMD001` cannot "
-                               "be worked on in `@Base`; open it in its owner workspace "
-                               "`@Family` or a desk inheriting its tickets.")
         assert f"* `@Family`: `{family}` — entry point `INDEX.md`" in answer
-        assert "**Ticket:**" not in answer
+        assert f"* `@Family` ({OWNER_LABEL}): `{family}`" in answer
+        assert "**Ticket:** `@DMD001` Garden" in answer
 
     @pytest.mark.parametrize("place", ["third", "last"])
     def test_first_ticket_folder_anywhere_in_the_window(self, tmp_path, db, monkeypatch, place):
@@ -582,8 +591,8 @@ class TestOrientationTicket:
         answer = service.get_orientation(str(lab), additional_folders=[str(first), str(second)])
         assert "**Ticket:** `@LAB001` First" in answer and "LAB002" not in answer
 
-    def test_a_foreign_first_ticket_folder_stops_the_search(self, tmp_path, db, monkeypatch):
-        """No falling through to an allowed ticket further down the list."""
+    def test_first_ticket_folder_of_another_owner_wins(self, tmp_path, db, monkeypatch):
+        """The first ticket folder is the window's, whoever owns it."""
         builder = DuetDataBuilder(tmp_path)
         builder.add_root_workspace("Root")
         builder.build(monkeypatch)
@@ -598,10 +607,7 @@ class TestOrientationTicket:
 
         answer = service.get_orientation(str(genesis), additional_folders=[str(foreign), str(own)])
 
-        assert answer.endswith("The window's ticket folder `@LAB001` cannot be worked on in "
-                               "`@Genesis`; open it in its owner workspace `@Lab` or a desk "
-                               "inheriting its tickets.")
-        assert "**Ticket:**" not in answer and "GEN001" not in answer
+        assert "**Ticket:** `@LAB001` Agents" in answer and "GEN001" not in answer
 
     @pytest.mark.parametrize("folder", [
         "notes/LAB001_Task",           # not on a shelf

@@ -130,7 +130,7 @@ describe('DUE063: the rules of resolution', () => {
         expect(ticketWorkspace(registry, lab, 'Nowhere')).toEqual({ workspace: lab, refused: { name: 'Nowhere', why: 'unknown' } });
     });
 
-    it('satellite work is not allowed: a foreign default-workspace falls back to the owner', () => {
+    it('a foreign default-workspace falls back to the owner', () => {
         const lab = byName('DuetLab');
         expect(ticketWorkspace(registry, lab, 'Genesis')).toEqual({ workspace: lab, refused: { name: 'Genesis', why: 'foreign' } });
         expect(ticketWorkspace(registry, lab, 'БАЗА')).toEqual({ workspace: lab, refused: { name: 'БАЗА', why: 'foreign' } });
@@ -482,7 +482,7 @@ describe('DUE063: TicketOpener builds the window around the ticket\'s workspace'
         expect(runtime.reserve).toHaveBeenCalledWith(expect.objectContaining({ workspace: 'DuetLab', workspacePath: LAB, ticket: 'DUE070' }));
     });
 
-    it('with a foreign @Genesis — satellite work — the window opens at the owner and says why', async () => {
+    it('with a foreign @Genesis the window opens at the owner and says why', async () => {
         const { mem, open } = opener('---\nticket-type: project\ndefault-workspace: "@Genesis"\n---\n');
         await open();
         expect(folders(mem)).toEqual([LAB, T, '../../repos/Duet.git']);

@@ -447,9 +447,9 @@ async def new_ticket(
     The ticket lives in its owner workspace: the one `code` or `parent`
     names, or the tickets workspace of `workspace`. Created from a desk (a
     workspace with `ticket-code: inherit`), the ticket gets
-    `default-workspace: "@<workspace>"`, so it opens where it was created. A
-    ticket is worked on only in its owner or a desk inheriting its tickets,
-    so `default_workspace` accepts nothing else.
+    `default-workspace: "@<workspace>"`, so it opens where it was created.
+    `default_workspace` accepts only the owner or a desk inheriting its
+    tickets.
 
     Not idempotent: every successful call creates a new ticket with a new
     number. If a call's outcome is unknown (for example, the response was
@@ -718,9 +718,8 @@ def orientation(
             folder outside Duet.
         additional_folders: The window's other folders, in order, as absolute
             paths. The first ticket folder among them is the window's ticket
-            folder: when its owner is this workspace's tickets workspace, the
-            answer is about that ticket, as with `ticket`; folders after it
-            are not examined.
+            folder, whoever owns it: the answer is about that ticket, as with
+            `ticket`; folders after it are not examined.
         key: Optional; only what the session's system prompt names.
         interpretation: Optional; the session's own text, returned as sent.
         ticket: Optional; a ticket number. Wins over the window's ticket, and
@@ -729,15 +728,15 @@ def orientation(
             paths after the plain answer. Repo addresses like `@Duet.git`
             always mean the main clone, never a worktree.
 
-    A ticket is worked on only in its owner workspace or a desk inheriting its
-    tickets. A ticket of another owner, by `ticket` or as the window's ticket
-    folder, is not given as the ticket of work: the answer orients by the
-    first folder and says in one line where the ticket can be worked on.
+    Any workspace may work on any ticket, including a ticket of another
+    owner. A first folder that is no workspace folder (a repo, a ticket's
+    worktree, outside Duet) has no ticket of work: the answer says in one
+    line where the ticket is worked on instead.
 
     Returns Markdown: the user's name, then the folders to know with their
     roles — the root workspace, for a desk (`ticket-code: inherit`) its tickets
-    workspace, where the tickets it works on live, and the active workspace —
-    and the repos; the
+    workspace, where the tickets it works on live, the active workspace, and
+    the owner of a ticket of another owner — and the repos; the
     ticket code; and the entry points to read first, in that order. A meta
     root workspace also gets the folders of the other root workspaces. When
     `interpretation` is sent, the answer ends with it, and with more when the
