@@ -184,10 +184,11 @@ async def test_build_and_install_failures_match_across_transports(lab, client):
     ws = lab["proj"]
     config = json.loads((ws / "context.json").read_text())
     config.pop("skills")
-    config["agent"] = {"name":"Test", "workspace":"@Proj", "sysprompt":"@Proj/msg.md",
+    config["workspace_type"] = "agent"
+    config["agent"] = {"name":"Proj", "workspace":"@Proj", "sysprompt":"@Proj/msg.md",
                        "boot-skill":{"path":"@Proj/task.md", "modules":["@Proj/unit"]}}
     put(ws / "context.json", json.dumps(config))
-    put(ws / "msg.md", "# Test")
+    put(ws / "msg.md", "---\nname: Proj\n---\n# Test")
     put(ws / "msg-calibration.md", "---\nkey: k\n---\nShared reading")
     assert lab["service"]._calibration_file(str(ws)) == ("k", "Shared reading")
     put(ws / "task.md", "---\nname: task\ndescription: boot\n---\nBoot")
@@ -205,3 +206,20 @@ async def test_build_and_install_failures_match_across_transports(lab, client):
             assert not snapshot(ws)
             put(ws / "unit/main.md", "---\nread_when: testing\n---\nRead me")
             put(ws / ".codex/config.toml", "invalid [")
+
+
+@pytest.mark.asyncio
+async def test_ordinary_workspace_cannot_install_an_agent(lab, client):
+    from tests.test_agent_deploy import snapshot
+
+    ws = lab["proj"]
+    args = {"workspace_paths": ["@Proj"]}
+    lab["service"].deploy_instructions(**args)
+    before = snapshot(ws)
+    config = json.loads((ws / "context.json").read_text())
+    config["agent"] = {"name": "Proj", "workspace": "@Proj"}
+    (ws / "context.json").write_text(json.dumps(config))
+    response = await client.post("/deploy-instructions", json=args)
+    assert response.status_code == 422
+    assert "ordinary workspaces cannot declare agent" in response.json()["error"]
+    assert snapshot(ws) == before

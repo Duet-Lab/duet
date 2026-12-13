@@ -354,12 +354,30 @@ class TestDeployFieldsValidation:
 
     @pytest.mark.parametrize("declared, mode", [
         ({}, "legacy"),
-        ({"agent": {}}, "agent"),
-        ({"agent": {}, "skills": []}, "legacy"),
+        ({"workspace_type": "ordinary", "skills": []}, "legacy"),
+        ({"workspace_type": "agent", "agent": {"name": "X", "workspace": "@X"}}, "agent"),
     ])
     def test_mcp_servers_does_not_select_the_deploy_mode(self, tmp_path: Path, declared, mode) -> None:
         _write(tmp_path, {"version": 4, "name": "X", "mcp_servers": {}, **declared})
         assert read_manifest(tmp_path).deploy_mode == mode
+
+    @pytest.mark.parametrize("declared", [
+        {"agent": {"name": "X", "workspace": "@X"}},
+        {"workspace_type": "ordinary", "agent": None},
+        {"workspace_type": "agent"},
+        {"workspace_type": "agent", "agent": 42},
+        {"workspace_type": "agent", "agent": {"name": "X", "workspace": "@Y"}},
+        {"workspace_type": "agent", "agent": {"name": "Y", "workspace": "@X"}},
+        {"workspace_type": "agent", "agent": {"name": "X", "workspace": "@X"}, "skills": []},
+        {"workspace_type": "agent", "agent": {"name": "X", "workspace": "@X"}, "system_prompt": None},
+        {"workspace_type": "other"},
+    ])
+    def test_rejects_conflicting_workspace_identity(self, tmp_path, declared):
+        _write(tmp_path, {"version": 4, "name": "X", **declared})
+        errors = []
+        assert read_manifest(tmp_path, errors) is None
+        assert errors[0]["reason_code"] == "invalid_manifest"
+        assert errors[0]["description"]
 
     def test_system_prompt_empty_string(self, tmp_path: Path) -> None:
         _write(tmp_path, {"version": 4, "name": "X", "system_prompt": "  "})

@@ -122,7 +122,8 @@ Three entity types live in `entities.db`:
 | `reference_repos` | map | optional | `{name: url}` for read-only clones |
 | `description` | string | legacy | Accepted by the v4 reader for compatibility, but ignored by workspace listings. Author descriptions in `INDEX.md` frontmatter |
 | `skills` | list | optional | `@`-paths to skill dirs deployed into `<workspace>/.claude/skills/` and `<workspace>/.agents/skills/` (see [Deploy Instructions](#deploy-instructions)) |
-| `agent` | object | optional | Build a prompt and a boot skill from templates, only if neither legacy key is present. See [Workspace agent](#workspace-agent). |
+| `workspace_type` | string | optional | `ordinary` (default) or `agent`. Only an agent workspace may declare an agent. |
+| `agent` | object | agent workspaces only | Required in an agent workspace. Build a prompt and a boot skill from templates. See [Workspace agent](#workspace-agent). |
 | `system_prompt` | string | optional | A single `@`-path to a Markdown prompt (optional frontmatter + body) that becomes the workspace's **system prompt**: the agent of the main session in Claude Code, the instructions file in Codex, and a custom agent in Antigravity (see [Deploy Instructions](#deploy-instructions)). It replaces the client's default prompt |
 | `mcp_servers` | object | optional | The workspace's MCP servers, `{"<name>": {"url": "<address>"}}`, for Claude Code, Codex and Antigravity (see [MCP servers](#mcp-servers-mcp_servers)). Absent or `null` → Duet does not manage the clients' project servers; `{}` → no servers. The reader checks only that the value is an object; the deploy checks the entries |
 
@@ -565,24 +566,28 @@ affects:                      # entities that changed, by their deployed names
 
 #### Workspace agent
 
-A top-level `skills` or `system_prompt` key selects legacy deployment by **presence**, including an empty list or null. If both formats are present, the report explains the choice; Duet does not inspect the ignored agent. Without either key, an `agent` declaration selects strict compilation. With none of the three keys, Duet withdraws the prompt it deployed earlier and leaves the skills alone. `mcp_servers` works in both modes and does not take part in the choice.
+Ordinary workspaces use `system_prompt` and `skills`. They cannot declare `agent`, even as null. Without a prompt declaration Duet withdraws its previous prompt; an absent `skills` leaves installed skills alone. An empty list manages an empty set. `mcp_servers` is independent of workspace type.
+
+An agent workspace declares `workspace_type: "agent"` and exactly one `agent`. Its name must match the registered workspace name from INDEX.md, and its `workspace` must point to that workspace. Top-level `skills` and `system_prompt` are forbidden, even as empty or null values. A conflicting manifest is rejected rather than silently selecting a different deployment. Here is an example for a workspace named Editor:
 
 ```json
 {
+  "version": 4,
+  "workspace_type": "agent",
   "agent": {
-    "name": "Midas",
-    "workspace": "@MidasTouch",
-    "sysprompt": "@MidasTouch/instructions/midas.md",
+    "name": "Editor",
+    "workspace": "@Editor",
+    "sysprompt": "@Editor/instructions/editor.md",
     "boot-skill": {
-      "path": "@MidasTouch/instructions/onboarding.md",
-      "modules": ["@MidasTouch/instructions/helpers"]
+      "path": "@Editor/instructions/onboarding.md",
+      "modules": ["@Editor/instructions/helpers"]
     },
     "skills": []
   }
 }
 ```
 
-The name, registered workspace, prompt template and boot template are required. Both lists default to empty. The active window's workspace is the install destination; the agent's workspace may be a different one. The boot template filename, minus `.md`, names the skill folder: `onboarding.md` installs as `onboarding/SKILL.md`. The rendered skill needs the matching lowercase skill name, a description and a nonempty body. The rendered prompt follows the same rules as a `system_prompt` source. Ordinary skills are copied, not rendered.
+The name, workspace, prompt template and boot template are required. Both lists default to empty. The rendered prompt name must also match the workspace name. Templates and modules may still reference shared sources in other workspaces. The boot template filename, minus `.md`, names the skill folder: `onboarding.md` installs as `onboarding/SKILL.md`. The rendered skill needs the matching lowercase skill name, a description and a nonempty body. The rendered prompt follows the same rules as a `system_prompt` source. Ordinary skills are copied, not rendered.
 
 Templates see the complete JSON object as `agent` (including custom fields) and the ordered `boot_modules` list. Each row contains the module directory's `name`, the installed entry's relative `path` and the author's `read_when`. A module can live anywhere addressed by a deployment alpha path. Its required `main.md` has a YAML header with a nonblank string `read_when`; its rendered body is installed as `references/<name>.md`. Files under `references/` and `scripts/` are copied with their relative paths under the corresponding `<name>/` subdirectory; empty asset directories and development cache directories are not installed. Other entries, including `parts/`, `tests/` and `spec/`, are not copied.
 

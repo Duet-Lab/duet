@@ -61,6 +61,7 @@ from services.resolve_paths import (
 from services.tickets import Result as TicketResult, TicketEnv, run as _run_ticket_action
 from services.tickets.model import TicketError, parse_number
 from services.tickets.views import find_for_orientation, ticket_orientation
+from services.agent_templates import AgentDeployError
 from services.deploy_instructions import deploy_instructions as _deploy_instructions
 
 
@@ -658,7 +659,10 @@ class OrientationService:
             return {"status": "unknown", "reason": "not_a_workspace_folder"}
 
         drive_path = self._resolve_drive_path(entity)
-        manifest = read_manifest(drive_path) if drive_path else None
+        errors: list[dict] = []
+        manifest = read_manifest(drive_path, errors) if drive_path else None
+        if not manifest and errors and errors[0]["reason_code"] == "invalid_manifest":
+            raise AgentDeployError(errors[0]["path"], errors[0]["description"])
         if not drive_path or not manifest:
             return {"status": "unknown", "reason": "no_workspace_manifest"}
 

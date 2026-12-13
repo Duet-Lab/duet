@@ -1,8 +1,8 @@
 """Deploy a workspace's instruction components into its Drive folder.
 
 Triggered by Extension on workspace open (`POST /deploy-instructions`). Reads a
-workspace's `context.json` and writes client files inside the workspace. Either
-legacy key selects the declarations below. Otherwise an ``agent`` builds its
+workspace's `context.json` and writes client files inside the workspace. An ordinary
+workspace uses the declarations below. An agent workspace builds its
 prompt and skill set in staging before installation; failures raise AgentDeployError.
 
 - ``skills`` → ``<workspace>/.claude/skills/<name>/`` (Claude Code) and
@@ -175,8 +175,7 @@ def deploy_instructions(
     )
     servers = _valid_servers(manifest.mcp_servers, warnings)
     deployed.update(_install_mcp_servers(workspace_folder, servers, warnings, guard))
-    notes = ["Top-level skills or system_prompt selected; agent was ignored."] if manifest.agent_ignored else []
-    return {"mode": "legacy", "notes": notes, "deployed": deployed, "warnings": warnings, "errors": errors}
+    return {"mode": "legacy", "notes": [], "deployed": deployed, "warnings": warnings, "errors": errors}
 
 
 class _InstallFailures(list):
@@ -204,6 +203,8 @@ def _deploy_agent(workspace: Path, manifest: Manifest, repos_path: Path | None,
             )
             if prompt is None:
                 raise AgentDeployError(build.prompt_ref, "; ".join(problems))
+            if prompt.name != manifest.name:
+                raise AgentDeployError(build.prompt_ref, f"expected prompt name {manifest.name!r}, got {prompt.name!r}")
             warnings: list[str] = []
             servers = _valid_servers(manifest.mcp_servers, warnings)
             installing = True

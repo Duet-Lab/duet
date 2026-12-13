@@ -22,21 +22,21 @@ def put(file, content):
 @pytest.fixture
 def agent_lab(tmp_path):
     ws, home = tmp_path / "workspace", tmp_path / "sources"
-    homes = {"Target": str(ws), "Library": str(home)}
-    put(ws / "INDEX.md", "---\nname: Target\n---\n")
+    homes = {"Role": str(ws), "role": str(ws), "Library": str(home)}
+    put(ws / "INDEX.md", "---\nname: Role\n---\n")
     agent = {
-        "name": "Сократ", "workspace": "@Library", "sysprompt": "@Library/style.md",
+        "name": "Role", "display": "Сократ", "workspace": "@Role", "sysprompt": "@Library/style.md",
         "boot-skill": {"path": "@Library/onboarding.md", "modules": ["@Library/a", "@Library/b"]},
         "skills": ["@Library/ordinary"], "settings": {"enabled": False}, "empty": [],
     }
-    put(home / "style.md", "---\nname: Role\n---\n{{agent.name}}\n{{> head.md}}\n")
+    put(home / "style.md", "---\nname: Role\n---\n{{agent.display}}\n{{> head.md}}\n")
     put(home / "head.md", "---\nunused: metadata\n---\n{{> @Library/nested.md}}\n---\nafter\n")
     put(home / "nested.md", "{{agent.workspace}}\n")
     put(home / "onboarding.md", "---\nname: onboarding\ndescription: Start here\n---\n{{> catalog.md}}\n")
     put(home / "catalog.md", "{{#boot_modules}}\n{{{path}}} | {{{read_when}}}\n{{/boot_modules}}\n")
     for name in ("a", "b"):
         put(home / name / "main.md", f"---\nread_when: use {name} & review\n---\n{{{{> parts/example.md}}}}\n")
-        put(home / name / "parts/example.md", name + " {{agent.name}}\n")
+        put(home / name / "parts/example.md", name + " {{agent.display}}\n")
         put(home / name / "tests/test.py", "not installed")
         put(home / name / "spec/spec.md", "not installed")
     put(home / "a/references/group/data.bin", bytes(range(256)))
@@ -46,8 +46,15 @@ def agent_lab(tmp_path):
     put(home / "ordinary/tests/test.py", "excluded")
 
     def run(**overrides):
-        put(ws / "context.json", json.dumps({"version": 4, "agent": agent, **overrides}))
-        return deploy_instructions(ws, read_manifest(ws), None, homes)
+        data = {"version": 4, **overrides}
+        if "skills" not in overrides and "system_prompt" not in overrides:
+            data.update(workspace_type="agent", agent=agent)
+        put(ws / "context.json", json.dumps(data))
+        errors = []
+        manifest = read_manifest(ws, errors)
+        if not manifest:
+            raise AgentDeployError("context.json", errors[0]["description"])
+        return deploy_instructions(ws, manifest, None, homes)
     return ws, home, agent, run
 
 
@@ -80,7 +87,7 @@ def test_complete_build_and_idempotent_reinstall(agent_lab):
     for rel in (".claude/agents/Role.md", ".codex/duet-instructions.md", ".agents/agents/Role/agent.md"):
         text = (ws / rel).read_text()
         assert "Сократ" in text and "@Library/style.md" in text
-        assert "@Library\n---\nafter" in text and "unused: metadata" not in text
+        assert "@Role\n---\nafter" in text and "unused: metadata" not in text
     assert json.loads((ws / ".claude/settings.json").read_text()) == {"agent": "Role"}
     assert '"duet-instructions.md"' in (ws / ".codex/config.toml").read_text()
     before = snapshot(ws)
@@ -94,10 +101,11 @@ def test_complete_build_and_idempotent_reinstall(agent_lab):
 
 
 @pytest.mark.parametrize("old", [{"skills": []}, {"skills": None}, {"system_prompt": None}])
-def test_key_presence_bypasses_invalid_agent(agent_lab, old):
+def test_legacy_keys_do_not_mask_invalid_agent(agent_lab, old):
     ws, _, _, run = agent_lab
-    assert run(agent=None, **old)["mode"] == "legacy"
-    assert run(agent=42, **old)["notes"]
+    for invalid in (None, 42):
+        with pytest.raises(AgentDeployError, match="ordinary workspaces"):
+            run(agent=invalid, **old)
     assert not (ws / ".claude/skills/onboarding").exists()
 
 
@@ -213,13 +221,13 @@ def test_bad_last_input_preserves_entire_previous_deploy(agent_lab, source, bad,
 
 def test_scoped_strict_json_lookup(agent_lab):
     ws, home, agent, run = agent_lab
-    agent.update({"rows": [{"agent": {}}, {"name": "row2"}], "name": 'R&D', "zero": 0,
+    agent.update({"rows": [{"agent": {}}, {"name": "row2"}], "display": 'R&D', "zero": 0,
                   "nil": None, "dict": {}})
-    put(home / "style.md", "{{#agent.rows}}[{{agent.name}}]{{/agent.rows}}/"
+    put(home / "style.md", "---\nname: Role\n---\n{{#agent.rows}}[{{agent.display}}]{{/agent.rows}}/"
         "{{#agent.empty}}{{bogus}}{{/agent.empty}}{{^agent.dict}}empty{{/agent.dict}}/"
-        "{{agent.zero}}/{{agent.nil}}/{{agent.rows.1.name}}/{{{agent.name}}}")
+        "{{agent.zero}}/{{agent.nil}}/{{agent.rows.1.name}}/{{{agent.display}}}")
     run()
-    assert "[R&amp;D][R&amp;D]/empty/0//row2/R&D" in (ws / ".claude/agents/style.md").read_text()
+    assert "[R&amp;D][R&amp;D]/empty/0//row2/R&D" in (ws / ".claude/agents/Role.md").read_text()
 
 
 @pytest.mark.parametrize("field,value", [("boot-skill", None), ("workspace", "@Nobody"), ("skills", 1)])
@@ -252,6 +260,12 @@ def test_case_only_rename_keeps_every_live_client_entry(agent_lab):
     ws, home, _, run = agent_lab
     run()
     put(home / "style.md", "---\nname: role\n---\nNew prompt")
+    before = snapshot(ws)
+    with pytest.raises(AgentDeployError, match="expected prompt name"):
+        run()
+    assert snapshot(ws) == before
+    put(ws / "INDEX.md", "---\nname: role\n---\n")
+    agent_lab[2].update(name="role", workspace="@role")
     run()
     for rel in (".claude/agents/role.md", ".agents/agents/role/agent.md"):
         assert "New prompt" in (ws / rel).read_text()

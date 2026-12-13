@@ -213,9 +213,9 @@ def lab(request, ws, tmp_path):
     else:
         put(src / "boot.md", "---\nname: boot\ndescription: Start here\n---\n# Boot\n")
         put(src / "module/main.md", "---\nread_when: always\n---\nThe module.\n")
-        put(ws / "INDEX.md", "---\nname: Ws\n---\n")
-        put(ws / "context.json", json.dumps({"version": 4, "agent": {
-            "name": "Anything", "workspace": "@Src", "sysprompt": "@Src/role.md",
+        put(ws / "INDEX.md", "---\nname: Role\n---\n")
+        put(ws / "context.json", json.dumps({"version": 4, "workspace_type": "agent", "agent": {
+            "name": "Role", "workspace": "@Role", "sysprompt": "@Src/role.md",
             "boot-skill": {"path": "@Src/boot.md", "modules": ["@Src/module"]},
             "skills": ["@Src/ordinary"],
         }}))
@@ -223,7 +223,8 @@ def lab(request, ws, tmp_path):
     assert manifest.deploy_mode == request.param
 
     def run() -> dict:
-        return deploy_instructions(ws, manifest, None, {"Src": str(src)})
+        current = read_manifest(ws) if request.param == "agent" else manifest
+        return deploy_instructions(ws, current, None, {"Src": str(src), current.name: str(ws)})
     return ws, src, run
 
 
@@ -337,6 +338,11 @@ def test_versioned_agent_is_still_recognized_as_generated(lab):
     change(ws, "2026/11/30/1550_Prompt", "agents/Role")
     run()
     put(src / "role.md", "---\nname: NewRole\n---\n\nThe prompt.\n")
+    if (ws / "context.json").is_file():
+        data = json.loads((ws / "context.json").read_text())
+        data["agent"].update(name="NewRole", workspace="@NewRole")
+        put(ws / "INDEX.md", "---\nname: NewRole\n---\n")
+        put(ws / "context.json", json.dumps(data))
     run()
     retired = (ws / PROMPTS[0]).read_text(encoding="utf-8")
     assert "duet-retired:" in retired

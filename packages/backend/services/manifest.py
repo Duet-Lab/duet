@@ -4,8 +4,8 @@ A workspace is a folder with `context.json`. Its declarations live in two files:
 
 - `context.json`, schema v4: `meta`, `git_repos`, `reference_repos`,
   `description`, and the deployment declarations `skills` (a list of
-  @-paths) and `system_prompt` (a single @-path), or a raw `agent` when neither
-  legacy key is present. Agent validation belongs to deployment, not scanning. All migration of this file
+  @-paths) and `system_prompt` (a single @-path), or an explicit agent workspace.
+  Scanning checks the agent identity; deployment checks its templates. All migration of this file
   (legacy v1 `business.json` / `stream.json` / `product.json`, v2→v3
   `git_url` → `git_repos`, v3→v4 drop of `workspace_config`) is owned by Host.
 - the YAML frontmatter of the workspace's `INDEX.md`: `name` (required),
@@ -55,10 +55,9 @@ class Manifest:
     # `ticket-code` as written: a code (`DUE`), `inherit`, or None.
     ticket_code: str | None = None
 
-    # Raw agent data stays opaque to the registry, even when the build is invalid.
+    # Identity is checked on read; compiling templates is a separate deployment step.
     deploy_mode: str = "legacy"
     agent: object = None
-    agent_ignored: bool = False
 
     @property
     def prompt_source(self) -> str | None:
@@ -258,8 +257,25 @@ def read_manifest(
         return None
     name, icon, ticket_code = fields
 
-    legacy = "system_prompt" in data or "skills" in data
-    has_agent = "agent" in data
+    # A business workspace cannot silently acquire (or shadow) an agent.
+    kind = data.get("workspace_type", "ordinary")
+    agent = data.get("agent")
+    issue = None
+    if kind not in ("ordinary", "agent"):
+        issue = 'workspace_type must be "ordinary" or "agent"'
+    elif kind == "ordinary":
+        if "agent" in data:
+            issue = 'ordinary workspaces cannot declare agent; use system_prompt or a separate agent workspace'
+    elif "system_prompt" in data or "skills" in data:
+        issue = 'agent workspaces cannot declare system_prompt or top-level skills; put skills under agent'
+    elif not isinstance(agent, dict):
+        issue = 'an agent workspace requires an agent object'
+    elif agent.get("name") != name or agent.get("workspace") != f"@{name}":
+        issue = f'expected agent.name "{name}" and agent.workspace "@{name}" to match INDEX.md'
+    if issue:
+        _record_invalid(errors, manifest_path, folder, issue)
+        return None
+
     return Manifest(
         version=version,
         name=name,
@@ -272,9 +288,8 @@ def read_manifest(
         system_prompt=system_prompt,
         mcp_servers=mcp_servers,
         ticket_code=ticket_code,
-        deploy_mode="agent" if has_agent and not legacy else "legacy",
-        agent=data.get("agent") if not legacy else None,
-        agent_ignored=has_agent and legacy,
+        deploy_mode="agent" if kind == "agent" else "legacy",
+        agent=agent,
     )
 
 
