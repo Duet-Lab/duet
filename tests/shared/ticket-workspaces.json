@@ -1,0 +1,22 @@
+[
+  {"case":"inherit","child":"parent: ABCX01","own":null,"effective":["@A","@B"],"source":"ABCX01"},
+  {"case":"replace","child":"parent: ABCX01\nadditional-workspaces: [\"@B\"]","own":["@B"],"effective":["@B"],"source":"ABC001"},
+  {"case":"reset","child":"parent: ABCX01\nadditional-workspaces: []","own":[],"effective":[],"source":"ABC001"},
+  {"case":"root","child":"parent: null","own":null,"effective":[],"source":null},
+  {"case":"archive","child":"parent: '@ABCX02' # former program","own":null,"effective":["@B","@A"],"source":"ABCX02"},
+  {"case":"block","child":"additional-workspaces:\n  - '@A'\n\n  # note\n  - '@B'\nparent: ABCX02","own":["@A","@B"],"effective":["@A","@B"],"source":"ABC001"},
+  {"case":"unknown first","child":"additional-workspaces: ['@Missing', '@B']","own":["@Missing","@B"],"effective":["@Missing","@B"],"source":"ABC001","error":"Missing"},
+  {"case":"unknown second","child":"additional-workspaces: ['@B', '@Missing']","own":["@B","@Missing"],"effective":["@B","@Missing"],"source":"ABC001","error":"Missing"},
+  {"case":"missing parent","child":"parent: ABCX99","own":null,"effective":null,"source":null,"error":"ABCX99"},
+  {"case":"cycle","child":"parent: ABCX03","own":null,"effective":null,"source":null,"error":"cycle"},
+  {"case":"ambiguous parent","child":"parent: ABCX04","own":null,"effective":null,"source":null,"error":"ABCX04"},
+  {"case":"missing index","child":"parent: ABCX05","own":null,"effective":null,"source":null,"error":"ABCX05"},
+  {"case":"bad parent list","child":"parent: ABCX06","own":null,"effective":null,"source":null,"error":"ABCX06"},
+  {"case":"duplicate parent","child":"parent: ABCX01\nparent: ABCX02","own":null,"effective":null,"source":null,"error":"parent"},
+  {"case":"null","child":"parent: ABCX01\nadditional-workspaces: null","effective":null,"source":null,"error":"additional-workspaces"},
+  {"case":"missing value","child":"parent: ABCX01\nadditional-workspaces:","effective":null,"source":null,"error":"additional-workspaces"},
+  {"case":"duplicate key","child":"additional-workspaces: []\nadditional-workspaces: []","effective":null,"source":null,"error":"additional-workspaces"},
+  {"case":"number","child":"additional-workspaces: ['@A', 2]","effective":null,"source":null,"error":"additional-workspaces"},
+  {"case":"alias","child":"additional-workspaces: [&desk '@A', *desk]","effective":null,"source":null,"error":"additional-workspaces"},
+  {"case":"scalar","child":"additional-workspaces: '@A'","effective":null,"source":null,"error":"additional-workspaces"}
+]

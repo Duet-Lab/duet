@@ -6,7 +6,7 @@ import { Paths } from '../../core/paths';
 import { intentIcon, intentIdentity, intentTabLabel } from '../../core/intents/naming';
 import { TicketService } from '../../core/intents/ticketService';
 import { WORKSPACE_CURATION, TicketInfo, readWorkspaceManifest, resolveTicketNow } from '../../core/intents/tickets';
-import { ticketWorkspace, ticketsWorkspaceOf, workspaceByPath } from '../../core/workspaces';
+import { additionalWorkspaces, ticketRepos, workspaceByPath } from '../../core/workspaces';
 import { IntentWorkspacePlan, planIntentWorkspace } from '../../core/intents/workspaceFile';
 import { TicketWorktree } from '../../core/intents/worktrees';
 import { metaExtraFolders } from '../../core/workspace';
@@ -30,10 +30,9 @@ export class TicketOpener {
     ) {}
 
     /**
-     * Open the intent of a ticket: move it out of the backlog, find the
-     * workspace it is worked in (`default-workspace`, else its owner), bring
-     * that workspace's repos to disk, build the workspace file anew under the
-     * owner, hold the intent and its colour, open the file. A ticket with a
+     * Open the intent of a ticket: move it out of the backlog, find its
+     * additional workspaces, bring the repos of the window to disk, build the
+     * workspace file anew under the owner, hold the intent and its colour, open the file. A ticket with a
      * branch gets its worktrees beside the main clones (`ticketWorktrees`).
      *
      * @param owner - the workspace on whose shelves the ticket lies
@@ -89,22 +88,19 @@ export class TicketOpener {
             }
         }
 
-        // The workspace the ticket is worked in — the owner or one of its desks — is the first folder of its window
         const registry = this.registry();
         const ownerEntity = workspaceByPath(registry, ownerPath) ?? asEntity(owner);
-        const { workspace, refused } = ticketWorkspace(registry, ownerEntity, await this.runtime.tickets.defaultWorkspace(place.path));
-        if (refused) {
-            say(refused.why === 'unknown'
-                ? `Воркспейс «${refused.name}» из default-workspace тикета ${ticketNumber} не зарегистрирован — окно открыто в ${owner.name}, владельце тикета.`
-                : `Воркспейс «${refused.name}» из default-workspace тикета ${ticketNumber} не ведёт тикеты ${owner.name}: тикет открывается только у владельца или его бизнес-деска — окно открыто в ${owner.name}.`);
+        const context = await this.runtime.tickets.additionalWorkspaces(ownerPath, place.path);
+        const { found, unknown } = additionalWorkspaces(registry, context.addresses ?? []);
+        if (context.error) {
+            say(`${ticketNumber}: ${context.error} — окно открыто без дополнительных воркспейсов.`);
+        } else if (unknown.length) {
+            say(`${ticketNumber}: не найден воркспейс ${unknown.join(', ')} — окно открыто без него.`);
         }
-        const workspacePath = workspace.absolute_path as string;
-        const tickets = ticketsWorkspaceOf(workspace, registry);
-        const ticketsWorkspacePath = tickets.kind === 'inherited' ? tickets.workspace.absolute_path : null;
 
-        const gitRepos = workspace.git_repos ?? {};
+        const repos = ticketRepos(registry, ownerEntity, found);
         const ready = isSafeRepoName(owner.name)
-            && await prepareWorkspaceRepos(workspace.name, gitRepos, workspace.reference_repos ?? undefined, this.paths);
+            && await prepareWorkspaceRepos(owner.name, repos.git, repos.reference, this.paths);
         if (!ready) {
             if (!isSafeRepoName(owner.name)) {
                 say(`Имя воркспейса «${owner.name}» не годится для имени папки — интент не открыт.`);
@@ -115,7 +111,6 @@ export class TicketOpener {
             return false;
         }
 
-        // The file stays under the owner: a change of `default-workspace` keeps its path, its colour and its tabs
         const workspaceFile = this.paths.intentWorkspacePath(owner.name, place.folder);
         const manifest = await readWorkspaceManifest(ownerPath, this.fs);
         const identity = intentIdentity(place.folder);
@@ -126,12 +121,12 @@ export class TicketOpener {
         const ticketIcon = await this.runtime.tickets.inheritedIcon(ownerPath, place.path);
         const worktrees = await this.ticketWorktrees(ticketNumber, place.path);
         const plan = await this.planWorkspaceFile(workspaceFile, {
-            workspacePath,
+            ownerPath,
             ticketPath: place.path,
-            ticketsWorkspacePath,
-            aliases: Object.keys(gitRepos),
+            additionalPaths: found.map(w => w.absolute_path as string),
+            aliases: Object.keys(repos.git),
             worktrees,
-            extraFolders: metaExtraFolders(workspace.meta, workspacePath, getRootFolders(), this.paths.root),
+            extraFolders: metaExtraFolders(ownerEntity.meta, ownerPath, getRootFolders(), this.paths.root),
             ticketFolder: place.folder,
             tabLabel: intentTabLabel(intentIcon(ticketIcon, manifest.icon), identity)
         }, ticketNumber);

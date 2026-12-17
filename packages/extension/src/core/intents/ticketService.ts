@@ -28,9 +28,9 @@ export interface TicketRecord {
     shelf: string;
     /** Absolute path of the ticket folder. */
     folder: string;
-    /** `default-workspace` without the `@`; null when the ticket has none. */
+    /** The ticket's own `additional-workspaces`; null when it has none. */
     // eslint-disable-next-line @typescript-eslint/naming-convention
-    default_workspace?: string | null;
+    additional_workspaces?: string[] | null;
     /** Absolute path of the workspace that owns the ticket. */
     owner?: string;
     /** The ticket's branch, `git-branch-name`; null without one. */
@@ -60,7 +60,7 @@ export interface TicketService {
      * Create the next project ticket for a workspace, in `work/` of its
      * tickets workspace. The server reads the workspace's `ticket-code` at the
      * moment of creation, takes the code of its tickets workspace and, for a
-     * desk, writes `default-workspace` with the desk's name — so a code changed
+     * desk, writes `additional-workspaces` with the desk's name — so a code changed
      * since the registry was loaded is the one used.
      *
      * @param workspace - the name of the window's workspace: `DuetDev`

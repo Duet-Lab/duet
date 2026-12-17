@@ -15,7 +15,7 @@ import { buildWorkspacePanel } from '../../core/tree/workspacePanel';
 import { ChatScopeReader } from '../../core/chats/context';
 import { windowTicketFolder } from '../../core/work/shown';
 import {
-    binHome, ownerOfTicketPath, ticketWorkspace, ticketsWorkspaceOf, windowWorkspace, worksOnTicketsOf
+    additionalWorkspaces, binHome, ownerOfTicketPath, ticketRepos, ticketsWorkspaceOf, windowWorkspace
 } from '../../core/workspaces';
 import { BinProvider } from '../../vscode/providers/BinProvider';
 import { BinActions } from '../../vscode/commands/intents';
@@ -121,29 +121,35 @@ describe('DUE063: the rules of resolution', () => {
         expect(ticketsWorkspaceOf(byName('Inner'), registry)).toMatchObject({ kind: 'inherited', code: 'DUE', workspace: { name: 'DuetLab' } });
     });
 
-    it('the workspace of a ticket: default-workspace when it names the owner or one of its desks, else the owner', () => {
-        const lab = byName('DuetLab');
-        expect(ticketWorkspace(registry, lab, null)).toEqual({ workspace: lab, refused: null });
-        expect(ticketWorkspace(registry, lab, 'DuetLab')).toEqual({ workspace: lab, refused: null });
-        expect(ticketWorkspace(registry, lab, 'DuetDev')).toEqual({ workspace: byName('DuetDev'), refused: null });
-        expect(ticketWorkspace(registry, lab, 'Inner')).toEqual({ workspace: byName('Inner'), refused: null });
-        expect(ticketWorkspace(registry, lab, 'Nowhere')).toEqual({ workspace: lab, refused: { name: 'Nowhere', why: 'unknown' } });
+    it('additional workspaces keep the order of the ticket; an address that leads nowhere costs only itself', () => {
+        const { found, unknown } = additionalWorkspaces(registry, ['@Genesis', '@Nowhere', '@DuetDev', 'Inner']);
+        expect(found.map(w => w.name)).toEqual(['Genesis', 'DuetDev']);
+        expect(unknown).toEqual(['@Nowhere', 'Inner']);
     });
 
-    it('a foreign default-workspace falls back to the owner', () => {
-        const lab = byName('DuetLab');
-        expect(ticketWorkspace(registry, lab, 'Genesis')).toEqual({ workspace: lab, refused: { name: 'Genesis', why: 'foreign' } });
-        expect(ticketWorkspace(registry, lab, 'БАЗА')).toEqual({ workspace: lab, refused: { name: 'БАЗА', why: 'foreign' } });
-        expect(worksOnTicketsOf(registry, byName('DuetDev'), LAB)).toBe(true);
-        expect(worksOnTicketsOf(registry, byName('Genesis'), LAB)).toBe(false);
-        expect(worksOnTicketsOf(registry, byName('МетаЛаб'), LAB)).toBe(false);
+    it('repos: each additional workspace brings its nearest set; without any, the owner does', () => {
+        const repo = (w: WorkspaceEntity, git: string[], reference: string[] = []): WorkspaceEntity => ({
+            ...w,
+            git_repos: Object.fromEntries(git.map(a => [a, 'git@x:' + a])),
+            reference_repos: Object.fromEntries(reference.map(a => [a, 'git@x:' + a]))
+        });
+        const owner = repo(ws('1', 'O', '/o', 'ABC', null), ['P', 'Q'], ['Private']);
+        const a = repo(ws('2', 'A', '/o/a', 'inherit', '1'), ['R', 'P'], ['Book']);
+        const b = repo(ws('3', 'B', '/o/b', 'inherit', '1'), []);
+        const names = (list: WorkspaceEntity[]) => {
+            const { git, reference } = ticketRepos([owner, a, b], owner, list);
+            return [Object.keys(git), Object.keys(reference)];
+        };
+        expect(names([])).toEqual([['P', 'Q'], ['Private']]);
+        expect(names([a])).toEqual([['R', 'P'], ['Book']]);
+        expect(names([b])).toEqual([['P', 'Q'], []]);
+        expect(names([a, b])).toEqual([['R', 'P', 'Q'], ['Book']]);
     });
 
-    it('default-workspace is read from the frontmatter as a quoted "@Name"', () => {
-        expect(parseTicketFrontmatter('---\nticket-type: project\ndefault-workspace: "@DuetDev"\n---\n').defaultWorkspace).toBe('DuetDev');
-        expect(parseTicketFrontmatter('---\ndefault-workspace: @Genesis\n---\n').defaultWorkspace).toBe('Genesis');
-        expect(parseTicketFrontmatter('---\ndefault-workspace: ""\n---\n').defaultWorkspace).toBeNull();
-        expect(parseTicketFrontmatter('---\nticket-type: project\n---\n').defaultWorkspace).toBeNull();
+    it('keeps arrays intact and ignores the legacy field', () => {
+        expect(parseTicketFrontmatter('---\nadditional-workspaces: ["@Team, Inc.", "@Desk"]\n---\n').additionalWorkspaces)
+            .toEqual(['@Team, Inc.', '@Desk']);
+        expect(parseTicketFrontmatter('---\nworkspaces: ["@Desk"]\n---\n').additionalWorkspaces).toBeNull();
     });
 
     it('the workspace of a window is its first folder; a meta workspace further down does not win', () => {
@@ -167,21 +173,21 @@ describe('DUE063: the windows', () => {
     });
 
     it('a ticket of DuetLab without the field: DuetLab, the ticket, the repos of DuetLab', () => {
-        expect(ticketWindowFolders({ workspacePath: LAB, ticketPath: T, aliases: ['Duet'] }).map(f => f.path))
+        expect(ticketWindowFolders({ ownerPath: LAB, ticketPath: T, aliases: ['Duet'] }).map(f => f.path))
             .toEqual([LAB, T, '../../repos/Duet.git']);
     });
 
-    it('a DUE ticket with @DuetDev: DuetDev, the ticket, then the window of DuetDev — DuetLab, the repos', () => {
+    it('a DUE ticket with @DuetDev: DuetLab, the ticket, DuetDev, the repos', () => {
         expect(ticketWindowFolders({
-            workspacePath: DEV, ticketPath: T, ticketsWorkspacePath: LAB, aliases: ['Duet', 'duet-work']
-        }).map(f => f.path)).toEqual([DEV, T, LAB, '../../repos/Duet.git', '../../repos/duet-work.git']);
+            ownerPath: LAB, ticketPath: T, additionalPaths: [DEV], aliases: ['Duet', 'duet-work']
+        }).map(f => f.path)).toEqual([LAB, T, DEV, '../../repos/Duet.git', '../../repos/duet-work.git']);
     });
 
-    it('worktrees of the branch stand right after their main clones, after the tickets workspace', () => {
+    it('worktrees of the branch stand right after their main clones, after the additional workspaces', () => {
         const wt: TicketWorktree = { repo: 'Duet', path: `${REPOS}/Duet.wt-DUE070`, branch: 'DUE070_Task' };
         expect(ticketWindowFolders({
-            workspacePath: DEV, ticketPath: T, ticketsWorkspacePath: LAB, aliases: ['Duet', 'duet-work'], worktrees: [wt]
-        }).map(f => f.path)).toEqual([DEV, T, LAB, '../../repos/Duet.git', wt.path, '../../repos/duet-work.git']);
+            ownerPath: LAB, ticketPath: T, additionalPaths: [DEV], aliases: ['Duet', 'duet-work'], worktrees: [wt]
+        }).map(f => f.path)).toEqual([LAB, T, DEV, '../../repos/Duet.git', wt.path, '../../repos/duet-work.git']);
     });
 });
 
@@ -376,7 +382,7 @@ function binWindow(folders: string[], own: Record<string, unknown> | null, works
         onDidChange: () => ({ dispose: () => undefined }), occupiedColors: () => [],
         reserve: vi.fn(async () => undefined), hasFileOpen: () => false
     };
-    // Stands in for the server's `new_ticket(workspace=…)`: the code of the tickets workspace; a desk gets `default-workspace`
+    // Stands in for the server's `new_ticket(workspace=…)`: the code of the tickets workspace; a desk gets `workspaces`
     const create = vi.fn(async (workspace: string, name: string) => {
         const named = workspaces.find(w => w.name === workspace)!;
         const tickets = ticketsWorkspaceOf(named, workspaces);
@@ -384,7 +390,7 @@ function binWindow(folders: string[], own: Record<string, unknown> | null, works
         const owner = ownerEntity.absolute_path!;
         const code = ownerEntity.ticket_code!;
         const folder = `${code}002_${name.replace(/\s+/g, '')}`;
-        const field = named.name !== ownerEntity.name ? `default-workspace: "@${named.name}"\n` : '';
+        const field = named.name !== ownerEntity.name ? `additional-workspaces: ["@${named.name}"]\n` : '';
         await mem.fs.mkdir(`${owner}/work/${folder}`, { recursive: true });
         await mem.fs.writeFile(`${owner}/work/${folder}/INDEX.md`, `---\nticket-type: project\n${field}---\n`, 'utf8');
         return { number: `${code}002`, shelf: 'work' as const, folder, path: `${owner}/work/${folder}` };
@@ -397,7 +403,7 @@ function binWindow(folders: string[], own: Record<string, unknown> | null, works
 }
 
 describe('DUE063: the new ticket button', () => {
-    it('in the window of DuetDev: the code of DuetLab, and default-workspace DuetDev', async () => {
+    it('in the window of DuetDev: the code of DuetLab, and first workspace DuetDev', async () => {
         const { bin, board, actions, create } = binWindow([DEV, LAB], { subject: 'workspace', key: '@DuetDev', ownerPath: DEV });
         expect(bin.homeWorkspace()?.name).toBe('DuetLab');
         await actions.create();
@@ -405,14 +411,14 @@ describe('DUE063: the new ticket button', () => {
         bin.dispose(); board.dispose();
     });
 
-    it('in the window of DuetLab: its own code, no default-workspace', async () => {
+    it('in the window of DuetLab: its own code, no workspace list', async () => {
         const { bin, board, actions, create } = binWindow([LAB], { subject: 'workspace', key: '@DuetLab', ownerPath: LAB });
         await actions.create();
         expect(create).toHaveBeenCalledWith('DuetLab', 'New Ticket');
         bin.dispose(); board.dispose();
     });
 
-    it('in a desk ticket window: the code of the owner, default-workspace the desk', async () => {
+    it('in a desk ticket window: the code of the owner, first workspace the desk', async () => {
         const T = `${LAB}/work/DUE001_Old`;
         const { bin, board, actions, create } = binWindow([DEV, T, LAB],
             { subject: 'intent', key: 'DUE001', ownerPath: LAB });
@@ -422,7 +428,7 @@ describe('DUE063: the new ticket button', () => {
         bin.dispose(); board.dispose();
     });
 
-    it('in the window of Genesis: its own bin and its own code, no default-workspace', async () => {
+    it('in the window of Genesis: its own bin and its own code, no workspace list', async () => {
         const { bin, board, actions, create } = binWindow([GEN],
             { subject: 'workspace', key: '@Genesis', ownerPath: GEN });
         expect(bin.homeWorkspace()?.name).toBe('Genesis');
@@ -441,20 +447,22 @@ describe('DUE063: the new ticket button', () => {
         bin.dispose(); board.dispose();
     });
 
-    it('the ticket made from the desk opens in the desk: its file under the owner, DuetDev first', async () => {
+    it('the ticket made from the desk opens at the owner, with the desk in its window', async () => {
         const { mem, bin, board, actions } = binWindow([DEV, LAB], { subject: 'workspace', key: '@DuetDev', ownerPath: DEV });
         await actions.create();
         const file = JSON.parse(mem.files.get('/data/workspaces/DuetLab/DUE002_NewTicket.code-workspace') as string);
         expect(file.folders.map((f: WindowFolder) => f.path))
-            .toEqual([DEV, `${LAB}/work/DUE002_NewTicket`, LAB, '../../repos/Duet.git', '../../repos/duet-work.git']);
+            .toEqual([LAB, `${LAB}/work/DUE002_NewTicket`, DEV, '../../repos/Duet.git', '../../repos/duet-work.git']);
         bin.dispose(); board.dispose();
     });
 });
 
-describe('DUE063: TicketOpener builds the window around the ticket\'s workspace', () => {
+describe('TicketOpener builds the window around the owner of the ticket', () => {
     function opener(index: string) {
         const mem = createMemFs({
             ...workspaceFiles(LAB, { name: 'DuetLab', ticketCode: 'DUE' }),
+            ...workspaceFiles(DEV, { name: 'DuetDev', ticketCode: 'inherit' }),
+            ...workspaceFiles(INNER, { name: 'Inner', ticketCode: 'inherit' }),
             [`${LAB}/work/DUE070_Task/INDEX.md`]: index
         });
         const runtime = {
@@ -475,31 +483,48 @@ describe('DUE063: TicketOpener builds the window around the ticket\'s workspace'
         expect(folders(mem)).toEqual([LAB, T, '../../repos/Duet.git']);
     });
 
-    it('with @DuetDev: DuetDev, the ticket, DuetLab, the repos of DuetDev; the marker names the owner', async () => {
-        const { mem, runtime, open } = opener('---\nticket-type: project\ndefault-workspace: "@DuetDev"\n---\n');
+    it('with @DuetDev: DuetLab, the ticket, DuetDev, the repos of DuetDev; the marker names the owner', async () => {
+        const { mem, runtime, open } = opener('---\nticket-type: project\nadditional-workspaces: ["@DuetDev"]\n---\n');
         await open();
-        expect(folders(mem)).toEqual([DEV, T, LAB, '../../repos/Duet.git', '../../repos/duet-work.git']);
+        expect(folders(mem)).toEqual([LAB, T, DEV, '../../repos/Duet.git', '../../repos/duet-work.git']);
         expect(runtime.reserve).toHaveBeenCalledWith(expect.objectContaining({ workspace: 'DuetLab', workspacePath: LAB, ticket: 'DUE070' }));
     });
 
-    it('with a foreign @Genesis the window opens at the owner and says why', async () => {
-        const { mem, open } = opener('---\nticket-type: project\ndefault-workspace: "@Genesis"\n---\n');
+    it('a workspace of another business joins the window like a desk', async () => {
+        const { mem, open } = opener('---\nticket-type: project\nadditional-workspaces: ["@Inner", "@Genesis"]\n---\n');
         await open();
-        expect(folders(mem)).toEqual([LAB, T, '../../repos/Duet.git']);
-        expect(vscode.window.showWarningMessage).toHaveBeenCalledWith(expect.stringContaining('не ведёт тикеты DuetLab'));
+        expect(folders(mem).slice(0, 4)).toEqual([LAB, T, INNER, GEN]);
+        expect(vscode.window.showWarningMessage).not.toHaveBeenCalled();
     });
 
-    it('with @Inner, a desk inside a desk: Inner, the ticket, DuetLab, the repos of Inner — DuetDev is not in it', async () => {
-        const { mem, open } = opener('---\nticket-type: project\ndefault-workspace: "@Inner"\n---\n');
+    it('rereads the parent after closing the first window, never rebuilding an active one', async () => {
+        const { mem, runtime, open } = opener('---\nparent: DUEX01\n---\n');
+        const program = LAB + '/work/DUEX01';
+        await mem.fs.mkdir(program);
+        await mem.fs.writeFile(program + '/INDEX.md', '---\nadditional-workspaces: ["@Inner", "@DuetDev"]\n---\n', 'utf8');
         await open();
-        expect(folders(mem)).toEqual([INNER, T, LAB, '../../repos/Inner.git']);
+        expect(folders(mem).slice(0, 4)).toEqual([LAB, T, INNER, DEV]);
+        await mem.fs.writeFile(program + '/INDEX.md', '---\nadditional-workspaces: ["@DuetDev", "@Inner"]\n---\n', 'utf8');
+        const active = vi.spyOn(runtime, 'getActive').mockReturnValue([{ ticket: 'DUE070', workspaceFile: '/active' } as never]);
+        await open();
+        expect(folders(mem).slice(0, 4)).toEqual([LAB, T, INNER, DEV]);
+        active.mockRestore();
+        await open();
+        expect(folders(mem).slice(0, 4)).toEqual([LAB, T, DEV, INNER]);
     });
 
-    it('an unknown name opens the window at the owner and says why', async () => {
-        const { mem, open } = opener('---\nticket-type: project\ndefault-workspace: "@Nowhere"\n---\n');
+    it('an unknown name is left out and named; the rest of the window is there', async () => {
+        const { mem, open } = opener('---\nticket-type: project\nadditional-workspaces: ["@Nowhere", "@DuetDev"]\n---\n');
+        await open();
+        expect(folders(mem).slice(0, 3)).toEqual([LAB, T, DEV]);
+        expect(vscode.window.showWarningMessage).toHaveBeenCalledWith(expect.stringContaining('@Nowhere'));
+    });
+
+    it('a broken list opens the window of the owner and says why', async () => {
+        const { mem, open } = opener('---\nparent: DUEX99\n---\n');
         await open();
         expect(folders(mem)).toEqual([LAB, T, '../../repos/Duet.git']);
-        expect(vscode.window.showWarningMessage).toHaveBeenCalledWith(expect.stringContaining('Nowhere'));
+        expect(vscode.window.showWarningMessage).toHaveBeenCalledWith(expect.stringContaining('DUEX99'));
     });
 });
 

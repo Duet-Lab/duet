@@ -9,7 +9,7 @@ import time
 from html import escape
 from pathlib import Path
 from collections.abc import Awaitable, Callable
-from typing import Annotated
+from typing import Annotated, Literal
 
 import anyio
 from mcp.server.fastmcp import FastMCP
@@ -21,7 +21,8 @@ from config import get_duet_data_path, get_version
 from services.agent_templates import AgentDeployError
 from services.entities import EntitiesService
 from services.resolve_paths import render_markdown
-from services.tickets import TicketError, check_arguments
+from services.tickets import TicketError, check_arguments, check_workspace_argument
+from services.tickets.model import TicketStorageError, parse_number
 from services.orientation import OrientationService
 
 
@@ -374,7 +375,7 @@ async def tickets(
        shelf. Together they list that group's tickets on that shelf.
     3. Lookup: `number`. Shows where a ticket is, its stable `@NUMBER`
        address, its owner workspace, and its frontmatter, including
-       `default-workspace`, the workspace the ticket opens in. For a program
+       its additional workspaces. For a program
        or routine it also lists every ticket under it, so no second call is
        needed.
 
@@ -431,11 +432,10 @@ async def new_ticket(
                     "name, not repeat it. Not a sentence and not a summary of the work: "
                     "that belongs in INDEX.md. No trailing period.")] = None,
     icon: Annotated[str | None, Field(description="An emoji for the ticket.")] = None,
-    default_workspace: Annotated[str | None, Field(
-        description='The workspace the ticket opens in by default, e.g. "DuetDev": the '
-                    "owner or a desk inheriting its tickets, nothing else. Omit it to get "
-                    "the `workspace` you passed when that is a desk, and no field "
-                    'otherwise; "" writes no field.')] = None,
+    additional_workspaces: Annotated[list[str] | Literal[""] | None, Field(
+        description='Workspaces the work involves besides the owner, in reading order, e.g. ["@Desk"]. '
+                    '[] stops inheritance. Pass "" for no field. Omit to inherit from the parent or, '
+                    'without one, use the requesting desk.')] = None,
 ) -> str:
     """Create a ticket: allocates the next number, creates the folder, writes the frontmatter.
 
@@ -445,11 +445,9 @@ async def new_ticket(
     your content below them.
 
     The ticket lives in its owner workspace: the one `code` or `parent`
-    names, or the tickets workspace of `workspace`. Created from a desk (a
-    workspace with `ticket-code: inherit`), the ticket gets
-    `default-workspace: "@<workspace>"`, so it opens where it was created.
-    `default_workspace` accepts only the owner or a desk inheriting its
-    tickets.
+    names, or the tickets workspace of `workspace`. Its window opens there.
+    `additional_workspaces` adds context: sessions also read their entry
+    files. Children inherit the parent’s list unless given one of their own.
 
     Not idempotent: every successful call creates a new ticket with a new
     number. If a call's outcome is unknown (for example, the response was
@@ -469,8 +467,8 @@ async def new_ticket(
     arguments = dict(
         name=name, workspace=workspace or "", code=code or "", ticket_type=ticket_type,
         parent=parent or "", shelf=shelf, description=description or "", icon=icon or "")
-    if default_workspace is not None:
-        arguments["default_workspace"] = default_workspace
+    if additional_workspaces is not None:
+        arguments["additional_workspaces"] = additional_workspaces
     return await _ticket_tool("new_ticket", **arguments)
 
 
@@ -559,13 +557,12 @@ async def edit_ticket(
         description='The class of a routine, e.g. "workspace-curation": lowercase words '
                     "joined by hyphens that name the activity and its subject. Only a "
                     'routine has one. Pass "" to remove it.')] = None,
-    default_workspace: Annotated[str | None, Field(
-        description='The workspace the ticket opens in by default, e.g. "DuetDev": the '
-                    "owner or a desk inheriting its tickets, nothing else. "
-                    'Pass "" to remove the field, so the ticket opens in its owner '
-                    "workspace.")] = None,
+    additional_workspaces: Annotated[list[str] | Literal[""] | None, Field(
+        description='Workspaces the work involves besides the owner, in reading order, e.g. ["@Desk"]. '
+                    '[] stops inheritance. Pass "" for no field. Omit or pass null to leave the '
+                    'field unchanged.')] = None,
 ) -> str:
-    """Change a ticket's name, parent, icon, description, routine type, or default workspace.
+    """Change a ticket's name, parent, icon, description, routine type, or additional workspaces.
 
     Always use this to rename a ticket or edit the frontmatter of its
     `INDEX.md`. Renaming changes the name everywhere it is the ticket's name:
@@ -594,7 +591,7 @@ async def edit_ticket(
     return await _ticket_tool("edit_ticket", ticket=ticket, name=name, parent=parent,
                               icon=icon, description=description,
                               routine_type=routine_type,
-                              default_workspace=default_workspace)
+                              additional_workspaces=additional_workspaces)
 
 
 @mcp.tool(structured_output=False,
@@ -675,6 +672,8 @@ def _reject_unknown_arguments(names: tuple[str, ...]) -> None:
             try:
                 if unknown:
                     check_arguments(_name, unknown)
+                if _name in ("edit_ticket", "new_ticket") and "additional_workspaces" in arguments:
+                    check_workspace_argument(arguments["additional_workspaces"])
                 return await _validate_and_call(fn, fn_is_async, arguments, direct)
             except TicketError as error:
                 return _error_result(f"Error: {error}")
@@ -693,8 +692,8 @@ _reject_unknown_arguments(_TICKET_TOOLS)
 
 
 @mcp.tool(structured_output=False)
-def orientation(
-    path: str,
+async def orientation(
+    path: str | None = None,
     additional_folders: Annotated[list[str] | None, Field(
         description="The other folders of your window, in their order, as you see them: "
                     "every working directory after the first. Duet finds the window's "
@@ -706,10 +705,16 @@ def orientation(
                     "The answer returns it as sent.")] = None,
     ticket: Annotated[str | None, Field(
         description='Optional. A ticket number, e.g. "DUE054": the answer adds where the '
-                    "ticket is, its workspaces, its branch, and the paths of its "
+                    "ticket is, its additional workspaces, its branch, and the paths of its "
                     "worktrees. Without it, the window's ticket is used.")] = None,
-) -> str:
-    """Orient a session in the window it was opened in. Call once, before any work.
+    focus_tab: Annotated[str | None, Field(
+        description="Focus ticket number. Pass it alone, without window arguments.")] = None,
+) -> str | CallToolResult:
+    """Orient a session by focus ticket or by window. Choose exactly one.
+
+    With `focus_tab` alone, return the ticket context tree, paths, repositories,
+    diagnostics, and entry points in reading order, independent of the agent.
+    With `path`, describe the window as follows.
 
     Args:
         path: Absolute path of the window's first folder, the session's
@@ -724,7 +729,7 @@ def orientation(
         interpretation: Optional; the session's own text, returned as sent.
         ticket: Optional; a ticket number. Wins over the window's ticket, and
             the answer says so in one line when they differ. Adds the
-            ticket's state, folder, default workspace, branch, and worktree
+            ticket's state, folder, additional workspaces, branch, and worktree
             paths after the plain answer. Repo addresses like `@Duet.git`
             always mean the main clone, never a worktree.
 
@@ -742,12 +747,24 @@ def orientation(
     `interpretation` is sent, the answer ends with it, and with more when the
     system prompt calls for that.
     """
-    if not Path(path).is_absolute():
-        raise McpError(
-            ErrorData(code=INVALID_PARAMS, message=f"path must be absolute, got {path!r}")
-        )
-    return _get_orientation_service().get_orientation(
-        path, additional_folders, key, interpretation, ticket)
+    window = (path, additional_folders, key, interpretation, ticket)
+    if focus_tab is not None:
+        if any(arg is not None for arg in window):
+            return _error_result("Error: pass a focus ticket number alone or use path.")
+        try:
+            focus_tab = parse_number(focus_tab)
+        except TicketError:
+            return _error_result("Error: invalid focus ticket number.")
+    elif not path or not Path(path).is_absolute():
+        return _error_result("Error: pass an absolute path or a focus ticket number.")
+    try:
+        work = functools.partial(_get_orientation_service().get_orientation, *window, focus_tab)
+        with anyio.fail_after(_READ_TIMEOUT_SECONDS):
+            return await anyio.to_thread.run_sync(work, abandon_on_cancel=True)
+    except TimeoutError:
+        return _error_result("Error: orientation timed out while reading the workspace data.")
+    except TicketStorageError:
+        return _error_result("Error: could not lock or read the ticket shelves.")
 
 
 @mcp.tool()
@@ -770,27 +787,27 @@ def workspace_tree() -> list[dict]:
 
 
 @mcp.tool()
-def deploy_instructions(workspace_paths: list[str]) -> dict:
+def deploy_instructions(workspace_path: str) -> dict:
     """Deploy a workspace's skills, prompt and MCP servers from its context.json into its folder.
 
     Call it only when the user or your session's instructions allow it: a deploy replaces
-    the instruction files that every session of that workspace reads.
+    the instruction files that every session of that workspace reads. An agent is also
+    installed into every folder it has in the BB intents of this machine.
 
     Args:
-        workspace_paths: The window's folders, first folder first, each absolute or an
-            alpha path (`@DuetDev`). Only the first counts, and it must be a workspace
-            folder itself — the folder that holds `context.json` — not a folder inside one.
+        workspace_path: The workspace folder, absolute or as an alpha path (`@DuetDev`):
+            the folder that holds `context.json`, not a folder inside one.
 
     Returns the same report as `POST /deploy-instructions`: `{status: "ok", deployed,
     warnings, errors, mode, notes}`. An active agent builds before client writes; a failed
     build, a partial installation, or an invalid change file in
     `<workspace>/instructions/changeset/`, which is found before any write, returns an MCP
-    error. Returns `{status: "unknown", reason}` when the first path is not a
+    error. Returns `{status: "unknown", reason}` when the path is not a
     workspace folder (`not_a_workspace_folder`) or the workspace has no readable manifest
     (`no_workspace_manifest`).
     """
     try:
-        return _get_orientation_service().deploy_instructions(workspace_paths)
+        return _get_orientation_service().deploy_instructions(workspace_path)
     except AgentDeployError as exc:
         return _error_result(str(exc))
 

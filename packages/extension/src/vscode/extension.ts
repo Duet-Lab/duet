@@ -161,10 +161,12 @@ export async function activate(context: vscode.ExtensionContext) {
         // debounced: activation, workspace-folder changes and `duet.refresh` can fire
         // near-together; the backend is also idempotent + serialized per workspace.
         let deployTimer: ReturnType<typeof setTimeout> | undefined;
-        const triggerDeployInstructions = (workspacePaths: string[]): void => {
+        const triggerDeployInstructions = (): void => {
             if (deployTimer) { clearTimeout(deployTimer); }
+            const workspacePath = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+            if (!workspacePath) { return; }
             deployTimer = setTimeout(() => {
-                void apiClient.deployInstructions(workspacePaths)
+                void apiClient.deployInstructions(workspacePath)
                     .then(res => {
                         for (const note of res.notes ?? []) {
                             backendOutputChannel?.appendLine(`deploy-instructions: ${note}`);
@@ -207,8 +209,7 @@ export async function activate(context: vscode.ExtensionContext) {
             backendOutputChannel.appendLine(`Backend OK: ${workspaces.length} workspaces loaded`);
             chatChooser?.setWorkspaces(workspaces);
 
-            const initialWorkspacePaths = (vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath);
-            triggerDeployInstructions(initialWorkspacePaths);
+            triggerDeployInstructions();
 
             const workspaceTreeProvider = new WorkspaceTreeProvider(workspaces);
             // The window of a meta workspace shows every root: opening it reads them from the tree
@@ -263,16 +264,14 @@ export async function activate(context: vscode.ExtensionContext) {
                             workspacePanelProvider.updateWorkspaces(fresh);
                             chatChooser?.setWorkspaces(fresh);
                             binProvider?.updateWorkspaces(fresh);
-                            const currentPaths = (vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath);
-                            triggerDeployInstructions(currentPaths);
+                            triggerDeployInstructions();
                         } catch (error) {
                             vscode.window.showErrorMessage(`Scan failed: ${error}`);
                         }
                     });
                 }),
                 vscode.workspace.onDidChangeWorkspaceFolders(() => {
-                    const currentPaths = (vscode.workspace.workspaceFolders ?? []).map(f => f.uri.fsPath);
-                    triggerDeployInstructions(currentPaths);
+                    triggerDeployInstructions();
                 }),
                 vscode.commands.registerCommand('duet.dumpIndex', () => dumpIndex(apiClient)),
                 vscode.commands.registerCommand('duet.toggleExpand', async () => {

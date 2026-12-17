@@ -79,7 +79,7 @@ describe('chooseIntentColor', () => {
 
 const LAB = '/Users/test/Drive/!МетаЛаб/DuetLab';
 const spec: IntentWorkspaceSpec = {
-    workspacePath: LAB,
+    ownerPath: LAB,
     ticketPath: `${LAB}/work/DUE017_IntentSwitcher`,
     aliases: ['duet-work', 'duet-shell', 'Duet'],
     ticketFolder: 'DUE017_IntentSwitcher',
@@ -174,7 +174,7 @@ describe('buildIntentWorkspaceText', () => {
         const extraFolders = [{ path: '/Users/test/Drive/!МетаЛаб' }, { path: '/Users/test/DuetData', name: 'DuetData' }];
         const built = JSON.parse(buildIntentWorkspaceText({ ...spec, aliases: ['Duet'], extraFolders }, '#1f6f43', []));
         expect(built.folders).toEqual([
-            { path: spec.workspacePath },
+            { path: spec.ownerPath },
             { path: spec.ticketPath },
             { path: '../../repos/Duet.git' },
             ...extraFolders

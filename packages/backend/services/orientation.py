@@ -59,10 +59,13 @@ from services.resolve_paths import (
     resolve_paths as _resolve_paths,
 )
 from services.tickets import Result as TicketResult, TicketEnv, run as _run_ticket_action
-from services.tickets.model import TicketError, parse_number
+from services.tickets.model import TicketError, TicketLookupError, TicketStorageError, parse_number
+from services.tickets.workspaces import WorkspaceDirectory
+from services.tickets.context_text import code
+from services.focus import Context, build_context, render_context
 from services.tickets.views import find_for_orientation, ticket_orientation
 from services.agent_templates import AgentDeployError
-from services.deploy_instructions import deploy_instructions as _deploy_instructions
+from services.deploy_instructions import deploy_instructions as _deploy_instructions, intent_folders
 
 
 OUTSIDE_DUET = "Not a workspace folder: this path is outside Duet."
@@ -86,6 +89,7 @@ NOT_REGISTERED = (
 ROOT_LABEL = "root workspace folder"
 TICKETS_WORKSPACE_LABEL = "tickets workspace — the tickets this workspace works on live here"
 OWNER_LABEL = "ticket owner workspace — the ticket of work lives here"
+ADDITIONAL_LABEL = "additional workspace of the ticket"
 ACTIVE_LABEL = "active workspace folder — this session's system prompt and skills are deployed here"
 ACTIVE_ROOT_LABEL = (
     "active root workspace folder — this session's system prompt and skills are deployed here"
@@ -110,6 +114,8 @@ class _WindowTicket:
     section: str
     index: Path | None = None
     owner: Path | None = None
+    # The same context a focus ticket gets, for its additional workspaces and repos.
+    context: Context | None = None
 
 
 def _one_registry(method):
@@ -187,11 +193,11 @@ class OrientationService:
 
     @_one_registry
     def get_orientation(
-        self, path: str, additional_folders: list[str] | None = None,
+        self, path: str | None = None, additional_folders: list[str] | None = None,
         key: str | None = None, interpretation: str | None = None,
-        ticket: str | None = None,
+        ticket: str | None = None, focus_tab: str | None = None,
     ) -> str:
-        """Build the orientation answer for a window, as Markdown text.
+        """Build Markdown for a focus ticket alone or for a window.
 
         `path` is the first folder of the window, `additional_folders` the
         others in their order. The ticket is `ticket` when given, otherwise
@@ -201,6 +207,8 @@ class OrientationService:
         serve calibration (see `_calibration`): without them the answer is
         exactly the plain orientation.
         """
+        if focus_tab is not None:
+            return f"**User:** {code(get_user_name())}\n\n" + self._focus(parse_number(focus_tab))
         found = self._ticket(path, ticket, additional_folders)
         answer = (f"**User:** `{get_user_name()}`\n\n"
                   f"{self._orientation_context(path, found)}")
@@ -208,6 +216,25 @@ class OrientationService:
             answer += "\n\n" + found.section
         calibration = self._calibration(path, key, interpretation)
         return f"{answer}\n\n{calibration}" if calibration else answer
+
+    def _focus(self, number: str) -> str:
+        entities = self.db.get_workspaces()
+        refs = self._refs_by_id(entities)
+        env = TicketEnv(list(refs.values()), date.today(), get_repos_path())
+        directory = WorkspaceDirectory(env)
+        try:
+            owner, ticket = find_for_orientation(env, number, directory)
+        except TicketLookupError as error:
+            location = f" in {code('@' + error.owner)}" if error.owner else ""
+            reason = {
+                "unknown_code": "No registered workspace owns this ticket code.",
+                "duplicate_code": "Multiple workspaces own this ticket code.",
+                "missing": f"Ticket {code(number)} not found{location} (checked work, backlog, and archive).",
+                "duplicate": "Multiple folders have this ticket number.",
+            }[error.reason]
+            return f"**Focus ticket:** {code('@' + number)}\n\n**Errors:**\n\n* {reason}"
+        context = build_context(owner, ticket, directory, refs, {e.id: e.parent_id for e in entities})
+        return render_context(context, get_duet_data_path())
 
     # === The ticket ===
 
@@ -228,9 +255,13 @@ class OrientationService:
             if explicit:
                 return self._outside_line(explicit)
             return self._outside_line(window[0], window[1])
-        env = self._ticket_env(date.today())
+        entities = self.db.get_workspaces()
+        refs = self._refs_by_id(entities)
+        env = TicketEnv(list(refs.values()), date.today(), get_repos_path())
         try:
             owner, item = find_for_orientation(env, explicit or window[0])
+        except TicketStorageError:
+            raise
         except TicketError as error:
             return _WindowTicket(f"**Ticket:** Error: {error}")
         note = ""
@@ -238,8 +269,10 @@ class OrientationService:
             note = (f"**Note:** the window's ticket folder is `@{window[0]}`, but `ticket` "
                     f"names `{explicit}`; this answer is about `{explicit}`.\n\n")
         index = item.index_path if item.has_index and item.index_path.is_file() else None
+        context = build_context(owner, item, WorkspaceDirectory(env), refs,
+                                {e.id: e.parent_id for e in entities})
         return _WindowTicket(note + ticket_orientation(env, owner, item), index=index,
-                             owner=Path(owner.folder))
+                             owner=Path(owner.folder), context=context)
 
     def _outside_line(self, number: str, owner_folder: Path | None = None) -> _WindowTicket:
         """The one line for a ticket named outside every workspace.
@@ -253,6 +286,8 @@ class OrientationService:
         if owner_folder is None:
             try:
                 owner, item = find_for_orientation(self._ticket_env(date.today()), number)
+            except TicketStorageError:
+                raise
             except TicketError as error:
                 return _WindowTicket(f"**Ticket:** Error: {error}")
             number, owner_folder = item.number, owner.folder
@@ -423,11 +458,12 @@ class OrientationService:
 
         The folders are named in reading order: the root workspace; for a
         workspace with `ticket-code: inherit` (a desk), its tickets workspace;
-        the active workspace itself; and the owner of the ticket of work when
-        it is none of these, a ticket of another owner. Other intermediate
-        parents, desks or workspaces without a code included, are left to the
-        entry points. Repos are listed as the manifest declares them, at the
-        expected clone path, whether or not the clone exists yet. The ticket
+        the active workspace itself; the owner of the ticket of work when it is
+        none of these, a ticket of another owner; and the ticket's additional
+        workspaces. Other intermediate parents, desks or workspaces without a
+        code included, are left to the entry points. Repos are listed as the
+        manifest declares them, then those only the additional workspaces
+        bring, at the expected clone path, whether or not the clone exists yet. The ticket
         code comes in one line, for the ticket tools. A meta root workspace
         also gets the other root workspaces (`_other_root_lines`).
         """
@@ -460,18 +496,28 @@ class OrientationService:
             owner = self.resolve_workspace(str(ticket.owner))
             if owner and all(item.entity.id != owner.id for item in listed):
                 add(owner, ticket.owner, OWNER_LABEL, "ticket owner workspace")
+        context = ticket.context if ticket else None
+        for node in context.additional if context else []:
+            extra = self.resolve_workspace(str(node.folder))
+            if extra:
+                add(extra, node.folder, ADDITIONAL_LABEL, "additional workspace")
 
         paths = [_duet_data_line()]
         paths += [_path_line(item.entity.name, "; ".join(item.labels), item.folder)
                   for item in listed]
         repos_path = get_repos_path()
         if manifest and repos_path:
-            for alias in manifest.git_repos or {}:
-                paths.append(_path_line(f"{alias}.git", "git-repo", repos_path / f"{alias}.git"))
-            for name in manifest.reference_repos or {}:
-                paths.append(
-                    _path_line(f"{name}.git", "reference repo, read-only", repos_path / f"{name}.git")
-                )
+            products = list(manifest.git_repos or {})
+            references = list(manifest.reference_repos or {})
+            if context and context.additional:
+                known = {*products, *references}
+                for alias, repo in context.repositories.items():
+                    if alias not in known and not repo.conflict:
+                        (products if repo.products else references).append(alias)
+            paths += [_path_line(f"{alias}.git", "git-repo", repos_path / f"{alias}.git")
+                      for alias in products]
+            paths += [_path_line(f"{alias}.git", "reference repo, read-only", repos_path / f"{alias}.git")
+                      for alias in references]
 
         steps = []
         for item in listed:
@@ -601,14 +647,15 @@ class OrientationService:
 
     def _workspace_refs(self) -> list[WorkspaceRef]:
         """Every registered workspace with its folder and its parent's name."""
-        workspaces = self.db.get_workspaces()
+        return list(self._refs_by_id(self.db.get_workspaces()).values())
+
+    def _refs_by_id(self, workspaces: list[Entity]) -> dict[int, WorkspaceRef]:
         names = {entity.id: entity.name for entity in workspaces}
-        refs = []
+        refs = {}
         for entity in sorted(workspaces, key=lambda e: e.id or 0):
             folder = self._resolve_drive_path(entity)
             if folder:
-                refs.append(WorkspaceRef(name=entity.name, folder=folder,
-                                         parent=names.get(entity.parent_id)))
+                refs[entity.id] = WorkspaceRef(entity.name, folder, names.get(entity.parent_id))
         return refs
 
     def _ticket_env(self, today: date) -> TicketEnv:
@@ -636,24 +683,28 @@ class OrientationService:
                                   repos=get_repos_path(), **arguments)
 
     @_one_registry
-    def deploy_instructions(self, workspace_paths: list[str]) -> dict:
-        """Deploy the legacy or agent instruction components of the window's
-        workspace into its Drive folder.
+    def deploy_instructions(self, workspace_path: str, focus_tab: str | None = None) -> dict:
+        """Deploy the legacy or agent instruction components of a workspace into
+        its Drive folder.
 
-        The first of `workspace_paths` — the first folder of the window, the
-        session's working directory — must be a workspace folder itself; the
-        other paths take no part. It is absolute or an alpha path
-        (`@DuetDev`). A folder inside a workspace (`@DUE062`, `@DuetDev/notes`),
+        `workspace_path` is the workspace folder itself, absolute or as an alpha
+        path (`@DuetDev`). A folder inside a workspace (`@DUE062`, `@DuetDev/notes`),
         a repo folder, or an alpha path that doesn't resolve deploys nothing.
+
+        An agent is installed into its workspace and into every folder it has in
+        an intent, `DuetData/intents/bb/int_<ticket>/<agent>`. `focus_tab`, a
+        ticket number, limits the deploy to the agent's folder in that intent.
 
         Agent build and installation failures and invalid change files raise AgentDeployError.
         Returns `{status, mode, notes, deployed, warnings, errors}` or `{status: "unknown", reason}`
-        when the first path is no workspace folder (`not_a_workspace_folder`) or it has no
+        when the path is no workspace folder (`not_a_workspace_folder`) or it has no
         readable manifest (`no_workspace_manifest`).
         """
-        first = workspace_paths[0] if workspace_paths else None
-        expanded = self._expand_alpha_paths([first]) if isinstance(first, str) else []
-        entity = self.resolve_workspace(expanded[0]) if expanded else None
+        folder_path: str | None = workspace_path
+        if workspace_path.strip().startswith(AT_PREFIX):
+            absolute = self.resolve_paths([workspace_path])[0].absolute
+            folder_path = str(absolute) if absolute is not None else None
+        entity = self.resolve_workspace(folder_path) if folder_path else None
 
         if not (entity and entity.id):
             return {"status": "unknown", "reason": "not_a_workspace_folder"}
@@ -666,30 +717,26 @@ class OrientationService:
         if not drive_path or not manifest:
             return {"status": "unknown", "reason": "no_workspace_manifest"}
 
+        targets = None
+        intents = get_duet_data_path() / "intents" / "bb"
+        if focus_tab is not None:
+            if manifest.deploy_mode != "agent":
+                raise AgentDeployError(f"@{manifest.name}", "only an agent can be deployed into an intent")
+            folder = intents / f"int_{focus_tab}" / manifest.name
+            if folder not in intent_folders(intents, manifest.name):
+                raise AgentDeployError(f"@{manifest.name}", f"the agent has no folder in {focus_tab}: {folder}")
+            targets = [folder]
+        elif manifest.deploy_mode == "agent":
+            targets = [Path(drive_path), *intent_folders(intents, manifest.name)]
+
         report = _deploy_instructions(
             Path(drive_path),
             manifest,
             get_repos_path(),
             self._build_workspace_folders(),
+            targets,
         )
         return {"status": "ok", **report}
-
-    def _expand_alpha_paths(self, paths: list[str]) -> list[str]:
-        """Replace alpha paths with their absolute paths, in order; drop those that don't resolve."""
-        def is_alpha(path: object) -> bool:
-            return isinstance(path, str) and path.strip().startswith(AT_PREFIX)
-
-        alpha = [p for p in paths if is_alpha(p)]
-        if not alpha:
-            return paths
-        resolved = iter(self.resolve_paths(alpha))
-        expanded = []
-        for path in paths:
-            if not is_alpha(path):
-                expanded.append(path)
-            elif (res := next(resolved)).absolute is not None:
-                expanded.append(str(res.absolute))
-        return expanded
 
 
 # The same frontmatter shape the deployer reads from a system prompt.

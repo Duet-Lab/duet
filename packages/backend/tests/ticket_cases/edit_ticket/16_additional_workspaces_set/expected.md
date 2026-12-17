@@ -4,7 +4,7 @@
 
 **Index:** `@DUE008/INDEX.md`
 
-* Default workspace set to @DuetDev
+* Additional workspaces set to @DuetDev
 
 Updated frontmatter:
 
@@ -14,7 +14,8 @@ folder-type: ticket
 ticket-type: project
 description: Agenda and reply conventions
 opened: 2026-10-01
-default-workspace: "@DuetDev"
+additional-workspaces:
+  - "@DuetDev"
 parent: DUEX02
 ---
 ```

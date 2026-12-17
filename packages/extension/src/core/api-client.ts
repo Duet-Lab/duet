@@ -5,6 +5,9 @@
  * Caller is responsible for error handling.
  */
 
+import type { TicketActionResponse } from './intents/ticketService';
+export type { TicketActionResponse } from './intents/ticketService';
+
 export interface HealthResponse {
     status: 'ok';
     version: string;
@@ -66,14 +69,6 @@ export interface ScanResponse {
     duration_ms?: number;
 }
 
-/** Answer of `POST /tickets/{action}`: see `core/intents/ticketService.ts`. */
-export interface TicketActionResponse {
-    text: string;
-    // eslint-disable-next-line @typescript-eslint/naming-convention
-    is_error: boolean;
-    tickets: { number: string; name: string; shelf: string; folder: string }[];
-}
-
 export interface ApiError {
     error: string;
     code: string;
@@ -128,8 +123,8 @@ export class DuetApiClient {
      * of the first path into its Drive folder; the other paths take no part.
      * Idempotent — safe to call on every open of a window.
      */
-    async deployInstructions(workspacePaths: string[]): Promise<DeployInstructionsResponse> {
-        return this.postJson('/deploy-instructions', { workspace_paths: workspacePaths });
+    async deployInstructions(workspacePath: string): Promise<DeployInstructionsResponse> {
+        return this.postJson('/deploy-instructions', { workspace_path: workspacePath });
     }
 
     /**

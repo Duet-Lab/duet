@@ -60,8 +60,8 @@ describe('DUE019: curator selection', () => {
         await expect(new TicketReader(mem.fs, 5).findRoutine(B, WORKSPACE_CURATION)).rejects.toThrow('timeout');
     });
 
-    it('a truncated/unfinished header stays unknown even after a soft bin read cached it', async () => {
-        const mem = createMemFs({ [`${B}/work/DUEA01_First/INDEX.md`]: `---\n${'x'.repeat(INDEX_HEAD_BYTES)}\n---\n` });
+    it('an unclosed header is not cached as a successful soft bin read', async () => {
+        const mem = createMemFs({ [`${B}/work/DUEA01_First/INDEX.md`]: `---\n${'x'.repeat(INDEX_HEAD_BYTES)}\n` });
         const reader = new TicketReader(mem.fs);
         await reader.readShelves(B);
         await expect(reader.findRoutine(B, WORKSPACE_CURATION)).rejects.toThrow('шапка');

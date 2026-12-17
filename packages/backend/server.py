@@ -54,7 +54,8 @@ from mcp_handler import (
     set_scan_runner,
 )
 from services.entities import EntitiesService
-from services.tickets import ACTIONS as TICKET_ACTIONS
+from services.tickets import ACTIONS as TICKET_ACTIONS, TicketError
+from services.tickets.model import parse_number
 from services.orientation import OrientationService
 
 
@@ -197,10 +198,11 @@ async def scan_handler(request: Request) -> JSONResponse:
 async def deploy_instructions_handler(request: Request) -> JSONResponse:
     """POST /deploy-instructions - Deploy a workspace's instruction components.
 
-    Request body: {"workspace_paths": ["/path1", "/path2"]}: the folders of a
-    window, first folder first. The first path must be a workspace folder
-    itself; other paths take no part. Legacy declarations or a compiled agent
-    are installed into its Drive folder. Agent errors return 422 (build) or 500 (install).
+    Request body: {"workspace_path": "/path"}: a workspace folder itself,
+    absolute or as an alpha path. Legacy declarations or a compiled agent
+    are installed into its Drive folder, and an agent also into its folders in the
+    intents of this machine. Optional "focus_tab", a ticket number, limits an agent's
+    deploy to its folder in that intent. Agent errors return 422 (build) or 500 (install).
 
     Response: {status, mode, notes, deployed: {...}, warnings: [...], errors: [...]}; `errors`
     lists the symlinks in the workspace folder that the deploy refused to follow.
@@ -213,15 +215,25 @@ async def deploy_instructions_handler(request: Request) -> JSONResponse:
             status_code=400,
         )
 
-    workspace_paths = body.get("workspace_paths", [])
-    if not isinstance(workspace_paths, list):
+    workspace_path = body.get("workspace_path")
+    if not isinstance(workspace_path, str) or not workspace_path.strip():
         return JSONResponse(
-            {"error": "'workspace_paths' must be a list", "code": "BAD_REQUEST"},
+            {"error": "'workspace_path' must be the path of one workspace", "code": "BAD_REQUEST"},
             status_code=400,
         )
 
+    focus_tab = body.get("focus_tab")
+    if focus_tab is not None:
+        try:
+            focus_tab = parse_number(focus_tab)
+        except (TicketError, AttributeError):
+            return JSONResponse(
+                {"error": "'focus_tab' must be a ticket number", "code": "BAD_REQUEST"},
+                status_code=400,
+            )
+
     try:
-        result = get_orientation_service().deploy_instructions(workspace_paths)
+        result = get_orientation_service().deploy_instructions(workspace_path, focus_tab)
     except AgentDeployError as e:
         return JSONResponse({"error": str(e), "code": e.code}, status_code=e.status)
     except ConfigError as e:
@@ -243,7 +255,7 @@ async def tickets_handler(request: Request) -> JSONResponse:
     Response: `{text, is_error, tickets}`. `text` is Markdown; a failed
     operation has `is_error: true` and a text starting with `Error:`.
     `tickets` lists the tickets the operation looked up, created, moved, or
-    edited as `{number, name, shelf, folder, owner, default_workspace, branch,
+    edited as `{number, name, shelf, folder, owner, additional_workspaces, branch,
     worktrees, parked}`, so a client never has to parse the text. HTTP 400 is only for a request that isn't a JSON object, 404
     for an unknown action.
     """

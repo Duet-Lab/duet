@@ -436,7 +436,7 @@ class TestOrientationTicket:
         desk = lab / "Desk"
         ManifestBuilder.workspace(desk, "Desk", ticket_code="inherit")
         Scanner(db, repos_path=builder.get_repos_path()).scan()
-        ticket = _ticket(lab, "work", "LAB001_DeskWork", 'default-workspace: "@Desk"\n')
+        ticket = _ticket(lab, "work", "LAB001_DeskWork", 'additional-workspaces: ["@Desk"]\n')
 
         answer = service.get_orientation(
             str(desk), additional_folders=[str(ticket), str(lab), str(builder.get_repo_path("Duet"))])
@@ -450,7 +450,7 @@ class TestOrientationTicket:
         assert answer.count(f"`@Lab` ({TICKETS_WORKSPACE_LABEL})") == 1
         assert "owner workspace —" not in answer
         assert "**Ticket:** `@LAB001` DeskWork — project, in work. Owner workspace: Lab." in answer
-        assert "**Default workspace:** `@Desk` — the ticket's window opens there." in answer
+        assert "**Additional workspaces:** `@Desk`." in answer
 
     def _genesis(self, tmp_path, db, monkeypatch, code: str | None = "GEN"):
         """Root with Lab (LAB) and Genesis (own code, or none) side by side."""
@@ -647,21 +647,11 @@ class TestOrientationTicket:
                                          ticket="lab001")
         assert "**Note:**" not in answer and "**Ticket:** `@LAB001` Window" in answer
 
-    def test_unknown_default_workspace_is_explained(self, tmp_path, db, monkeypatch) -> None:
+    def test_unknown_additional_workspace_is_explained(self, tmp_path, db, monkeypatch) -> None:
         _, service, lab = _lab(tmp_path, db, monkeypatch, ticket_code="LAB")
-        _ticket(lab, "work", "LAB001_Task", 'default-workspace: "@Nowhere"\n')
+        _ticket(lab, "work", "LAB001_Task", 'additional-workspaces: ["@Nowhere"]\n')
         answer = service.get_orientation(str(lab), ticket="LAB001")
-        assert ("**Default workspace:** `@Nowhere` is not a registered workspace, so the "
-                "ticket's window opens in its owner workspace `@Lab`.") in answer
-
-    def test_default_workspace_that_is_no_desk_is_explained(self, tmp_path, db, monkeypatch):
-        builder, service, lab = _lab(tmp_path, db, monkeypatch, ticket_code="LAB")
-        ManifestBuilder.workspace(lab / "Plain", "Plain")
-        Scanner(db, repos_path=builder.get_repos_path()).scan()
-        _ticket(lab, "work", "LAB001_Task", 'default-workspace: "@Plain"\n')
-        answer = service.get_orientation(str(lab), ticket="LAB001")
-        assert ("**Default workspace:** `@Plain` is neither the owner nor a desk inheriting its "
-                "tickets, so the ticket's window opens in its owner workspace `@Lab`.") in answer
+        assert "No registered workspace named `@Nowhere`." in answer
 
 
 class TestOrientationRepo:
@@ -871,9 +861,10 @@ class TestScannerRelativePaths:
 class TestDeployInstructionsService:
     """Tests for OrientationService.deploy_instructions — workspace resolution + report."""
 
-    def test_unknown_when_no_paths(self, tmp_path, db, monkeypatch):
+    def test_unknown_outside_every_workspace(self, tmp_path, db, monkeypatch):
+        DuetDataBuilder(tmp_path).build(monkeypatch)
         service = OrientationService(db)
-        result = service.deploy_instructions([])
+        result = service.deploy_instructions(str(tmp_path / "elsewhere"))
         assert result == {"status": "unknown", "reason": "not_a_workspace_folder"}
 
     def test_deploys_for_resolved_workspace(self, tmp_path, db, monkeypatch):
@@ -890,7 +881,7 @@ class TestDeployInstructionsService:
         Scanner(db, repos_path=builder.get_repos_path()).scan()
 
         service = OrientationService(db)
-        result = service.deploy_instructions([str(ws_path)])
+        result = service.deploy_instructions(str(ws_path))
 
         assert result["status"] == "ok"
         assert "myskill" in result["deployed"]["skills_deployed"]
@@ -904,7 +895,7 @@ class TestDeployInstructionsService:
         builder, service, _ = _lab(
             tmp_path, db, monkeypatch, git_repos={"Duet": "https://github.com/x/duet"}
         )
-        result = service.deploy_instructions([str(builder.get_repo_path("Duet"))])
+        result = service.deploy_instructions(str(builder.get_repo_path("Duet")))
         assert result == {"status": "unknown", "reason": "not_a_workspace_folder"}
 
 
@@ -1013,35 +1004,62 @@ class TestOrientationCalibration:
 class TestOrientationMcpTool:
     """The MCP tool takes the window's folders and returns the service's text unchanged."""
 
-    def test_tool_returns_text(self, tmp_path, db, monkeypatch) -> None:
-        import time
-
-        from mcp_handler import init_services, orientation, reset_services
-        from services.entities import EntitiesService
-
-        _, service, lab = _lab(tmp_path, db, monkeypatch, ticket_code="LAB")
-        init_services(service, EntitiesService(db), time.time())
+    @pytest.mark.parametrize("arguments", [
+        {}, {"path": ""}, {"path": "work/ABC001"}, {"path": "~/DuetData"},
+        {"focus_tab": "null"}, {"focus_tab": ""}, {"focus_tab": 1},
+        {"focus_tab": "LAB001", "additional_folders": []}, {"focus_tab": "LAB001", "path": ""},
+        {"focus_tab": "LAB001", "ticket": "LAB001"},
+    ])
+    def test_bad_arguments(self, arguments):
+        import asyncio
+        from mcp.server.fastmcp.exceptions import ToolError
+        from mcp_handler import mcp
         try:
-            assert orientation(str(lab)) == service.get_orientation(str(lab))
-            assert orientation(str(lab), key="k", interpretation="Mine.") == (
-                service.get_orientation(str(lab), key="k", interpretation="Mine.")
-            )
-            assert orientation("/some/random/path") == "**User:** `Human`\n\n" + OUTSIDE_DUET
-            ticket = _ticket(lab, "work", "LAB001_Task")
-            assert orientation(str(lab), additional_folders=[str(ticket)]) == (
-                service.get_orientation(str(lab), additional_folders=[str(ticket)]))
-        finally:
-            reset_services()
+            result = asyncio.run(mcp.call_tool("orientation", arguments))
+        except ToolError:
+            return  # The SDK reports it to the client as `isError`.
+        assert result.isError
 
-    @pytest.mark.parametrize("path", ["", "work/DUE013", "~/DuetData"])
-    def test_tool_refuses_a_path_that_is_not_absolute(self, path) -> None:
-        # A relative path would be resolved against the backend's own folder.
-        from mcp.shared.exceptions import McpError
+    def test_folders_sent_as_one_string(self, tmp_path, db, monkeypatch):
+        """Some models send the folder list as a JSON string; a window must still be oriented."""
+        import asyncio
+        import json
+        import mcp_handler
+        _, service, lab = _lab(tmp_path, db, monkeypatch, ticket_code="LAB")
+        monkeypatch.setattr(mcp_handler, "_orientation_service", service)
+        ticket = _ticket(lab, "work", "LAB001_Task")
+        answer = asyncio.run(mcp_handler.mcp.call_tool("orientation", {
+            "path": str(lab), "additional_folders": json.dumps([str(ticket)])}))
+        assert answer[0].text == service.get_orientation(str(lab), [str(ticket)])
+        assert "**Ticket:** `@LAB001`" in answer[0].text
 
-        from mcp_handler import orientation
+    def test_configuration_error_keeps_its_reason(self, monkeypatch):
+        import asyncio
+        import mcp_handler
+        from config import ConfigError
+        from mcp.server.fastmcp.exceptions import ToolError
 
-        with pytest.raises(McpError):
-            orientation(path)
+        class Service:
+            def get_orientation(self, *args):
+                raise ConfigError("user_name must be one line")
+
+        monkeypatch.setattr(mcp_handler, "_orientation_service", Service())
+        with pytest.raises(ToolError, match="user_name must be one line"):
+            asyncio.run(mcp_handler.mcp.call_tool("orientation", {"path": "/tmp"}))
+
+    def test_storage_failure_is_not_an_unknown_ticket(self, tmp_path, db, monkeypatch):
+        import asyncio
+        import mcp_handler
+        from services.tickets import model
+        _, service, lab = _lab(tmp_path, db, monkeypatch, ticket_code="LAB")
+        monkeypatch.setattr(mcp_handler, "_orientation_service", service)
+
+        def unavailable(*args, **kwargs):
+            raise OSError("private data")
+
+        monkeypatch.setattr(model, "list_ticket_folders", unavailable)
+        result = asyncio.run(mcp_handler.mcp.call_tool("orientation", {"focus_tab": "LAB001"}))
+        assert result.isError and "private data" not in result.content[0].text
 
 
 def test_orientation_rereads_shared_user_name(tmp_path, db, monkeypatch):
@@ -1056,3 +1074,173 @@ def test_orientation_rereads_shared_user_name(tmp_path, db, monkeypatch):
     settings_path.write_text(json.dumps(settings))
     assert service.get_orientation(str(lab)).startswith("**User:** `Andrei`\n\n")
     assert service.get_orientation("/outside").startswith("**User:** `Andrei`\n\n")
+
+
+class TestFocusTab:
+    @pytest.fixture
+    def context(self, tmp_path, db, monkeypatch):
+        builder, service, lab = _lab(tmp_path, db, monkeypatch, ticket_code="LAB",
+                                    git_repos={"P": "https://example.org/p", "Q": "https://example.org/q"},
+                                    reference_repos={"Private": "https://example.org/o"})
+        ManifestBuilder.workspace(lab / "A", "A", ticket_code="inherit",
+                                  git_repos={"R": "https://example.org/r", "S": "https://example.org/s"},
+                                  reference_repos={"Book": "https://example.org/book"})
+        ManifestBuilder.workspace(lab / "B", "B", ticket_code="inherit")
+        Scanner(db, repos_path=builder.get_repos_path()).scan()
+        group = _ticket(lab, "archive", "LABX01_Group", 'additional-workspaces: ["@A","@B"]\n')
+        child = _ticket(lab, "backlog", "LAB001_Task", 'parent: LABX01\n')
+        return service, lab, group / "INDEX.md", child / "INDEX.md"
+
+    def test_shared_context(self, context):
+        service, lab, group, child = context
+        answer = service.get_orientation(focus_tab="LAB001")
+        assert answer.startswith("**User:** `Human`\n\n**Context:**\n\n```text\n")
+        tree = answer.split("```text\n")[1].split("```")[0]
+        assert [tuple(part.strip() for part in line.split("←")) for line in tree.splitlines()] == [
+            ("Root", "Enterprise"), ("└── Lab", "Business"), ("├── A", "Business Desk"),
+            ("├── B", "Business Desk"), ("└── LAB001", "Focus Ticket")]
+        assert "**Ticket code:** `LAB`, owned by `@Lab`." in answer
+        assert "**Focus ticket:** `@LAB001` Task — project, in backlog." in answer
+        assert "**Additional workspaces:** `@A`, `@B` (inherited from `@LABX01`)." in answer
+        assert "**Errors:**" not in answer and "main" not in answer
+        assert str(group) not in answer
+        steps = answer.split("**Next immediate steps:**")[1]
+        assert [line.split("`")[1] for line in steps.splitlines() if "`" in line] == [
+            str(w / "INDEX.md") for w in [lab.parent, lab, lab / "A", lab / "B", child.parent]]
+        assert answer.index("@R.git") < answer.index("@S.git") < answer.index("@P.git") < answer.index("@Q.git")
+        assert "@Book.git" in answer and "@Private.git" not in answer
+        group.write_text('---\nadditional-workspaces: ["@B", "@A"]\n---\n')
+        swapped = service.get_orientation(focus_tab="LAB001")
+        assert set(steps.splitlines()) == set(swapped.split("**Next immediate steps:**")[1].splitlines())
+        window = service.get_orientation(str(lab), ticket="LAB001")
+        reads = [line.split("`")[1] for line in window.splitlines() if line.startswith("* Read ")]
+        assert reads == [str(w / "INDEX.md") for w in [lab.parent, lab, lab / "B", lab / "A", child.parent]]
+        assert f"* `@B` (additional workspace of the ticket): `{lab / 'B'}`" in window
+        assert "@R.git` (git-repo)" in window and "@Book.git` (reference repo, read-only)" in window
+        assert window.count("`@P.git`") == 1
+
+    def test_source_errors_and_live_repair(self, context):
+        service, lab, group, child = context
+        group.write_text('---\nadditional-workspaces: ["@A", "@Missing"]\n---\n')
+        answer = service.get_orientation(focus_tab="LAB001")
+        assert "`@LABX01/INDEX.md` (`additional-workspaces`): No registered workspace named `@Missing`." in answer
+        assert "@R.git" in answer and "@P.git" not in answer
+        group.write_text('---\nadditional-workspaces: ["@A"]\n---\n')
+        assert "**Errors:**" not in service.get_orientation(focus_tab="LAB001")
+        (lab / "A" / "INDEX.md").unlink()
+        answer = service.get_orientation(focus_tab="LAB001")
+        assert "**Errors:**" in answer and str(lab / "A" / "INDEX.md") not in answer
+        assert "@P.git" not in answer and "@R.git" not in answer
+        child.write_text("---\nadditional-workspaces: []\n---\n")
+        answer = service.get_orientation(focus_tab="LAB001")
+        assert "@P.git" in answer and "@Private.git" in answer
+        child.unlink()
+        answer = service.get_orientation(focus_tab="LAB001")
+        assert str(child.parent) in answer and str(child) not in answer
+        assert "@P.git" not in answer and "**Errors:**" in answer
+        answer = service.get_orientation(focus_tab="LAB999")
+        assert "**Errors:**" in answer and "**Context:**" not in answer
+
+    def test_no_raw_instructions(self, context):
+        service, _, group, _ = context
+        group.write_text('---\nadditional-workspaces: ["@Missing```\\n# Heading", "@B"]\n---\nsecret body')
+        answer = service.get_orientation(focus_tab="LAB001")
+        assert "\n# Heading" not in answer and "secret body" not in answer
+        assert "````@Missing```\\u000a# Heading````" in answer
+
+    def test_multiple_roots_skip_agents_and_split_at_broken_links(self, tmp_path, db, monkeypatch):
+        builder = DuetDataBuilder(tmp_path)
+        for name in ["Root", "Other", "Unrelated"]:
+            builder.add_root_workspace(name)
+        builder.build(monkeypatch)
+        root, other = (builder.get_root_workspace_path(i) for i in (0, 1))
+        ManifestBuilder.workspace(root, "Root", ticket_code="ABC", meta=True)
+        ManifestBuilder.workspace(other, "Other", git_repos={"Up": "https://example.org/u"})
+        agent = other / "Agent"
+        ManifestBuilder.workspace(agent, "Agent", workspace_type="agent",
+                                  agent={"name": "Agent", "workspace": "@Agent"})
+        middle = agent / "Middle"
+        ManifestBuilder.workspace(middle, "Middle")
+        leaf = middle / "Leaf"
+        ManifestBuilder.workspace(leaf, "Leaf")
+        Scanner(db, repos_path=builder.get_repos_path()).scan()
+        ticket = _ticket(root, "archive", "ABCA01_Old", 'additional-workspaces: ["@Root", "@Leaf"]\n')
+        service = OrientationService(db)
+        answer = service.get_orientation(focus_tab="ABCA01")
+        assert "**Errors:**" not in answer, answer
+        tree = answer.split("```text\n")[1].split("```")[0]
+        assert "Agent" not in tree and "Unrelated" not in answer
+        assert "└── ABCA01" in tree and "\n\nOther" in tree and "└── Middle" in tree
+        assert "@Up.git" in answer and "closed (archived)" in answer
+        assert str(agent / "INDEX.md") not in answer
+        (middle / "context.json").unlink()
+        answer = service.get_orientation(focus_tab="ABCA01")
+        assert "**Errors:**" in answer and "@Up.git" not in answer
+        assert "\n\nLeaf" in answer and str(leaf / "INDEX.md") in answer
+        (ticket / "INDEX.md").write_text('---\nadditional-workspaces: ["@Agent"]\n---\n')
+        answer = service.get_orientation(focus_tab="ABCA01")
+        assert "Agent installations" in answer and str(agent / "INDEX.md") not in answer
+
+    def test_roles_and_conflicting_addresses(self, context):
+        service, lab, group, _ = context
+        ManifestBuilder.workspace(lab / "B", "B", ticket_code="inherit",
+                                  git_repos={"Book": "https://example.org/book.git/",
+                                             "S": "https://example.org/elsewhere"})
+        answer = service.get_orientation(focus_tab="LABX01")
+        assert answer.count("@Book.git") == 1 and "reference in `@A`" in answer
+        assert "@S.git" not in answer and "Conflicting" in answer and "https://" not in answer
+
+
+@pytest.mark.asyncio
+async def test_orientation_over_http(tmp_path, db, monkeypatch):
+    """Exercise the published tools/list schema and JSON-RPC results over the ASGI mount."""
+    import mcp_handler
+    import server
+    from httpx import ASGITransport, AsyncClient
+    from mcp.server.fastmcp import FastMCP
+
+    _, service, lab = _lab(tmp_path, db, monkeypatch, ticket_code="LAB")
+    _ticket(lab, "work", "LAB001_Task", 'additional-workspaces: ["@Nowhere"]\n')
+    monkeypatch.setattr(mcp_handler, "_orientation_service", service)
+    isolated = FastMCP("test", json_response=True, streamable_http_path="/")
+    isolated._tool_manager = mcp_handler.mcp._tool_manager
+    monkeypatch.setattr(server, "mcp", isolated)
+    transport = ASGITransport(app=server.create_app())
+    headers = {"Accept": "application/json, text/event-stream"}
+    async with (isolated.session_manager.run(),
+                AsyncClient(transport=transport, base_url="http://127.0.0.1:19680") as client):
+        async def rpc(method, params, request_id):
+            data = {"jsonrpc": "2.0", "method": method, "params": params}
+            if request_id:
+                data["id"] = request_id
+            return await client.post("/mcp", headers=headers, json=data)
+
+        init = await rpc("initialize", {
+            "protocolVersion": "2025-11-25", "capabilities": {},
+            "clientInfo": {"name": "test-client", "version": "1.0"}}, 1)
+        headers["Mcp-Session-Id"] = init.headers["Mcp-Session-Id"]
+        headers["MCP-Protocol-Version"] = init.json()["result"]["protocolVersion"]
+        await rpc("notifications/initialized", {}, None)
+        tools = (await rpc("tools/list", {}, 2)).json()["result"]["tools"]
+        schemas = {t["name"]: t["inputSchema"] for t in tools}
+        assert "focus_tab" in schemas["orientation"]["properties"]
+        assert not schemas["orientation"].get("required")
+        for action in ["new_ticket", "edit_ticket"]:
+            properties = schemas[action]["properties"]
+            assert "additional_workspaces" in properties and "workspaces" not in properties
+
+        async def call(arguments):
+            response = await rpc("tools/call", {"name": "orientation", "arguments": arguments}, 3)
+            return response.json()["result"]
+
+        for args in [{"path": str(lab), "key": "k", "interpretation": "Mine."},
+                     {"path": "/outside"}, {"focus_tab": "LAB001", "path": None},
+                     {"focus_tab": "LAB999"}]:
+            response = await call(args)
+            assert not response["isError"]
+            assert response["content"][0]["text"] == service.get_orientation(**args)
+        assert (await call({"focus_tab": "LAB001", "path": str(lab)}))["isError"]
+        assert (await call({}))["isError"]
+        monkeypatch.setattr(mcp_handler, "_READ_TIMEOUT_SECONDS", 0)
+        assert (await call({"focus_tab": "LAB001"}))["isError"]
+        await client.delete("/mcp", headers=headers)

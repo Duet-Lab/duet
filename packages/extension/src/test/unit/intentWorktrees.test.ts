@@ -46,15 +46,15 @@ describe('the composition of a ticket window', () => {
         ]);
     });
 
-    it('writes canon 6 and the worktrees into the file, before the extra folders of a meta workspace', () => {
+    it('writes canon 7 and the worktrees into the file, before the extra folders of a meta workspace', () => {
         const text = buildIntentWorkspaceText({
-            workspacePath: B, ticketPath: T, aliases: ['Duet'], worktrees: [wt('Duet')],
+            ownerPath: B, ticketPath: T, aliases: ['Duet'], worktrees: [wt('Duet')],
             extraFolders: [{ path: '/drive/Other', name: 'Other' }],
             ticketFolder: 'DUE054_BranchManagement', tabLabel: 'x'
         }, '#336699', ['#336699']);
         const data = JSON.parse(text);
-        expect(INTENT_CANON_VERSION).toBe(6);
-        expect(data.settings['duet.intent.canon']).toBe(6);
+        expect(INTENT_CANON_VERSION).toBe(7);
+        expect(data.settings['duet.intent.canon']).toBe(7);
         expect(data.folders).toEqual([
             { path: B }, { path: T }, { path: '../../repos/Duet.git' },
             { path: `${REPOS}/Duet.wt-DUE054`, name: 'Duet (DUE054_TicketBranches)' },
@@ -63,7 +63,7 @@ describe('the composition of a ticket window', () => {
     });
 
     it('a ticket without worktrees gets its workspace, its folder and the repos', () => {
-        const spec = { workspacePath: B, ticketPath: T, aliases: ['Duet'], ticketFolder: 'DUE001_X', tabLabel: 'x' };
+        const spec = { ownerPath: B, ticketPath: T, aliases: ['Duet'], ticketFolder: 'DUE001_X', tabLabel: 'x' };
         expect(JSON.parse(buildIntentWorkspaceText(spec, '#336699', [])).folders)
             .toEqual([{ path: B }, { path: T }, { path: '../../repos/Duet.git' }]);
     });
@@ -333,8 +333,15 @@ describe('TicketOpener: worktrees of the window being opened', () => {
         expect(vscode.window.showWarningMessage).toHaveBeenCalledWith(expect.stringContaining('сервер Duet не ответил'));
     });
 
-    it('an unreadable INDEX.md opens the window by its base and says so', async () => {
-        const { open } = setup('---\nticket-type: project\n' + 'x: y\n'.repeat(600) + '---\n', async () => [wt('Duet')],
+    it('a branch beyond the short read still contributes its worktree', async () => {
+        const items = Array.from({ length: 100 }, (_, i) => '  - "@ExampleBusinessDesk' + i + '"').join('\n');
+        const { open } = setup(branched.replace('git-branch-name:', 'additional-workspaces:\n' + items + '\ngit-branch-name:'),
+            async () => [wt('Duet')], [wt('Duet').path]);
+        expect(await open()).toEqual([B, T, '../../repos/Duet.git', wt('Duet').path]);
+    });
+
+    it('an unclosed INDEX.md opens the window by its base and says so', async () => {
+        const { open } = setup('---\nticket-type: project\n' + 'x: y\n'.repeat(600), async () => [wt('Duet')],
             [wt('Duet').path]);
         expect(await open()).toEqual([B, T, '../../repos/Duet.git']);
         expect(vscode.window.showWarningMessage).toHaveBeenCalledWith(expect.stringContaining('INDEX.md тикета не читается'));

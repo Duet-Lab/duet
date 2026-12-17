@@ -11,7 +11,7 @@ Five operations are exposed, each a single call:
 - `move_ticket`: move a ticket between work, backlog, and archive; a ticket
   with a branch is closed or shelved only once the branch is ready.
 - `edit_ticket`: change a ticket's name, parent, icon, description, routine type,
-  or default workspace.
+  or additional workspaces.
 - `add_worktree`: give a ticket in work its branch and worktree in one repo.
 
 These operations own the ticket's name and its frontmatter. The name lives
@@ -79,9 +79,9 @@ class Result:
     text: str
     is_error: bool = False
     # The tickets the operation looked up, created, moved, or edited, as data:
-    # `{number, name, shelf, folder, owner, default_workspace, branch, worktrees,
+    # `{number, name, shelf, folder, owner, additional_workspaces, branch, worktrees,
     # parked}` each, where `owner` is the owner workspace's folder,
-    # `default_workspace` the name in `default-workspace` without `@` (or None),
+    # `additional_workspaces` its own stored list (or None),
     # `worktrees` is `[{repo, path}]` and `parked` is `{repo: branch}`. Empty
     # for listings and for failures.
     tickets: list[dict] = field(default_factory=list)
@@ -115,12 +115,22 @@ def check_arguments(action: str, arguments: dict) -> None:
         if not _has_type(value, hints[name]):
             raise TicketError(f"`{name}` must be {_describe_type(hints[name])}; got "
                               f"{type(value).__name__}. Nothing was changed.")
+    if "additional_workspaces" in arguments:
+        check_workspace_argument(arguments["additional_workspaces"])
     signature = inspect.signature(ACTIONS[action])
     missing = [name for name in allowed
                if signature.parameters[name].default is inspect.Parameter.empty
                and name not in arguments]
     if missing:
         raise TicketError(f"`{action}` requires `{missing[0]}`. Nothing was changed.")
+
+
+def check_workspace_argument(value: object) -> None:
+    """Check raw JSON before FastMCP can coerce strings to lists or null."""
+    if value is None or value == "":
+        return
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise TicketError('Pass an array of workspace addresses or "" to remove the field.')
 
 
 def _has_type(value, hint) -> bool:
@@ -149,7 +159,7 @@ def _describe_type(hint) -> str:
     return {str: "a string", bool: "true or false"}.get(hint, hint.__name__)
 
 
-def run(action: str, workspaces: list[WorkspaceRef], today: date, *,
+def run(action: str, registry: list[WorkspaceRef], today: date, /, *,
         repos: Path | None = None, **arguments) -> Result:
     """Run an operation. Failures are returned as an error `Result`, not raised.
 
@@ -159,7 +169,7 @@ def run(action: str, workspaces: list[WorkspaceRef], today: date, *,
     try:
         check_arguments(action, arguments)
         with collect_affected() as affected:
-            text = ACTIONS[action](TicketEnv(workspaces, today, repos), **arguments)
+            text = ACTIONS[action](TicketEnv(registry, today, repos), **arguments)
         return Result(text, tickets=affected)
     except TicketError as error:
         return Result(f"Error: {error}", is_error=True)

@@ -1,0 +1,194 @@
+"""Build a focus ticket's context from one registry snapshot, then render it."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from scanner import _same_address
+from services.manifest import Manifest
+from services.resolve_paths import WorkspaceRef
+from services.tickets.context_text import additional_lines, address_issue, code, issue_line, plain, ticks
+from services.tickets.model import Ticket, TicketOwner
+from services.tickets.views import STATE_LABELS
+from services.tickets.workspaces import EffectiveWorkspaces, WorkspaceDirectory, effective_workspaces
+
+
+@dataclass
+class Node:
+    name: str
+    folder: Path
+    role: str
+    manifest: Manifest | None = None
+    parent: Node | None = None
+    children: list[Node] = field(default_factory=list)
+
+
+@dataclass
+class Repository:
+    address: str
+    products: list[str] = field(default_factory=list)
+    references: list[str] = field(default_factory=list)
+    conflict: bool = False
+
+
+@dataclass
+class Context:
+    owner: TicketOwner
+    ticket: Ticket
+    workspaces: EffectiveWorkspaces
+    roots: list[Node] = field(default_factory=list)
+    additional: list[Node] = field(default_factory=list)
+    repositories: dict[str, Repository] = field(default_factory=dict)
+    product_order: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+    def add_repositories(self, node: Node) -> None:
+        product = node
+        while product and not product.manifest.git_repos:
+            product = product.parent
+        for source, products in [(product, True), (node, False)]:
+            if not source:
+                continue
+            manifest = source.manifest
+            entries = manifest.git_repos if products else manifest.reference_repos
+            for alias, address in (entries or {}).items():
+                repo = self.repositories.setdefault(alias, Repository(address))
+                if not _same_address(repo.address, address):
+                    repo.conflict = True
+                if products and not repo.products:
+                    self.product_order.append(alias)
+                roles = repo.products if products else repo.references
+                if source.name not in roles:
+                    roles.append(source.name)
+
+
+def build_context(owner: TicketOwner, ticket: Ticket, directory: WorkspaceDirectory,
+                  refs: dict[int, WorkspaceRef], parents: dict[int, int | None]) -> Context:
+    context = Context(owner, ticket, effective_workspaces(ticket, owner))
+    by_folder = {ref.folder: key for key, ref in refs.items()}
+    visited: dict[int, Node | None] = {}
+
+    def include(key: int | None) -> Node | None:
+        """Return the nearest ordinary node. Broken links split the tree."""
+        if key is None:
+            return None
+        if key in visited:
+            return visited[key]
+        visited[key] = None
+        if key not in refs:
+            context.errors.append("* A workspace ancestor is missing from the registry.")
+            return None
+        ref = refs[key]
+        parent = include(parents[key])
+        manifest, problem = directory.inspect(ref)
+        if not manifest:
+            context.errors.append(f"* {code('@' + ref.name)}: {problem} The ancestry is incomplete.")
+            return None
+        if manifest.deploy_mode == "agent":
+            visited[key] = parent
+            return parent
+        role = ("Enterprise" if parents[key] is None else
+                "Business Desk" if manifest.inherits_tickets else "Business")
+        node = Node(ref.name, ref.folder, role, manifest, parent)
+        (parent.children if parent else context.roots).append(node)
+        visited[key] = node
+        return node
+
+    home = include(by_folder[owner.folder])
+    result = context.workspaces
+    if result.issue:
+        context.errors.append(issue_line(result.issue))
+    if result.addresses == [] and home:
+        context.add_repositories(home)
+    addresses = result.addresses or []
+    for address, (ref, problem) in zip(addresses, directory.check(addresses)):
+        if problem:
+            context.errors.append(issue_line(address_issue(result.source, address, problem)))
+            if ref:
+                # A registered but unreadable source still has known ancestors.
+                include(parents[by_folder[ref.folder]])
+        else:
+            node = include(by_folder[ref.folder])
+            if node:
+                context.additional.append(node)
+                context.add_repositories(node)
+
+    focus = Node(ticket.number, ticket.folder, "Focus Ticket")
+    (home.children if home else context.roots).append(focus)
+    for alias, repo in context.repositories.items():
+        if repo.conflict:
+            sources = ", ".join(code("@" + name) for name in dict.fromkeys(repo.products + repo.references))
+            context.errors.append(f"* Conflicting addresses for {code(alias)} in {sources}.")
+    return context
+
+
+def _tree(roots: list[Node]) -> tuple[str, list[Node]]:
+    rows: list[tuple[str, str]] = []
+    ordered = []
+
+    def walk(node: Node, prefix: str = "", connector: str = "") -> None:
+        rows.append((prefix + connector + plain(node.name), node.role))
+        if node.manifest:
+            ordered.append(node)
+        indent = "" if not connector else ("│   " if connector == "├── " else "    ")
+        for i, child in enumerate(node.children):
+            walk(child, prefix + indent, "└── " if i == len(node.children) - 1 else "├── ")
+
+    for root in roots:
+        if rows:
+            rows.append(("", ""))
+        walk(root)
+    width = max(len(name) for name, _ in rows) + 2
+    text = "\n".join(f"{name:<{width}}← {role}" if role else "" for name, role in rows)
+    fence = ticks(text, 3)
+    return f"{fence}text\n{text}\n{fence}", ordered
+
+
+def render_context(context: Context, data: Path) -> str:
+    ticket, owner = context.ticket, context.owner
+    tree, nodes = _tree(context.roots)
+    lines = ["**Context:**", "", tree, "", "**Paths:**", "", f"* `@DuetData`: {code(str(data))}"]
+    for item in [*nodes, ticket]:
+        name = ticket.number if item is ticket else item.name
+        lines.append(f"* {code('@' + name)}: {code(str(item.folder))}")
+
+    for products, title in [(True, "Product"), (False, "Reference")]:
+        rows = []
+        for alias in (context.product_order if products else context.repositories):
+            repo = context.repositories[alias]
+            if repo.conflict or bool(repo.products) != products:
+                continue
+            clone = alias + ".git"
+            row = f"* {code('@' + clone)}: {code(str(data / 'repos' / clone))}"
+            if products and repo.references:
+                row += " (reference in " + ", ".join(code("@" + n) for n in repo.references) + ")"
+            rows.append(row)
+        if rows:
+            lines += ["", f"**{title} repositories:**", "", *rows]
+
+    title = f" {plain(ticket.name)}" if ticket.name else ""
+    lines += ["", f"**Ticket code:** {code(owner.code)}, owned by {code('@' + owner.name)}.",
+              f"**Focus ticket:** {code('@' + ticket.number)}{title} — "
+              f"{ticket.ticket_type}, {STATE_LABELS[ticket.shelf]}.",
+              *additional_lines(context.workspaces, ticket.number)]
+    branch = ticket.branches
+    if branch.branch:
+        lines.append(f"**Branch:** {code(branch.branch)}")
+    for alias in branch.repos:
+        path = data / "repos" / f"{alias}.wt-{ticket.number}"
+        lines.append(f"* {code(alias)}: {code(str(path))}" + ("" if path.is_dir() else " (missing)"))
+    for alias, name in branch.parked.items():
+        lines.append(f"* Parked in {code(alias)}: {code(name)}")
+    if context.errors:
+        lines += ["", "**Errors:**", "", *context.errors]
+    steps = []
+    if nodes:
+        steps += ["1. Read the workspace entry points in order:",
+                  *(f"   - {code(str(node.folder / 'INDEX.md'))}" for node in nodes)]
+    if ticket.has_index and not ticket.read_error:
+        steps += [f"{2 if nodes else 1}. Read the focus ticket entry point:",
+                  f"   - {code(str(ticket.index_path))}"]
+    if steps:
+        lines += ["", "**Next immediate steps:**", "", *steps]
+    return "\n".join(lines)

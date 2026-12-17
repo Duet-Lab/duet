@@ -125,47 +125,55 @@ export function ownerOfTicketPath(ticketPath: string): string | null {
 }
 
 /**
- * Whether a workspace may work on the tickets of an owner: its tickets
- * workspace is that owner — the owner itself, or a desk
- * (`ticket-code: inherit`) whose nearest ancestor with a code of its own is the
- * owner. These are the workspaces a ticket's window is built around; an agent
- * may still work on the ticket in any workspace.
+ * The additional workspaces of a ticket, in its order, and the addresses that
+ * name no registered workspace. They add to the window of the owner, so a bad
+ * address costs the window that one folder and nothing else.
  */
-export function worksOnTicketsOf(all: readonly WorkspaceEntity[], workspace: WorkspaceEntity, ownerPath: string): boolean {
-    const tickets = ticketsWorkspaceOf(workspace, all);
-    return (tickets.kind === 'own' || tickets.kind === 'inherited')
-        && !!tickets.workspace.absolute_path
-        && samePath(tickets.workspace.absolute_path, ownerPath);
-}
-
-/** Why `default-workspace` was not followed. */
-export interface RefusedWorkspace {
-    name: string;
-    why: 'unknown' | 'foreign';
+export function additionalWorkspaces(
+    all: readonly WorkspaceEntity[],
+    addresses: readonly string[]
+): { found: WorkspaceEntity[]; unknown: string[] } {
+    const found: WorkspaceEntity[] = [];
+    const unknown: string[] = [];
+    for (const address of addresses) {
+        const name = address.replace(/^@/, '').normalize('NFC');
+        const matches = all.filter(w => w.name.normalize('NFC') === name && !!w.absolute_path);
+        if (address.startsWith('@') && matches.length === 1) {
+            found.push(matches[0]);
+        } else {
+            unknown.push(address);
+        }
+    }
+    return { found, unknown };
 }
 
 /**
- * The workspace a ticket is worked on: the one its `default-workspace` names,
- * when that is the owner or one of its desks; otherwise the owner.
- * A name that is not registered, or names a workspace that does not work on
- * the owner's tickets, is told by `refused`, so the window can say why it
- * opened at the owner.
+ * The repos of a ticket window, by the rule of `orientation`: each additional
+ * workspace brings the nearest non-empty `git_repos` up its tree and its own
+ * `reference_repos`; a ticket without any takes those of its owner. The first
+ * declaration of an alias wins.
  */
-export function ticketWorkspace(
+export function ticketRepos(
     all: readonly WorkspaceEntity[],
     owner: WorkspaceEntity,
-    defaultWorkspace: string | null
-): { workspace: WorkspaceEntity; refused: RefusedWorkspace | null } {
-    if (!defaultWorkspace || defaultWorkspace === owner.name) {
-        return { workspace: owner, refused: null };
+    additional: readonly WorkspaceEntity[]
+): { git: Record<string, string>; reference: Record<string, string> } {
+    const git: Record<string, string> = {};
+    const reference: Record<string, string> = {};
+    for (const source of additional.length ? additional : [owner]) {
+        let from: WorkspaceEntity | undefined = source;
+        while (from && !Object.keys(from.git_repos ?? {}).length) {
+            const parent: WorkspaceEntity['parent_id'] = from.parent_id;
+            from = parent === null ? undefined : all.find(w => w.id === parent);
+        }
+        for (const [alias, address] of Object.entries(from?.git_repos ?? {})) {
+            git[alias] ??= address;
+        }
+        for (const [alias, address] of Object.entries(source.reference_repos ?? {})) {
+            reference[alias] ??= address;
+        }
     }
-    const named = workspaceByName(all, defaultWorkspace);
-    if (!named?.absolute_path) {
-        return { workspace: owner, refused: { name: defaultWorkspace, why: 'unknown' } };
-    }
-    return owner.absolute_path && worksOnTicketsOf(all, named, owner.absolute_path)
-        ? { workspace: named, refused: null }
-        : { workspace: owner, refused: { name: defaultWorkspace, why: 'foreign' } };
+    return { git, reference };
 }
 
 /** The root workspaces in the order of the registry: the folders a meta workspace window shows after its own. */

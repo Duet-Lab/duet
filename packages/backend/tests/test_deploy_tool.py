@@ -63,7 +63,7 @@ def _deployed_skills(report: dict) -> list[str]:
 
 class TestAlphaPaths:
     def test_alpha_path_of_the_workspace_folder_deploys_it(self, lab: dict) -> None:
-        report = lab["service"].deploy_instructions(["@Proj"])
+        report = lab["service"].deploy_instructions("@Proj")
         assert _deployed_skills(report) == ["projskill"]
         assert (lab["proj"] / ".claude" / "skills" / "projskill" / "SKILL.md").is_file()
 
@@ -72,7 +72,7 @@ class TestAlphaPaths:
     ])
     def test_folder_inside_a_workspace_deploys_nothing(self, lab: dict, path: str) -> None:
         """A ticket folder, a subfolder or a file of a workspace is no workspace folder."""
-        report = lab["service"].deploy_instructions([path])
+        report = lab["service"].deploy_instructions(path)
         assert report == {"status": "unknown", "reason": "not_a_workspace_folder"}
         assert not (lab["proj"] / ".claude").exists()
 
@@ -81,38 +81,17 @@ class TestAlphaPaths:
                                                                 inside: str) -> None:
         folder = lab["proj"] / inside
         folder.mkdir(parents=True, exist_ok=True)
-        report = lab["service"].deploy_instructions([str(folder), str(lab["proj"])])
+        report = lab["service"].deploy_instructions(str(folder))
         assert report == {"status": "unknown", "reason": "not_a_workspace_folder"}
         assert not (lab["proj"] / ".claude").exists()
 
     def test_absolute_path_still_works(self, lab: dict) -> None:
-        report = lab["service"].deploy_instructions([str(lab["proj"])])
+        report = lab["service"].deploy_instructions(str(lab["proj"]))
         assert _deployed_skills(report) == ["projskill"]
 
-    @pytest.mark.parametrize("paths", [["@Missing"], ["@Duet.git"], ["@PRJ999"], ["@Proj/../x"]])
-    def test_path_without_workspace(self, lab: dict, paths: list[str]) -> None:
-        report = lab["service"].deploy_instructions(paths)
-        assert report == {"status": "unknown", "reason": "not_a_workspace_folder"}
-
-    def test_unresolved_first_path_deploys_nothing(self, lab: dict) -> None:
-        """The second path never stands in for a first one that leads nowhere."""
-        report = lab["service"].deploy_instructions(["@Missing", "@Proj"])
-        assert report == {"status": "unknown", "reason": "not_a_workspace_folder"}
-        assert not (lab["proj"] / ".claude").exists()
-
-    def test_only_the_first_path_counts(self, lab: dict) -> None:
-        """The meta workspace no longer wins: the first folder of the window does."""
-        report = lab["service"].deploy_instructions([str(lab["proj"]), "@Root"])
-        assert _deployed_skills(report) == ["projskill"]
-        assert not (lab["root"] / ".claude").exists()
-
-    def test_first_path_meta_deploys_meta(self, lab: dict) -> None:
-        report = lab["service"].deploy_instructions(["@Root", str(lab["proj"])])
-        assert _deployed_skills(report) == ["rootskill"]
-        assert not (lab["proj"] / ".claude").exists()
-
-    def test_repo_as_first_path_deploys_nothing(self, lab: dict) -> None:
-        report = lab["service"].deploy_instructions(["@Duet.git", str(lab["proj"])])
+    @pytest.mark.parametrize("path", ["@Missing", "@Duet.git", "@PRJ999", "@Proj/../x"])
+    def test_path_without_workspace(self, lab: dict, path: str) -> None:
+        report = lab["service"].deploy_instructions(path)
         assert report == {"status": "unknown", "reason": "not_a_workspace_folder"}
 
 
@@ -120,15 +99,15 @@ class TestAlphaPaths:
 class TestEntries:
     async def test_http_accepts_alpha_paths(self, lab: dict, client: AsyncClient) -> None:
         init_services(lab["service"], EntitiesService(lab["service"].db), time.time())
-        response = await client.post("/deploy-instructions", json={"workspace_paths": ["@Proj"]})
+        response = await client.post("/deploy-instructions", json={"workspace_path": "@Proj"})
         assert response.status_code == 200
         assert _deployed_skills(response.json()) == ["projskill"]
 
     async def test_tool_returns_the_http_report(self, lab: dict, client: AsyncClient) -> None:
         init_services(lab["service"], EntitiesService(lab["service"].db), time.time())
         http = (await client.post("/deploy-instructions",
-                                  json={"workspace_paths": ["@Proj"]})).json()
-        result = await mcp.call_tool("deploy_instructions", {"workspace_paths": ["@Proj"]})
+                                  json={"workspace_path": "@Proj"})).json()
+        result = await mcp.call_tool("deploy_instructions", {"workspace_path": "@Proj"})
         content = result[0] if isinstance(result, tuple) else result
         assert json.loads(content[0].text) == http
 
@@ -139,11 +118,11 @@ class TestEntries:
         bad.write_text("---\ntimezone: America/Vancouver\n---\n", encoding="utf-8")
         text = "Error: @Proj/instructions/changeset/2026/11/30/1738_Bad.md: 'affects' must be"
 
-        response = await client.post("/deploy-instructions", json={"workspace_paths": ["@Proj"]})
+        response = await client.post("/deploy-instructions", json={"workspace_path": "@Proj"})
         assert response.status_code == 422
         assert response.json()["error"].startswith(text)
 
-        result = await mcp.call_tool("deploy_instructions", {"workspace_paths": ["@Proj"]})
+        result = await mcp.call_tool("deploy_instructions", {"workspace_path": "@Proj"})
         assert result.isError
         assert result.content[0].text.startswith(text)
         assert not (lab["proj"] / ".claude").exists()
@@ -157,7 +136,7 @@ class TestEntries:
         running = 0
         peak = 0
 
-        def slow_deploy(paths: list[str]) -> dict:
+        def slow_deploy(path: str, focus_tab: str | None = None) -> dict:
             nonlocal running, peak
             with lock:
                 running += 1
@@ -169,9 +148,9 @@ class TestEntries:
 
         monkeypatch.setattr(service, "deploy_instructions", slow_deploy)
         await asyncio.gather(
-            mcp.call_tool("deploy_instructions", {"workspace_paths": ["@Proj"]}),
-            client.post("/deploy-instructions", json={"workspace_paths": ["@Proj"]}),
-            mcp.call_tool("deploy_instructions", {"workspace_paths": ["@Root"]}),
+            mcp.call_tool("deploy_instructions", {"workspace_path": "@Proj"}),
+            client.post("/deploy-instructions", json={"workspace_path": "@Proj"}),
+            mcp.call_tool("deploy_instructions", {"workspace_path": "@Root"}),
         )
         assert peak == 1
 
@@ -193,7 +172,7 @@ async def test_build_and_install_failures_match_across_transports(lab, client):
     assert lab["service"]._calibration_file(str(ws)) == ("k", "Shared reading")
     put(ws / "task.md", "---\nname: task\ndescription: boot\n---\nBoot")
     put(ws / "unit/main.md", "oops")
-    args = {"workspace_paths": ["@Proj"]}
+    args = {"workspace_path": "@Proj"}
     for status, code, text in [(422, "AGENT_BUILD_ERROR", "@Proj/unit/main.md"),
                                (500, "AGENT_INSTALL_ERROR", "partial")]:
         http = await client.post("/deploy-instructions", json=args)
@@ -213,7 +192,7 @@ async def test_ordinary_workspace_cannot_install_an_agent(lab, client):
     from tests.test_agent_deploy import snapshot
 
     ws = lab["proj"]
-    args = {"workspace_paths": ["@Proj"]}
+    args = {"workspace_path": "@Proj"}
     lab["service"].deploy_instructions(**args)
     before = snapshot(ws)
     config = json.loads((ws / "context.json").read_text())
@@ -223,3 +202,86 @@ async def test_ordinary_workspace_cannot_install_an_agent(lab, client):
     assert response.status_code == 422
     assert "ordinary workspaces cannot declare agent" in response.json()["error"]
     assert snapshot(ws) == before
+
+
+@pytest.mark.asyncio
+class TestIntentFolders:
+    """An agent lives in its workspace and in `intents/bb/int_<ticket>/<agent>` of this machine."""
+
+    @pytest.fixture
+    def agent(self, lab, duet_data_builder):
+        from tests.test_agent_deploy import put
+
+        ws = lab["proj"]
+        config = {"version": 4, "workspace_type": "agent",
+                  "agent": {"name": "Proj", "workspace": "@Proj", "sysprompt": "@Proj/msg.md",
+                            "boot-skill": {"path": "@Proj/task.md", "modules": []}}}
+        put(ws / "context.json", json.dumps(config))
+        put(ws / "msg.md", "---\nname: Proj\n---\nversion one\n")
+        put(ws / "task.md", "---\nname: task\ndescription: boot\n---\nBoot\n")
+        intents = duet_data_builder.get_repos_path().parent / "intents" / "bb"
+        for tab in ("int_ABCX01", "int_ABCX02"):
+            (intents / tab / "Proj").mkdir(parents=True)
+        (intents / "int_ABCX01" / "Other").mkdir()
+        put(intents / "ABCX01 Tab.yaml", "ticket: ABCX01")
+        init_services(lab["service"], EntitiesService(lab["service"].db), time.time())
+
+        def prompt(folder: Path) -> str | None:
+            file = folder / ".claude" / "agents" / "Proj.md"
+            return file.read_text().rstrip().rsplit("\n", 1)[-1] if file.is_file() else None
+        return ws, intents, prompt
+
+    async def test_agent_deploy_reaches_every_folder(self, agent, client):
+        ws, intents, prompt = agent
+        folders = [ws, intents / "int_ABCX01/Proj", intents / "int_ABCX02/Proj"]
+        for version in ("version one", "version two"):
+            (ws / "msg.md").write_text(f"---\nname: Proj\n---\n{version}\n")
+            response = await client.post("/deploy-instructions", json={"workspace_path": "@Proj"})
+            assert response.status_code == 200
+            assert [prompt(f) for f in folders] == [version] * 3
+        assert list((intents / "int_ABCX01/Other").iterdir()) == []
+        assert not any(p.is_symlink() for p in intents.rglob("*"))
+
+    async def test_focus_tab_touches_one_folder(self, agent, client):
+        ws, intents, prompt = agent
+        response = await client.post("/deploy-instructions",
+                                     json={"workspace_path": "@Proj", "focus_tab": "@abcx02"})
+        assert response.status_code == 200
+        assert prompt(intents / "int_ABCX02/Proj") == "version one"
+        assert prompt(ws) is None and prompt(intents / "int_ABCX01/Proj") is None
+
+    async def test_focus_tab_refusals(self, agent, lab, client):
+        ws, intents, _ = agent
+        async def post(**body):
+            response = await client.post("/deploy-instructions", json={"workspace_path": "@Proj", **body})
+            return response.status_code, response.json()["error"]
+        status, error = await post(focus_tab="ABCX09")
+        assert status == 422 and "no folder in ABCX09" in error
+        assert not (intents / "int_ABCX09").exists()
+        for bad in ("", "nope", 7):
+            assert (await post(focus_tab=bad))[0] == 400
+        status, error = await post(workspace_path="@Root", focus_tab="ABCX01")
+        assert status == 422 and "only an agent" in error
+
+    async def test_broken_template_changes_nothing(self, agent, client):
+        ws, intents, prompt = agent
+        body = {"workspace_path": "@Proj"}
+        await client.post("/deploy-instructions", json=body)
+        (ws / "msg.md").write_text("---\nname: Proj\n---\n{{#open}} never closed\n")
+        for extra in ({}, {"focus_tab": "ABCX01"}):
+            response = await client.post("/deploy-instructions", json={**body, **extra})
+            assert response.status_code == 422 and "Mustache" in response.json()["error"]
+        assert prompt(intents / "int_ABCX01/Proj") == "version one"
+
+    async def test_one_bad_folder_does_not_hold_back_the_others(self, agent, client, tmp_path):
+        ws, intents, prompt = agent
+        (tmp_path / "elsewhere").mkdir()
+        (intents / "int_ABCX01/Proj/.claude").symlink_to(tmp_path / "elsewhere")
+        response = await client.post("/deploy-instructions", json={"workspace_path": "@Proj"})
+        assert response.status_code == 500 and "int_ABCX01" in response.json()["error"]
+        assert prompt(ws) == prompt(intents / "int_ABCX02/Proj") == "version one"
+        assert list((tmp_path / "elsewhere").iterdir()) == []
+
+    async def test_tool_has_no_focus_tab(self):
+        tool = next(t for t in await mcp.list_tools() if t.name == "deploy_instructions")
+        assert list(tool.inputSchema["properties"]) == ["workspace_path"]

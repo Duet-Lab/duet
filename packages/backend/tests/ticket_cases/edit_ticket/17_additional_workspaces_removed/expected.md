@@ -4,7 +4,7 @@
 
 **Index:** `@DUE004/INDEX.md`
 
-* Default workspace cleared (was @DuetDev)
+* Additional workspaces cleared (was @DuetDev)
 
 Updated frontmatter:
 

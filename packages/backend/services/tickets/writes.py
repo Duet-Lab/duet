@@ -21,16 +21,15 @@ from datetime import date
 from pathlib import Path
 
 from services.resolve_paths import TICKET_NUMBER_RE
-from services.tickets.frontmatter import Frontmatter, format_scalar
+from services.tickets.frontmatter import ADDITIONAL_WORKSPACES, FieldError, Frontmatter
+from services.tickets.workspaces import WorkspaceDirectory, checked_workspaces
 from services.tickets.model import (
-    DEFAULT_WORKSPACE_FIELD,
     INDEX_FILENAME,
     Ticket,
     TicketEnv,
     TicketError,
     TicketOwner,
     available_codes_hint,
-    check_default_workspace,
     check_same_owner,
     disk_lock,
     find_ticket,
@@ -48,8 +47,7 @@ from services.tickets.naming import (
 
 # The folder name is also used as a workspace file name, so keep it short.
 MAX_NAME_LENGTH = 100
-# One-line fields. The extension reads only the first 2 KB of INDEX.md, so a
-# long description would push the fields after it out of its sight.
+# Keep descriptions short enough for ticket listings.
 MAX_DESCRIPTION_LENGTH = 300
 
 # Word rules (DUE039). Each rule is one constant used by the warning and the
@@ -189,6 +187,8 @@ def require_editable(ticket: Ticket) -> None:
 
     Writing back a file we never read would destroy its content.
     """
+    if ticket.frontmatter.unclosed:
+        raise TicketError(f"Unclosed frontmatter in `{ticket.index_path}`. Nothing was changed.")
     if ticket.read_error:
         raise TicketError(
             f"can't read `{ticket.index_path}` ({ticket.read_error}), so {ticket.title} "
@@ -218,6 +218,8 @@ def _write_index(path: Path, text: str) -> None:
 def write_frontmatter(ticket: Ticket) -> None:
     try:
         _write_index(ticket.index_path, ticket.frontmatter.render())
+        if not ticket.has_index:
+            ticket.has_index = ticket.created_index = True
     except OSError as error:
         raise TicketError(f"couldn't write `{ticket.index_path}`: {error}. Nothing was "
                           f"changed. Try again once the drive is available.") from error
@@ -234,6 +236,8 @@ def move_folder_and_write(ticket: Ticket, target: Path) -> None:
     _move_folder(ticket, target)
     try:
         _write_index(ticket.index_path, ticket.frontmatter.render())
+        if not ticket.has_index:
+            ticket.has_index = ticket.created_index = True
     except OSError as error:
         try:
             target.rename(source)
@@ -273,7 +277,7 @@ def ensure_frontmatter(ticket: Ticket) -> None:
 
 def _created_index_note(ticket: Ticket) -> list[str]:
     """Tell the caller when a write had to create `INDEX.md`, so it isn't a surprise."""
-    if ticket.has_index:
+    if not ticket.created_index:
         return []
     return ["", f"Created {INDEX_FILENAME}: {ticket.number} had none. It has only the "
                 f"frontmatter and a title heading."]
@@ -289,19 +293,16 @@ def frontmatter_block(frontmatter: Frontmatter, label: str) -> list[str]:
 def new_ticket(env: TicketEnv, name: str, workspace: str = "", code: str = "",
                ticket_type: str = "project", parent: str = "", shelf: str = "work",
                description: str = "", icon: str = "",
-               default_workspace: str | None = None) -> str:
+               additional_workspaces: list[str] | str | None = None) -> str:
     """Create a ticket: allocate its number, create its folder, write `INDEX.md`.
 
     The ticket goes to the tickets workspace of `workspace` (or of the owner
-    `code` or `parent` names). When `workspace` is a desk of that owner and
-    `default_workspace` is not given, the ticket gets
-    `default-workspace: "@<workspace>"`, so it opens where it was created. A
-    given `default_workspace` must be the owner or one of its desks; an empty
-    one writes no field.
+    `code` or `parent` names). Children inherit context unless explicitly
+    overridden. A parentless ticket created from a desk lists that desk.
 
     Not idempotent: every successful call creates a new ticket.
     """
-    workspaces, today = env.workspaces, env.today
+    registry, today = env.workspaces, env.today
     ticket_type = (ticket_type or "project").strip().lower()
     shelf = (shelf or "work").strip().lower()
     if ticket_type not in LETTER_BY_TICKET_TYPE:
@@ -316,27 +317,29 @@ def new_ticket(env: TicketEnv, name: str, workspace: str = "", code: str = "",
     with disk_lock():
         if parent:
             parent_number = parse_number(parent)
-            owner = resolve_owner(workspaces, code=parent_number[:3])
-            check_same_owner(workspaces, owner, parent_number, code, workspace)
+            owner = resolve_owner(registry, code=parent_number[:3])
+            check_same_owner(registry, owner, parent_number, code, workspace)
             parent_ticket = _validate_parent(owner, parent, ticket_type)
         else:
             if not code and not workspace:
                 raise TicketError("specify `parent`, or a workspace with `code` or "
-                                  f"`workspace`. {available_codes_hint(workspaces)}")
-            owner = resolve_owner(workspaces, code, workspace)
+                                  f"`workspace`. {available_codes_hint(registry)}")
+            owner = resolve_owner(registry, code, workspace)
             parent_ticket = None
 
         inherited_by = None
         if workspace:
-            ref = find_workspace(workspaces, workspace)
+            ref = find_workspace(registry, workspace)
             if Path(ref.folder) != owner.folder:
                 inherited_by = ref.name
-        if default_workspace is None:
-            default = f"@{inherited_by}" if inherited_by else None
-        elif default_workspace.strip():
-            default = check_default_workspace(workspaces, owner, default_workspace)
-        else:
-            default = None
+        if additional_workspaces is None and not parent_ticket and inherited_by:
+            manifest, problem = WorkspaceDirectory(env).inspect(ref)
+            if not manifest:
+                raise TicketError(problem)
+            if manifest.deploy_mode != "agent":
+                additional_workspaces = [f"@{inherited_by}"]
+        own = (checked_workspaces(env, owner, additional_workspaces)
+               if additional_workspaces is not None else None)
 
         number = next_number(owner.code, ticket_type, [t.number for t in owner.tickets])
         if number is None:
@@ -352,8 +355,8 @@ def new_ticket(env: TicketEnv, name: str, workspace: str = "", code: str = "",
         if description:
             frontmatter.set("description", description)
         frontmatter.lines.append(f"opened: {today.isoformat()}")
-        if default:
-            frontmatter.lines.append(f"{DEFAULT_WORKSPACE_FIELD}: {format_scalar(default)}")
+        if own is not None:
+            frontmatter.set(ADDITIONAL_WORKSPACES, own)
         frontmatter.lines.append(f"parent: {parent_ticket.number if parent_ticket else 'null'}")
 
         _create_ticket_folder(folder, number, frontmatter)
@@ -362,8 +365,8 @@ def new_ticket(env: TicketEnv, name: str, workspace: str = "", code: str = "",
     record(created, env.repos)
     summary = [f"{ticket_type.capitalize()} in {shelf} of {owner.name}."]
     summary.append(f"Parent: {parent_ticket.title}." if parent_ticket else "No parent.")
-    if default:
-        summary.append(f"Default workspace: {default}.")
+    if own is not None:
+        summary.append(f"Additional workspaces: {_describe_list(own)}.")
     lines = [f"### Created {created.title}", "", *location_lines(created, env.repos), "",
              " ".join(summary), ""]
     if inherited_by:
@@ -563,17 +566,17 @@ def edit_ticket(env: TicketEnv, ticket: str,
                 name: str | None = None, parent: str | None = None,
                 icon: str | None = None, description: str | None = None,
                 routine_type: str | None = None,
-                default_workspace: str | None = None) -> str:
-    """Change a ticket's name, parent, icon, description, routine type, or default workspace.
+                additional_workspaces: list[str] | str | None = None) -> str:
+    """Change a ticket's name, parent, icon, description, routine type, or additional workspaces.
 
     For every field, None means "leave unchanged" and an empty string means
     "clear" (a name can't be cleared). Idempotent: if the ticket already has
     the requested values, the call succeeds without writing anything.
     """
     if all(value is None for value in (name, parent, icon, description, routine_type,
-                                       default_workspace)):
+                                       additional_workspaces)):
         raise TicketError("nothing to change. Pass at least one of `name`, `parent`, "
-                          "`icon`, `description`, `routine_type`, or `default_workspace`. "
+                          "`icon`, `description`, `routine_type`, or `additional_workspaces`. "
                           "To clear a field, pass an empty string; null leaves it unchanged.")
     if name is not None and not name.strip():
         raise TicketError("a ticket's name can't be cleared. Pass the new name, or leave "
@@ -585,7 +588,7 @@ def edit_ticket(env: TicketEnv, ticket: str,
         description, description_note = _clean_description(description)
     routine_type = _clean_routine_type(routine_type) if routine_type is not None else None
     return _edit_one(env, ticket, name, slug, parent, icon, description,
-                     description_note, routine_type, default_workspace)
+                     description_note, routine_type, additional_workspaces)
 
 
 def _describe_change(label: str, old: str | None, new: str | None, quote: bool = False,
@@ -599,23 +602,47 @@ def _describe_change(label: str, old: str | None, new: str | None, quote: bool =
     return f"{label} changed from {show(old)} to {show(new)}{suffix}"
 
 
+def _describe_list(value: list[str] | None) -> str | None:
+    return None if value is None else ", ".join(value) or "[]"
+
+
+def _edit_additional_workspaces(item: Ticket, value: list[str] | None, changes: list[str]) -> None:
+    fm = item.frontmatter
+    try:
+        if fm.mixed_endings:
+            raise FieldError("Mixed frontmatter line endings.")
+        old = fm.additional_workspaces()
+        if value != old:
+            ensure_frontmatter(item)
+            fm.set(ADDITIONAL_WORKSPACES, value)
+            changes.append(_describe_change("Additional workspaces", _describe_list(old), _describe_list(value)))
+    except FieldError as error:
+        raise TicketError(f"`{item.index_path}`: {error} Nothing was changed.") from error
+
+
 def _edit_one(env: TicketEnv, ticket: str, name: str | None,
               slug: str | None, parent: str | None, icon: str | None,
               description: str | None, description_note: str = "",
-              routine_type: str | None = None, default_workspace: str | None = None) -> str:
-    workspaces, today = env.workspaces, env.today
+              routine_type: str | None = None,
+              additional_workspaces: list[str] | str | None = None) -> str:
+    registry, today = env.workspaces, env.today
     number = parse_number(ticket)
     with disk_lock():
-        owner = resolve_owner(workspaces, code=number[:3])
+        owner = resolve_owner(registry, code=number[:3])
         item = find_ticket(owner, number)
         require_editable(item)
         if routine_type and item.ticket_type != "routine":
             raise TicketError(f"{item.title} is a {item.ticket_type}. Only a routine has a "
                               f"`routine-type`: it names the routine's class.")
-        if default_workspace is not None:
-            default_workspace = (check_default_workspace(workspaces, owner, default_workspace)
-                                 if default_workspace.strip() else "")
         changes: list[str] = []
+        if parent is not None:
+            try:
+                item.parent_number()
+            except FieldError as error:
+                raise TicketError(f"`{item.index_path}`: {error} Nothing was changed.") from error
+        if additional_workspaces is not None:
+            _edit_additional_workspaces(
+                item, checked_workspaces(env, owner, additional_workspaces), changes)
         target = item.folder
         old_name, old_folder_name = item.name, item.folder.name
 
@@ -658,9 +685,7 @@ def _edit_one(env: TicketEnv, ticket: str, name: str | None,
 
         for key, label, value, quote in (("icon", "Icon", icon, False),
                                          ("description", "Description", description, True),
-                                         ("routine-type", "Routine type", routine_type, False),
-                                         (DEFAULT_WORKSPACE_FIELD, "Default workspace",
-                                          default_workspace, False)):
+                                         ("routine-type", "Routine type", routine_type, False)):
             old = fm.get(key)
             if value is None or (old or "") == value:
                 continue

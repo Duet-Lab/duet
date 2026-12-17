@@ -21,6 +21,7 @@ class AgentDeployError(Exception):
 
     def __init__(self, source: str, reason: str):
         super().__init__(f"Error: {source}: {reason}")
+        self.reason = reason
 
 
 class AgentInstallError(AgentDeployError):

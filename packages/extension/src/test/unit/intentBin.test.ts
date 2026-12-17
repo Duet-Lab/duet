@@ -35,7 +35,7 @@ function index(ticketType: string | null, parent: string | null): string {
 
 describe('parseTicketFrontmatter', () => {
     it('reads parent and ticket-type', () => {
-        expect(parseTicketFrontmatter(index('project', 'DUEX02'))).toEqual({ parent: 'DUEX02', ticketType: 'project', routineType: null, icon: '', branch: null, defaultWorkspace: null });
+        expect(parseTicketFrontmatter(index('project', 'DUEX02'))).toEqual({ parent: 'DUEX02', ticketType: 'project', routineType: null, icon: '', branch: null, additionalWorkspaces: null });
     });
 
     it('an empty value and null both mean no parent', () => {
@@ -71,8 +71,8 @@ describe('parseTicketFrontmatter', () => {
     });
 
     it('a file without frontmatter gives nothing', () => {
-        expect(parseTicketFrontmatter('# Title\nparent: DUEX02\n')).toEqual({ parent: null, ticketType: null, routineType: null, icon: '', branch: null, defaultWorkspace: null });
-        expect(parseTicketFrontmatter('')).toEqual({ parent: null, ticketType: null, routineType: null, icon: '', branch: null, defaultWorkspace: null });
+        expect(parseTicketFrontmatter('# Title\nparent: DUEX02\n')).toEqual({ parent: null, ticketType: null, routineType: null, icon: '', branch: null, additionalWorkspaces: null });
+        expect(parseTicketFrontmatter('')).toEqual({ parent: null, ticketType: null, routineType: null, icon: '', branch: null, additionalWorkspaces: null });
     });
 
     it('does not read past the closing line', () => {
@@ -81,7 +81,7 @@ describe('parseTicketFrontmatter', () => {
 
     it('reads Windows line breaks', () => {
         expect(parseTicketFrontmatter('---\r\nparent: DUEX02\r\nticket-type: project\r\n---\r\n'))
-            .toEqual({ parent: 'DUEX02', ticketType: 'project', routineType: null, icon: '', branch: null, defaultWorkspace: null });
+            .toEqual({ parent: 'DUEX02', ticketType: 'project', routineType: null, icon: '', branch: null, additionalWorkspaces: null });
     });
 });
 
@@ -139,6 +139,21 @@ describe('TicketReader', () => {
     it('a workspace without work/ or backlog/ has no tickets', async () => {
         const mem = createMemFs({ [`${B}/context.json`]: '{}' });
         expect(await new TicketReader(mem.fs).readShelves(B)).toEqual([]);
+    });
+
+    it.each([true, false])('reads a long header with the array first: %s', async first => {
+        const list = 'additional-workspaces:\n' + Array.from({ length: 100 }, (_, i) => '  - "@ExampleBusinessDesk' + i + '"').join('\n');
+        const fields = 'parent: DUEX01\ngit-branch-name: DUE001_Name\nroutine-type: workspace-curation';
+        const ticket = B + '/work/DUE001_Name';
+        const mem = createMemFs({
+            [ticket + '/INDEX.md']: '---\n' + (first ? [list, fields] : [fields, list]).join('\n') + '\n---\n'
+        });
+        const reader = new TicketReader(mem.fs);
+        const [info] = await reader.readShelves(B);
+        expect(info.parent).toBe('DUEX01');
+        expect(info.routineType).toBe('workspace-curation');
+        expect(await reader.ticketBranch(ticket)).toBe('DUE001_Name');
+        expect((await reader.additionalWorkspaces(B, ticket)).addresses).toHaveLength(100);
     });
 
     it('reads only the head of INDEX.md', async () => {

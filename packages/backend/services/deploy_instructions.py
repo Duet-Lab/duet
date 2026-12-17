@@ -145,8 +145,12 @@ def deploy_instructions(
     manifest: Manifest,
     repos_path: Path | None,
     workspace_folders: dict[str, str],
+    targets: list[Path] | None = None,
 ) -> dict:
     """Deploy all instruction components for one workspace. Idempotent.
+
+    An agent is built once and installed into each of `targets`, by default its
+    own workspace folder. Other workspaces are always their own target.
 
     Returns ``{mode, notes, deployed, warnings, errors}`` on success.
     ``errors`` lists the symlinks the deploy refused to follow. An invalid
@@ -156,7 +160,7 @@ def deploy_instructions(
     # describe an edit that this deploy misses, so it must not become the version.
     versions = read_versions(workspace_folder, manifest.name)
     if manifest.deploy_mode == "agent":
-        return _deploy_agent(workspace_folder, manifest, repos_path, workspace_folders, versions)
+        return _deploy_agent(targets or [workspace_folder], manifest, repos_path, workspace_folders, versions)
 
     warnings: list[str] = []
     errors: list[str] = []
@@ -189,10 +193,22 @@ class _InstallFailures(list):
         raise AgentInstallError(self.ref, f"installation may be partial: {reason}")
 
 
-def _deploy_agent(workspace: Path, manifest: Manifest, repos_path: Path | None,
+def intent_folders(intents: Path, agent: str) -> list[Path]:
+    """The folders an agent has in the intents of this machine: `int_<ticket>/<agent>`.
+
+    The folder itself says that the agent is used there, so there is no list to
+    fall out of step with the disk.
+    """
+    try:
+        tabs = sorted(p for p in intents.iterdir() if p.name.startswith("int_"))
+    except FileNotFoundError:
+        return []
+    return [tab / agent for tab in tabs if (tab / agent).is_dir() and not (tab / agent).is_symlink()]
+
+
+def _deploy_agent(targets: list[Path], manifest: Manifest, repos_path: Path | None,
                   workspace_folders: dict[str, str], versions: Versions) -> dict:
     ref = f"@{manifest.name}/context.json"
-    installing = False
     try:
         with tempfile.TemporaryDirectory(prefix="duet-agent-") as tmp:
             build = build_agent(manifest.agent, ref, repos_path, workspace_folders, Path(tmp))
@@ -207,19 +223,31 @@ def _deploy_agent(workspace: Path, manifest: Manifest, repos_path: Path | None,
                 raise AgentDeployError(build.prompt_ref, f"expected prompt name {manifest.name!r}, got {prompt.name!r}")
             warnings: list[str] = []
             servers = _valid_servers(manifest.mcp_servers, warnings)
-            installing = True
-            failures = _InstallFailures(ref)
-            guard = _SymlinkGuard(workspace, failures, strict=True)
-            deployed = _install_skills(workspace, build.skills, guard, versions, staged=True)
-            deployed.update(_install_prompt(workspace, prompt, failures, guard, versions))
-            deployed.update(_install_mcp_servers(workspace, servers, failures, guard))
-            return {"mode": "agent", "notes": [], "deployed": deployed, "warnings": warnings, "errors": []}
+            reports: list[dict] = []
+            failed: list[str] = []
+            # One folder that can't be written must not leave the others behind.
+            for target in targets:
+                try:
+                    reports.append(_install_agent(target, ref, build.skills, prompt, servers, versions))
+                except (AgentInstallError, OSError, ValueError, RuntimeError, TypeError) as exc:
+                    reason = exc.reason if isinstance(exc, AgentInstallError) else f"installation may be partial: {exc}"
+                    failed.append(reason if len(targets) == 1 else f"{target}: {reason}")
+            if failed:
+                raise AgentInstallError(ref, "; ".join(failed))
+            return {"mode": "agent", "notes": [], "deployed": reports[0], "warnings": warnings, "errors": []}
     except AgentDeployError:
         raise
     except (OSError, ValueError, RuntimeError, TypeError) as exc:
-        if installing:
-            raise AgentInstallError(ref, f"installation may be partial: {exc}") from exc
         raise AgentDeployError(ref, f"cannot prepare agent: {exc}") from exc
+
+
+def _install_agent(target: Path, ref: str, skills, prompt: _Prompt, servers, versions: Versions) -> dict:
+    failures = _InstallFailures(ref)
+    guard = _SymlinkGuard(target, failures, strict=True)
+    deployed = _install_skills(target, skills, guard, versions, staged=True)
+    deployed.update(_install_prompt(target, prompt, failures, guard, versions))
+    deployed.update(_install_mcp_servers(target, servers, failures, guard))
+    return deployed
 
 
 # =============================================================================

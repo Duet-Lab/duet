@@ -14,17 +14,22 @@ from services.tickets.model import (
     TicketError,
     TicketOwner,
     check_same_owner,
-    default_workspace_problem,
     find_ticket,
     find_workspace,
     group_numbers,
     inherited_line,
+    load_owner,
     location_lines,
+    owner_for_code,
     parse_number,
     pluralize,
     record,
     resolve_owner,
 )
+
+from services.tickets.frontmatter import ADDITIONAL_WORKSPACES
+from services.tickets.workspaces import WorkspaceDirectory, effective_workspaces
+from services.tickets.context_text import additional_lines, address_issue, issue_line
 
 UNSORTED = "Unsorted"
 
@@ -48,8 +53,8 @@ def tickets(env: TicketEnv, workspace: str = "", code: str = "", number: str | l
                               "`number` to look up specific tickets, or `parent` and "
                               "`shelf` to list them.")
         if isinstance(number, list):
-            return _lookup_batch(workspaces, repos, number, code, workspace)
-        return _lookup(workspaces, repos, number, code, workspace, {})
+            return _lookup_batch(env, number, code, workspace)
+        return _lookup(env, number, code, workspace, {})
     if isinstance(number, list):
         raise TicketError("`number` is an empty list. Pass at least one ticket number.")
     if parent and parent.lower() != "unsorted":
@@ -78,9 +83,10 @@ def _with_inherited(owner: TicketOwner, text: str) -> str:
     return "\n".join([*inherited_line(owner), text])
 
 
-def _lookup(workspaces: list[WorkspaceRef], repos: Path | None, raw: str, code: str,
+def _lookup(env: TicketEnv, raw: str, code: str,
             workspace: str, loaded: dict[str, TicketOwner]) -> str:
     """Look up one ticket. `loaded` caches owners so a batch reads each one once."""
+    workspaces, repos = env.workspaces, env.repos
     number = parse_number(raw)
     if code and code != number[:3]:
         # Checked before resolving, so an unknown `code` isn't reported as a missing ticket.
@@ -92,10 +98,10 @@ def _lookup(workspaces: list[WorkspaceRef], repos: Path | None, raw: str, code: 
     check_same_owner(workspaces, owner, number, code, workspace)
     ticket = find_ticket(owner, number)
     record(ticket, repos)
-    return _render_ticket(owner, ticket, repos, workspaces)
+    return _render_ticket(env, owner, ticket)
 
 
-def _lookup_batch(workspaces: list[WorkspaceRef], repos: Path | None, numbers: list[str],
+def _lookup_batch(env: TicketEnv, numbers: list[str],
                   code: str, workspace: str) -> str:
     """Look up several tickets. One failure doesn't affect the others.
 
@@ -109,7 +115,7 @@ def _lookup_batch(workspaces: list[WorkspaceRef], repos: Path | None, numbers: l
     for raw in numbers:
         label = str(raw).strip().lstrip("@")
         try:
-            sections.append(_lookup(workspaces, repos, raw, code, workspace, loaded))
+            sections.append(_lookup(env, raw, code, workspace, loaded))
         except TicketError as error:
             failed.append(label)
             sections.append(f"### {label}\n\nError: {error}")
@@ -316,35 +322,35 @@ def _render_group(owner: TicketOwner, number: str | None, repos: Path | None,
     return "\n".join(lines)
 
 
-_STATE_LABELS = {"work": "in work", "backlog": "in backlog", "archive": "closed (archived)"}
+STATE_LABELS = {"work": "in work", "backlog": "in backlog", "archive": "closed (archived)"}
 
 
-def _render_ticket(owner: TicketOwner, ticket: Ticket, repos: Path | None,
-                   workspaces: list[WorkspaceRef]) -> str:
+def _render_ticket(env: TicketEnv, owner: TicketOwner, ticket: Ticket) -> str:
     """Render a single ticket: its location and branches, its frontmatter fields, and any
     tickets under it. The branch fields are shown by the branch block, not in the list.
-    A `default-workspace` the ticket can't open in gets a note saying where it opens."""
+    Show effective context separately from the stored fields."""
+    repos = env.repos
     lines = [f"### {ticket.title}", "",
-             f"{ticket.ticket_type.capitalize()}, {_STATE_LABELS[ticket.shelf]}. "
+             f"{ticket.ticket_type.capitalize()}, {STATE_LABELS[ticket.shelf]}. "
              f"Owner workspace: {owner.name} ({owner.code}).", "",
              *location_lines(ticket, repos), ""]
     if ticket.read_error:
-        return "\n".join(lines + [f"{INDEX_FILENAME} could not be read ({ticket.read_error}), "
-                                  f"so its frontmatter is unknown."])
-    if not ticket.has_index:
+        lines.append(f"{INDEX_FILENAME} could not be read ({ticket.read_error}), "
+                     f"so its frontmatter is unknown.")
+    elif not ticket.has_index:
         lines.append(f"{ticket.number} has no {INDEX_FILENAME}.")
-    elif not ticket.frontmatter.present:
+    elif not ticket.frontmatter.present and not ticket.frontmatter.unclosed:
         lines.append(f"{INDEX_FILENAME} has no frontmatter.")
     for key in ticket.frontmatter.keys():
-        if key in BRANCH_FIELDS:
+        if key in BRANCH_FIELDS or key == ADDITIONAL_WORKSPACES:
             continue
         values = ticket.frontmatter.get_list(key)
         text = ", ".join(values) if values else "none"
         if key == "parent" and ticket.parent and owner.find(ticket.parent):
             text = owner.find(ticket.parent)[0].title
         lines.append(f"* {key}: {text}")
-    if note := _default_workspace_note(workspaces, owner, ticket):
-        lines += ["", note]
+    if additional := _additional_lines(env, owner, ticket):
+        lines += ["", *additional]
     children = owner.children(ticket.number)
     if children or ticket.is_group:
         ordered = sorted(children, key=lambda t: (SHELVES.index(t.shelf), t.number))
@@ -354,42 +360,43 @@ def _render_ticket(owner: TicketOwner, ticket: Ticket, repos: Path | None,
     return "\n".join(lines)
 
 
-def _default_workspace_note(workspaces: list[WorkspaceRef], owner: TicketOwner,
-                            ticket: Ticket) -> str:
-    """A note for a `default-workspace` the ticket can't open in, or ""."""
-    default = ticket.default_workspace
-    problem = default_workspace_problem(workspaces, owner.folder, default) if default else None
-    if not problem:
-        return ""
-    return (f"Note: `default-workspace` names `@{default}`, which {problem}, so the ticket "
-            f"opens in its owner workspace `@{owner.name}`.")
+def _additional_lines(env: TicketEnv, owner: TicketOwner, ticket: Ticket) -> list[str]:
+    """The additional workspaces in effect, their source, and what is wrong with them."""
+    result = effective_workspaces(ticket, owner)
+    lines = additional_lines(result, ticket.number)
+    if result.issue and ticket.has_index and not ticket.read_error:
+        lines.append(issue_line(result.issue))
+    addresses = result.addresses or []
+    for address, (_, problem) in zip(addresses, WorkspaceDirectory(env).check(addresses)):
+        if problem:
+            lines.append(issue_line(address_issue(result.source, address, problem)))
+    return lines
 
 
-def find_for_orientation(env: TicketEnv, raw: str) -> tuple[TicketOwner, Ticket]:
+def find_for_orientation(env: TicketEnv, raw: str,
+                         directory: WorkspaceDirectory | None = None) -> tuple[TicketOwner, Ticket]:
     """The owner and the ticket a number names, for `orientation`."""
     number = parse_number(raw)
-    owner = resolve_owner(env.workspaces, code=number[:3])
+    if directory is None:
+        owner = resolve_owner(env.workspaces, code=number[:3])
+    else:
+        coded = [(ref, manifest.own_ticket_code) for ref in env.workspaces
+                 if (manifest := directory.inspect(ref)[0]) and manifest.own_ticket_code]
+        owner = load_owner(owner_for_code(coded, number[:3]), number[:3])
     return owner, find_ticket(owner, number)
 
 
 def ticket_orientation(env: TicketEnv, owner: TicketOwner, ticket: Ticket) -> str:
     """The section `orientation` adds for a ticket: where it is, its workspace, its branches."""
     lines = [f"**Ticket:** `@{ticket.number}` {ticket.name or ticket.number} — "
-             f"{ticket.ticket_type}, {_STATE_LABELS[ticket.shelf]}. "
+             f"{ticket.ticket_type}, {STATE_LABELS[ticket.shelf]}. "
              f"Owner workspace: {owner.name}.", ""]
-    default = None if ticket.read_error else ticket.default_workspace
-    if default:
-        problem = default_workspace_problem(env.workspaces, owner.folder, default)
-        if problem:
-            lines += [f"**Default workspace:** `@{default}` {problem}, so the ticket's window "
-                      f"opens in its owner workspace `@{owner.name}`.", ""]
-        else:
-            lines += [f"**Default workspace:** `@{default}` — the ticket's window opens there.",
-                      ""]
+    if additional := _additional_lines(env, owner, ticket):
+        lines += [*additional, ""]
     lines += [f"**Folder:** `{ticket.folder}`", ""]
     if ticket.read_error:
         return "\n".join(lines + [f"{INDEX_FILENAME} could not be read ({ticket.read_error}), "
-                                  f"so its default workspace and branches are unknown."])
+                                  f"so its workspaces and branches are unknown."])
     branch = block_lines(ticket.number, ticket.branches, env.repos)
     if not branch or not ticket.branches.active:
         branch = ["No branch: work on this ticket goes to `main` in the main clones "

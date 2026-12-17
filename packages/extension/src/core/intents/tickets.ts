@@ -1,4 +1,5 @@
 import * as path from 'path';
+import { parseDocument } from 'yaml';
 import { FileSystem, FileStat, nodeFs } from '../fs';
 import { frontmatterValue, parseTicketFolderName } from '../pathUtils';
 import { ARCHIVE_GROUP_DEPTH } from '../workspaces';
@@ -7,7 +8,7 @@ import { spaceIntentName } from './naming';
 /**
  * Tickets of a workspace as they lie on disk: folders right inside `work/` and
  * `backlog/` whose name fits the ticket-number rule. Everything else in those
- * folders is not shown. The archive is read only to find one ticket by number.
+ * folders is not shown. Parent lookups can also reach grouped tickets on all three shelves.
  * This module only reads: tickets are created and moved by the Duet server,
  * see `ticketService.ts`.
  */
@@ -47,12 +48,21 @@ export interface TicketFrontmatter {
     icon: string;
     /** `git-branch-name`: the ticket's branch, written by the server; null when it has none. */
     branch: string | null;
-    /** `default-workspace: "@DuetDev"` without the `@`: the workspace the ticket is worked on; null when absent. */
-    defaultWorkspace: string | null;
+    /** `additional-workspaces` as written; null when absent. */
+    additionalWorkspaces: string[] | null;
+    additionalWorkspacesError?: string;
+    parentError?: string;
+}
+
+export interface AdditionalWorkspaces {
+    /** null is an error, [] is a known empty list. */
+    addresses: string[] | null;
+    source: string | null;
+    error?: string;
 }
 
 const NO_FRONTMATTER: TicketFrontmatter = {
-    parent: null, ticketType: null, routineType: null, icon: '', branch: null, defaultWorkspace: null
+    parent: null, ticketType: null, routineType: null, icon: '', branch: null, additionalWorkspaces: null
 };
 
 export interface TicketPlace {
@@ -61,43 +71,90 @@ export interface TicketPlace {
     path: string;
 }
 
-/** Only the start of `INDEX.md` is read: the frontmatter is there. */
+/** First read; continue only for a header that may cross this boundary. */
 export const INDEX_HEAD_BYTES = 2048;
 /** Longest `parent` chain followed in search of an icon. */
 const MAX_PARENT_CHAIN = 16;
 /** How deep below `archive/` a ticket is looked for: up to three grouping folders, `archive/a/b/c/<ticket>`. */
 const ARCHIVE_DEPTH = ARCHIVE_GROUP_DEPTH + 1;
 
-/**
- * Read `parent`, `ticket-type`, `routine-type`, `icon`, `git-branch-name` and `default-workspace` from the
- * frontmatter at the start of a ticket's `INDEX.md`. An empty value and `null` both mean "no parent" and "no
- * icon". A parent written as a folder name or an alpha path is reduced to its
- * ticket number; `default-workspace` loses its `@`.
- */
+const ADDITIONAL_WORKSPACES = 'additional-workspaces';
+const separator = /^---[ \t]*$/;
+const fieldStart = /^([A-Za-z][\w-]*)[ \t]*:(.*)$/;
+
+/** Parse only the requested field. Other legacy fields need not be valid YAML. */
+function fieldValue(lines: string[], key: string): unknown {
+    const doc = parseDocument(lines.join('\n'), { version: '1.1' });
+    if (doc.errors.length || doc.warnings.length) {
+        throw new Error('invalid YAML');
+    }
+    const data = doc.toJS({ maxAliasCount: 0 });
+    if (!data || Object.keys(data).length !== 1 || !(key in data)) {
+        throw new Error('invalid field');
+    }
+    return data[key];
+}
+
 export function parseTicketFrontmatter(head: string): TicketFrontmatter {
-    const result: TicketFrontmatter = { ...NO_FRONTMATTER };
-    const lines = head.replace(/^﻿/, '').split(/\r?\n/);
-    if (lines[0] !== '---') {
+    const result = { ...NO_FRONTMATTER };
+    const lines = head.replace(/^\uFEFF/, '').split(/\r?\n/);
+    if (!separator.test(lines[0])) {
         return result;
     }
-    for (let i = 1; i < lines.length && lines[i] !== '---'; i++) {
-        const match = /^(parent|ticket-type|routine-type|icon|git-branch-name|default-workspace)\s*:(.*)$/.exec(lines[i]);
+    const end = lines.findIndex((line, i) => i > 0 && separator.test(line));
+    if (end < 0) {
+        throw new Error('шапка INDEX.md не завершена');
+    }
+    const seen = new Set<string>();
+    for (let i = 1; i < end; i++) {
+        const match = fieldStart.exec(lines[i]);
         if (!match) {
             continue;
         }
+        const key = match[1];
+        if (key === 'parent' || key === ADDITIONAL_WORKSPACES) {
+            let stop = i + 1;
+            while (stop < end && !fieldStart.test(lines[stop])) {
+                stop++;
+            }
+            try {
+                if (seen.has(key)) {
+                    throw new Error('duplicate key');
+                }
+                seen.add(key);
+                const value = fieldValue(lines.slice(i, stop), key);
+                if (key === ADDITIONAL_WORKSPACES) {
+                    if (!Array.isArray(value) || !value.every(item => typeof item === 'string')) {
+                        throw new Error('expected an array of strings');
+                    }
+                    result.additionalWorkspaces = value;
+                } else {
+                    if (value !== null && typeof value !== 'string') {
+                        throw new Error('expected a ticket number');
+                    }
+                    result.parent = value ? parseTicketFolderName(value.replace(/^@/, ''))?.number ?? value : null;
+                }
+            } catch {
+                if (key === ADDITIONAL_WORKSPACES) {
+                    result.additionalWorkspaces = null;
+                    result.additionalWorkspacesError = `поле ${ADDITIONAL_WORKSPACES} повреждено или повторяется`;
+                } else {
+                    result.parent = null;
+                    result.parentError = 'поле parent повреждено или повторяется';
+                }
+            }
+            i = stop - 1;
+            continue;
+        }
         const value = frontmatterValue(match[2]);
-        if (match[1] === 'ticket-type') {
-            result.ticketType = value ? value.toLowerCase() : null;
-        } else if (match[1] === 'default-workspace') {
-            result.defaultWorkspace = value?.replace(/^@/, '').trim() || null;
-        } else if (match[1] === 'routine-type') {
-            result.routineType = value ? value.toLowerCase() : null;
-        } else if (match[1] === 'icon') {
+        if (key === 'ticket-type') {
+            result.ticketType = value?.toLowerCase() ?? null;
+        } else if (key === 'routine-type') {
+            result.routineType = value?.toLowerCase() ?? null;
+        } else if (key === 'icon') {
             result.icon = value ?? '';
-        } else if (match[1] === 'git-branch-name') {
+        } else if (key === 'git-branch-name') {
             result.branch = value;
-        } else {
-            result.parent = value ? (parseTicketFolderName(value.replace(/^@/, ''))?.number ?? value) : null;
         }
     }
     return result;
@@ -110,7 +167,7 @@ export function parseTicketFrontmatter(head: string): TicketFrontmatter {
  */
 export class TicketReader {
     private readonly fs: FileSystem;
-    private readonly cache = new Map<string, { mtimeMs: number; size: number; front: TicketFrontmatter; complete: boolean }>();
+    private readonly cache = new Map<string, { mtimeMs: number; size: number; front: TicketFrontmatter }>();
 
     /** @param timeoutMs - longest wait for one `INDEX.md`; a file on a cloud drive may hang */
     constructor(fileSystem?: FileSystem, private readonly timeoutMs: number = 2000) {
@@ -205,7 +262,7 @@ export class TicketReader {
     async ticketBranch(ticketPath: string): Promise<string | null> {
         const indexPath = path.join(ticketPath, 'INDEX.md');
         try {
-            return (await withTimeout(this.readFrontmatter(indexPath, true), this.timeoutMs)).branch;
+            return (await withTimeout(this.readFrontmatter(indexPath), this.timeoutMs)).branch;
         } catch (error) {
             if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
                 return null;
@@ -223,7 +280,7 @@ export class TicketReader {
 
     private async checkedFrontmatter(indexPath: string): Promise<TicketFrontmatter> {
         try {
-            return await withTimeout(this.readFrontmatter(indexPath, true), this.timeoutMs);
+            return await withTimeout(this.readFrontmatter(indexPath), this.timeoutMs);
         } catch (error) {
             if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
                 return { ...NO_FRONTMATTER };
@@ -232,12 +289,66 @@ export class TicketReader {
         }
     }
 
-    /**
-     * `default-workspace` of a ticket, without the `@`; null when it has none
-     * or its `INDEX.md` cannot be read — the ticket then opens at its owner.
-     */
-    async defaultWorkspace(ticketPath: string): Promise<string | null> {
-        return (await this.frontmatterOf(path.join(ticketPath, 'INDEX.md'))).defaultWorkspace;
+    /** Follow only unambiguous parent links. Never use the icon search limit here. */
+    async additionalWorkspaces(ownerPath: string, ticketPath: string): Promise<AdditionalWorkspaces> {
+        const seen = new Set<string>();
+        let current = ticketPath;
+        let folders: Map<string, string[]> | undefined;
+        try {
+            for (;;) {
+                const number = parseTicketFolderName(path.basename(current))!.number;
+                if (seen.has(number)) {
+                    throw new Error('цикл в parent');
+                }
+                seen.add(number);
+                const front = await withTimeout(this.readFrontmatter(path.join(current, 'INDEX.md')), this.timeoutMs);
+                if (front.additionalWorkspacesError) {
+                    throw new Error(front.additionalWorkspacesError);
+                }
+                if (front.additionalWorkspaces !== null) {
+                    return { addresses: front.additionalWorkspaces, source: number };
+                }
+                if (front.parentError) {
+                    throw new Error(front.parentError);
+                }
+                if (!front.parent) {
+                    return { addresses: [], source: null };
+                }
+                folders ??= await withTimeout(this.parentFolders(ownerPath), this.timeoutMs);
+                const matches = folders.get(front.parent) ?? [];
+                if (matches.length !== 1 || !front.parent.startsWith(number.slice(0, 3))) {
+                    throw new Error(matches.length > 1
+                        ? `номер родителя ${front.parent} у нескольких папок`
+                        : `родитель ${front.parent} не найден`);
+                }
+                current = matches[0];
+            }
+        } catch (error) {
+            return { addresses: null, source: null,
+                error: path.basename(current) + '/INDEX.md: ' + (error instanceof Error ? error.message : String(error)) };
+        }
+    }
+
+    private async parentFolders(ownerPath: string): Promise<Map<string, string[]>> {
+        const folders = new Map<string, string[]>();
+        const walk = async (dir: string, depth: number): Promise<void> => {
+            for (const name of await this.subfoldersOrThrow(dir)) {
+                if (name.startsWith('.')) {
+                    continue;
+                }
+                const folder = path.join(dir, name);
+                const ticket = parseTicketFolderName(name);
+                if (ticket) {
+                    const matches = folders.get(ticket.number) ?? [];
+                    matches.push(folder);
+                    folders.set(ticket.number, matches);
+                } else if (depth < ARCHIVE_GROUP_DEPTH) {
+                    await walk(folder, depth + 1);
+                }
+            }
+        };
+        await Promise.all([...SHELVES, 'archive'].map(shelf => walk(path.join(ownerPath, shelf), 0)));
+        return folders;
     }
 
     /** Ticket folders of one shelf; an absent shelf folder is an empty shelf. */
@@ -328,22 +439,20 @@ export class TicketReader {
         }
     }
 
-    private async readFrontmatter(indexPath: string, strict = false): Promise<TicketFrontmatter> {
+    private async readFrontmatter(indexPath: string): Promise<TicketFrontmatter> {
         const stat: FileStat = await this.fs.stat(indexPath);
         const cached = this.cache.get(indexPath);
         if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
-            if (strict && !cached.complete) {
-                throw new Error('шапка INDEX.md не завершена в прочитанном фрагменте');
-            }
             return cached.front;
         }
-        const head = await this.fs.readHead(indexPath, INDEX_HEAD_BYTES);
-        const lines = head.replace(/^﻿/, '').split(/\r?\n/);
-        const complete = lines[0] !== '---' || lines.slice(1).includes('---');
+        let head = await this.fs.readHead(indexPath, INDEX_HEAD_BYTES);
+        if (stat.size > INDEX_HEAD_BYTES && /^\uFEFF?---[ \t]*(?:\r?\n|$)/.test(head)
+            && !/\n---[ \t]*\r?\n/.test(head)) {
+            head = await this.fs.readFile(indexPath, 'utf8');
+        }
         const front = parseTicketFrontmatter(head);
-        this.cache.set(indexPath, { mtimeMs: stat.mtimeMs, size: stat.size, front, complete });
-        if (strict && !complete) {
-            throw new Error('шапка INDEX.md не завершена в прочитанном фрагменте');
+        if (!front.additionalWorkspacesError && !front.parentError) {
+            this.cache.set(indexPath, { mtimeMs: stat.mtimeMs, size: stat.size, front });
         }
         return front;
     }

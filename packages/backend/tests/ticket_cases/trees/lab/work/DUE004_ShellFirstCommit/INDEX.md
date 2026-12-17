@@ -2,7 +2,8 @@
 folder-type: ticket
 ticket-type: project
 opened: 2026-10-01
-default-workspace: "@DuetDev"
+additional-workspaces:
+  - "@DuetDev"
 parent: DUEX01
 ---
 

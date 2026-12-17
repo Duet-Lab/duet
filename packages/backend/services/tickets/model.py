@@ -11,12 +11,8 @@ the same ones:
 - The **owner** of a ticket: the workspace on whose `work/`, `backlog/` or
   `archive/` shelf the ticket's folder lies, found here by the code of its
   number.
-- The **workspace of a ticket**: the one its `default-workspace` names when
-  that is the owner or one of its desks, otherwise its owner.
-
-Any workspace may work on any ticket, but what a ticket is tied to — its
-`default-workspace` and the repos it branches in — belongs to its owner and
-the owner's desks (`allowed_workspaces`).
+- The **additional workspaces** of a ticket: context beside its owner. They
+  change neither ownership nor branch permissions. See `workspaces.py`.
 """
 
 from __future__ import annotations
@@ -31,12 +27,11 @@ from pathlib import Path
 from services.manifest import INDEX_FILENAME as WORKSPACE_INDEX, INHERIT, read_manifest
 from services.resolve_paths import WorkspaceRef, TICKET_NUMBER_RE, list_ticket_folders
 from services.tickets.branch_info import BranchFields, block_lines, record_fields
-from services.tickets.frontmatter import Frontmatter
+from services.tickets.frontmatter import FieldError, Frontmatter
 from services.tickets.naming import TICKET_TYPE_BY_LETTER
 
 INDEX_FILENAME = "INDEX.md"
 SHELVES = ("work", "backlog", "archive")
-DEFAULT_WORKSPACE_FIELD = "default-workspace"
 
 # Held while a workspace's ticket folders are being read and for the whole of every
 # write. Without it, a read that overlaps a move can see the ticket in neither
@@ -52,7 +47,7 @@ LOCK_TIMEOUT_SECONDS = 20
 def disk_lock():
     """Hold the disk lock, or fail with a clear error if it can't be had in time."""
     if not _disk_lock.acquire(timeout=LOCK_TIMEOUT_SECONDS):
-        raise TicketError("another ticket operation is still running; the drive may be "
+        raise TicketStorageError("another ticket operation is still running; the drive may be "
                           "stalled. Nothing was changed. Try again.")
     try:
         yield
@@ -62,6 +57,19 @@ def disk_lock():
 
 class TicketError(Exception):
     """An operation can't be completed. The message says why and how to fix it."""
+
+
+class TicketStorageError(TicketError):
+    """The shelves could not be read as a whole."""
+
+
+class TicketLookupError(TicketError):
+    """A data error; orientation can report it without quoting disk contents."""
+
+    def __init__(self, reason: str, message: str, owner: str | None = None):
+        super().__init__(message)
+        self.reason = reason
+        self.owner = owner
 
 
 @dataclass(frozen=True)
@@ -92,6 +100,7 @@ class Ticket:
     has_index: bool = True
     # The folder of the workspace on whose shelves the ticket lies.
     owner: Path | None = None
+    created_index: bool = False
 
     @property
     def ticket_type(self) -> str:
@@ -103,20 +112,26 @@ class Ticket:
         """Whether this ticket can be a parent (a program or a routine)."""
         return self.ticket_type in ("program", "routine")
 
-    @property
-    def default_workspace(self) -> str | None:
-        """The workspace `default-workspace` names, without `@`; None without the field."""
-        raw = self.frontmatter.get(DEFAULT_WORKSPACE_FIELD)
-        name = raw.strip().removeprefix("@").strip() if raw else ""
-        return name or None
+    def own_additional_workspaces(self) -> list[str] | None:
+        if not self.has_index:
+            raise FieldError("Missing INDEX.md.")
+        if self.read_error:
+            raise FieldError("Cannot read INDEX.md.")
+        return self.frontmatter.additional_workspaces()
+
+    def parent_number(self) -> str | None:
+        raw = self.frontmatter.scalar_field("parent")
+        if not raw:
+            return None
+        number = raw.removeprefix("@").partition("_")[0]
+        return number if TICKET_NUMBER_RE.fullmatch(number) else raw
 
     @property
     def parent(self) -> str | None:
-        raw = self.frontmatter.get("parent")
-        if raw is None:
+        try:
+            return self.parent_number()
+        except FieldError:
             return None
-        match = TICKET_NUMBER_RE.match(raw.lstrip("@"))
-        return match.group(0) if match else raw
 
     @property
     def description(self) -> str | None:
@@ -190,7 +205,7 @@ def load_owner(workspace: WorkspaceRef, code: str) -> TicketOwner:
             # must never be presented as the full one.
             found = list_ticket_folders(folder, strict=True)
         except OSError as error:
-            raise TicketError(
+            raise TicketStorageError(
                 f"couldn't read the ticket folders of {workspace.name}: {error}. The ticket "
                 f"list would be incomplete, so nothing was done. Try again once the drive "
                 f"is available."
@@ -202,7 +217,10 @@ def load_owner(workspace: WorkspaceRef, code: str) -> TicketOwner:
 
 def ticket_code_of(workspace: WorkspaceRef) -> str | None:
     """`ticket-code` of a workspace as written (a code, `inherit`, or None), read live."""
-    manifest = read_manifest(workspace.folder)
+    try:
+        manifest = read_manifest(workspace.folder)
+    except UnicodeError:
+        return None
     return manifest.ticket_code if manifest else None
 
 
@@ -217,7 +235,10 @@ def owners_with_codes(workspaces: list[WorkspaceRef]) -> list[tuple[WorkspaceRef
 
 
 def available_codes_hint(workspaces: list[WorkspaceRef]) -> str:
-    coded = owners_with_codes(workspaces)
+    return _codes_hint(owners_with_codes(workspaces))
+
+
+def _codes_hint(coded: list[tuple[WorkspaceRef, str]]) -> str:
     if not coded:
         return "No workspace has a ticket code yet."
     return "Workspaces with ticket codes: " + ", ".join(
@@ -282,29 +303,28 @@ def resolve_owner(workspaces: list[WorkspaceRef], code: str = "",
                      if owner_ref is not ref else f"{ref.name}'s code is {owner_code}")
             raise TicketError(f"ticket code {code} doesn't match workspace {ref.name}: "
                               f"{whose}. Pass only one of `code` and `workspace`.")
-        _check_unique_code(workspaces, owner_code)
+        owner_for_code(owners_with_codes(workspaces), owner_code)
         owner = load_owner(owner_ref, owner_code)
         if owner_ref is not ref:
             owner.inherited_by = ref.name
         return owner
     if code:
-        owners = _check_unique_code(workspaces, code)
-        return load_owner(owners[0][0], code)
+        return load_owner(owner_for_code(owners_with_codes(workspaces), code), code)
     raise TicketError(f"specify a workspace with `code` or `workspace`. "
                       f"{available_codes_hint(workspaces)}")
 
 
-def _check_unique_code(workspaces: list[WorkspaceRef],
-                       code: str) -> list[tuple[WorkspaceRef, str]]:
-    owners = [(w, k) for w, k in owners_with_codes(workspaces) if k == code]
+def owner_for_code(coded: list[tuple[WorkspaceRef, str]], code: str) -> WorkspaceRef:
+    owners = [w for w, k in coded if k == code]
     if not owners:
-        raise TicketError(f"no workspace has ticket code {code}. "
-                          f"{available_codes_hint(workspaces)}")
+        raise TicketLookupError("unknown_code", f"no workspace has ticket code {code}. "
+                                f"{_codes_hint(coded)}")
     if len(owners) > 1:
-        names = ", ".join(w.name for w, _ in owners)
-        raise TicketError(f"ticket code {code} is declared by multiple workspaces: "
-                          f"{names}. Remove it from all but one.")
-    return owners
+        names = ", ".join(w.name for w in owners)
+        raise TicketLookupError("duplicate_code",
+                                f"ticket code {code} is declared by multiple workspaces: "
+                                f"{names}. Remove it from all but one.")
+    return owners[0]
 
 
 def inherited_line(owner: TicketOwner) -> list[str]:
@@ -332,11 +352,11 @@ def parse_number(raw: str) -> str:
 def find_ticket(owner: TicketOwner, number: str) -> Ticket:
     found = owner.find(number)
     if not found:
-        raise TicketError(f"ticket {number} not found in {owner.name} "
-                          f"(checked work, backlog, and archive).")
+        raise TicketLookupError("missing", f"ticket {number} not found in {owner.name} "
+                          f"(checked work, backlog, and archive).", owner.name)
     if len(found) > 1:
         listing = ", ".join(f"`{t.folder}`" for t in found)
-        raise TicketError(f"multiple folders in {owner.name} use ticket number {number}: "
+        raise TicketLookupError("duplicate", f"multiple folders in {owner.name} use ticket number {number}: "
                           f"{listing}. This needs a human decision: ask the user which one "
                           f"to keep. Don't delete or renumber folders yourself.")
     return found[0]
@@ -383,36 +403,6 @@ def allowed_workspaces(workspaces: list[WorkspaceRef],
     return owner + desks
 
 
-def default_workspace_problem(workspaces: list[WorkspaceRef], owner_folder: Path,
-                              name: str) -> str | None:
-    """Why `default-workspace: "@<name>"` can't hold for a ticket of this owner, or None.
-
-    The answer completes "`@<name>` …": it is unknown, or neither the owner
-    nor a desk inheriting its tickets.
-    """
-    if not any(w.name == name for w in workspaces):
-        return "is not a registered workspace"
-    if not any(w.name == name for w in allowed_workspaces(workspaces, owner_folder)):
-        return "is neither the owner nor a desk inheriting its tickets"
-    return None
-
-
-def check_default_workspace(workspaces: list[WorkspaceRef], owner: TicketOwner,
-                            raw: str) -> str:
-    """The `default-workspace` value to write for a name a caller gave: `@<name>`.
-
-    The name must be the owner or one of its desks. `@` in front is allowed.
-    """
-    name = raw.strip().removeprefix("@").strip()
-    problem = default_workspace_problem(workspaces, owner.folder, name)
-    if problem:
-        allowed = ", ".join(w.name for w in allowed_workspaces(workspaces, owner.folder))
-        raise TicketError(f"`default_workspace` names {name}, which {problem}. The default "
-                          f"workspace of a {owner.name} ticket is {owner.name} or a desk "
-                          f"inheriting its tickets: {allowed}. Nothing was changed.")
-    return f"@{name}"
-
-
 def group_numbers(owner: TicketOwner) -> list[str]:
     """Return group numbers: programs, then routines, then any other parent in use."""
     own = {t.number for t in owner.tickets if t.is_group}
@@ -456,14 +446,18 @@ def collect_affected():
 def record(ticket: Ticket, repos: Path | None) -> None:
     """Report a ticket the current operation resolved or changed, with its branches.
 
-    `owner` is the absolute folder of its owner workspace; `default_workspace`
-    is the name its `default-workspace` gives, without `@`, even if no
-    workspace has that name, or None.
+    `additional_workspaces` is the stored list, or None without one. A list that can't be
+    read is None too: the ticket's card explains it, and a write that has
+    already happened must not fail here.
     """
     collected = _affected.get()
     if collected is not None:
+        try:
+            additional = ticket.own_additional_workspaces()
+        except FieldError:
+            additional = None
         collected.append({"number": ticket.number, "name": ticket.name,
                           "shelf": ticket.shelf, "folder": str(ticket.folder),
                           "owner": str(ticket.owner) if ticket.owner else None,
-                          "default_workspace": ticket.default_workspace,
+                          "additional_workspaces": additional,
                           **record_fields(ticket.number, ticket.branches, repos)})

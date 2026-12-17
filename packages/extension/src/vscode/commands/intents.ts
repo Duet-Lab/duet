@@ -91,8 +91,8 @@ export class BinActions {
      * the first folder, which in a ticket window is the owner — and open its
      * window. The server is asked with the name of the window's workspace and
      * decides the rest at that moment: the code of its tickets workspace and,
-     * for a desk, `default-workspace` with the desk's name, so the ticket opens
-     * where it was made. The name is asked before the command takes its turn,
+     * for a desk, `additional-workspaces` with the desk's name, so the window of the
+     * ticket has the desk too. The name is asked before the command takes its turn,
      * so an open input box holds up no other command.
      */
     async create(): Promise<void> {
@@ -164,7 +164,7 @@ export class BinActions {
             return;
         }
         // The server is asked with the window's workspace: it takes the code of the tickets workspace
-        // and writes `default-workspace` when the window's workspace is a desk
+        // and writes `additional-workspaces` when the window's workspace is a desk
         const workspace = this.bin.windowWorkspace();
         if (!workspace) {
             say('В этом окне нет воркспейса с тикетами — новый тикет создать негде.');

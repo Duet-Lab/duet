@@ -9,5 +9,6 @@ Project, in work. Owner workspace: DuetLab (DUE).
 * folder-type: ticket
 * ticket-type: project
 * opened: 2026-10-01
-* default-workspace: @DuetDev
 * parent: DUEX01 ShellPrototype
+
+**Additional workspaces:** `@DuetDev`.

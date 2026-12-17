@@ -272,6 +272,7 @@ class TestAddWorktree:
                         '{"version": 4, "git_repos": {"Genesis": "https://example.com/genesis"}}',
                         code or "")
         world.workspaces.append(WorkspaceRef("Genesis", inner, parent="Lab"))
+        world.ok("edit_ticket", ticket=NUMBER, additional_workspaces=["@Genesis"])
         before = snapshot(world)
         text = world.error("add_worktree", ticket=NUMBER, repo="Genesis", branch=BRANCH)
         assert ("`Genesis` is not declared in `git_repos` of Lab or of a desk inheriting its "

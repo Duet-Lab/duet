@@ -6,9 +6,8 @@ import { TicketWorktree, repoFolders } from './worktrees';
 
 /**
  * The workspace file of an intent: `DuetData/workspaces/<owner>/<ticket
- * folder>.code-workspace`, under the workspace that owns the ticket whatever
- * workspace it is worked in, so a change of `default-workspace` keeps the path,
- * the colour and the tabs. Duet owns it whole — it is rebuilt on every open by
+ * folder>.code-workspace`, under the workspace that owns the ticket, so a
+ * change of `additional-workspaces` keeps the path, the colour and the tabs. Duet owns it whole — it is rebuilt on every open by
  * button and holds nothing but what Duet writes now; only the colours the
  * intent remembers survive a rebuild.
  */
@@ -30,26 +29,24 @@ export const INTENT_CANON_KEY = 'duet.intent.canon';
  *     (`worktrees.ts:repoFolders`).
  * 6 — the window is built around the ticket's workspace: that workspace, the
  *     ticket folder, then the rest of the workspace's window (`ticketWindowFolders`).
+ * 7 — the owner is always first; the ticket's additional workspaces follow the ticket folder.
  */
-export const INTENT_CANON_VERSION = 6;
+export const INTENT_CANON_VERSION = 7;
 
 const WINDOW_COLOR_KEY = 'titleBar.activeBackground';
 
 export interface IntentWorkspaceSpec {
-    /**
-     * Absolute path of the ticket's workspace D — the first folder of the window: the owner, or
-     * one of its desks that `default-workspace` names.
-     */
-    workspacePath: string;
+    /** Absolute path of the owner of the ticket — the first folder of the window. */
+    ownerPath: string;
     /** Absolute path of the ticket folder — the second folder. */
     ticketPath: string;
-    /** Tickets workspace of D when D is a desk (`ticket-code: inherit`) — the owner of the ticket; null otherwise. */
-    ticketsWorkspacePath?: string | null;
-    /** `git_repos` aliases of D in declared order. */
+    /** Absolute paths of the ticket's additional workspaces, in its order. */
+    additionalPaths?: string[];
+    /** Aliases of the window's repos (`core/workspaces.ts:ticketRepos`), in order. */
     aliases: string[];
     /** Worktrees of the ticket whose folders exist, in the server's order; absent or empty without a branch. */
     worktrees?: TicketWorktree[];
-    /** Additional folders of a meta workspace D (`core/workspace.ts:metaExtraFolders`); absent or empty otherwise. */
+    /** Additional folders of a meta owner (`core/workspace.ts:metaExtraFolders`); absent or empty otherwise. */
     extraFolders?: WorkspaceFolder[];
     /** Ticket folder name: `DUE017_IntentSwitcher`. */
     ticketFolder: string;
@@ -89,19 +86,16 @@ export function windowColorBlock(color: string): Record<string, string> {
 }
 
 /**
- * The folders of a ticket window: its workspace D first, the ticket folder T
- * second, then the window of D without its first folder, in the same order —
- * the tickets workspace of D when D is a desk, the repos of D with the
- * ticket's worktrees among them, the additional folders of a meta workspace.
- * The owner of the ticket is D or D's tickets workspace, so it is in the window
- * and is there once. Repo paths are relative to `workspaces/<owner>/`, two
- * levels below DuetData.
+ * The folders of a ticket window: the owner first, the ticket folder second,
+ * then the ticket's additional workspaces, the repos with the ticket's
+ * worktrees among them, and the additional folders of a meta owner. Repo paths
+ * are relative to `workspaces/<owner>/`, two levels below DuetData.
  */
 export function ticketWindowFolders(spec: Omit<IntentWorkspaceSpec, 'ticketFolder' | 'tabLabel'>): WorkspaceFolder[] {
     return uniqueFolders([
-        { path: spec.workspacePath },
+        { path: spec.ownerPath },
         { path: spec.ticketPath },
-        ...(spec.ticketsWorkspacePath ? [{ path: spec.ticketsWorkspacePath }] : []),
+        ...(spec.additionalPaths ?? []).map(folder => ({ path: folder })),
         ...repoFolders(spec.aliases, spec.worktrees ?? []),
         ...(spec.extraFolders ?? [])
     ]);
