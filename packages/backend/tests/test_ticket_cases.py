@@ -589,7 +589,7 @@ def fail_writes(monkeypatch: pytest.MonkeyPatch) -> None:
     def refuse(path: Path, text: str) -> None:
         raise OSError("disk unavailable")
 
-    monkeypatch.setattr(tickets_writes, "_write_index", refuse)
+    monkeypatch.setattr(tickets_writes, "write_index", refuse)
 
 
 class TestRollback:
@@ -669,7 +669,7 @@ class TestRollback:
 
         monkeypatch.setattr(tickets_writes.os, "replace", refuse)
         with pytest.raises(OSError):
-            tickets_writes._write_index(index, "truncated")
+            tickets_writes.write_index(index, "truncated")
         assert index.read_bytes() == original
         assert [p.name for p in index.parent.iterdir()] == ["INDEX.md"]
 

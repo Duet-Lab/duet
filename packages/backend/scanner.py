@@ -24,22 +24,26 @@ Key behaviors:
   into the target with `DatabaseManager.replace_all` only when it completes:
   readers never see a half-built registry, and a failed walk leaves the
   previous one in place. Scans are serialized by `EntitiesService.run_scan`.
-- Ticket shelves are not searched: `work/`, `backlog/` and `archive/` of a
-  workspace with a `ticket-code` of its own hold ticket folders, which are
-  never workspaces, so a `context.json` there (a review's snapshot of a
-  manifest, say) registers and reports nothing. A desk (`inherit`) owns no
-  tickets, and its folders of those names are searched as any other.
+- Ticket shelves are not searched: `work/`, `backlog/` and `archive/` directly
+  inside any workspace, whatever its `ticket-code`, so a `context.json` there
+  (a review's snapshot of a manifest, say) registers and reports nothing, and
+  assigning a code hides no workspace. Inside a plain folder, one without a
+  `context.json`, folders of those names are searched as any other.
+- The scan is tolerant: a root or a folder it can't read is passed over.
+  `find_workspace_folders` walks the same folders and refuses to pass any over.
 """
 
 import os
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Callable
 
 from db import DatabaseManager, Entity
 from config import get_root_workspace_folders, get_repos_path
 from normalization import normalize_path
+from paths import is_path_inside
 from description import frontmatter_block
-from services.manifest import INDEX_FILENAME, Manifest, read_manifest
+from services.manifest import INDEX_FILENAME, MANIFEST_FILENAME, Manifest, read_manifest
 from services.tickets.model import SHELVES
 
 
@@ -78,6 +82,115 @@ def _same_address(a: str | None, b: str | None) -> bool:
     def norm(url: str | None) -> str:
         return (url or "").strip().rstrip("/").removesuffix(".git")
     return bool(norm(a)) and norm(a) == norm(b)
+
+
+class IncompleteWalkError(Exception):
+    """A folder that may hold workspaces couldn't be searched."""
+
+    def __init__(self, folder: Path, reason: str):
+        super().__init__(f"`{folder}`: {reason}")
+        self.folder = folder
+        self.reason = reason
+
+
+def _has_manifest(folder: Path) -> bool:
+    """Whether the folder has a `context.json`, asked the way the reader opens it.
+
+    Comparing names from a listing would answer differently for `Context.json`
+    on a drive that ignores case. A manifest that can't be reached is there:
+    reading it then says what is wrong.
+    """
+    try:
+        os.stat(folder / MANIFEST_FILENAME)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def _is_shelf(folder: Path) -> bool:
+    """Whether a workspace's subfolder is the one its tickets go to. A drive that ignores case has `Work` for it."""
+    name = folder.name
+    if name in SHELVES:
+        return True
+    try:
+        return name.lower() in SHELVES and os.path.samefile(folder, folder.with_name(name.lower()))
+    except OSError:
+        return False
+
+
+def _is_searched(folder: Path, in_workspace: bool) -> bool:
+    """Whether the scan enters a subfolder: not a hidden one, and not a workspace's shelf."""
+    return not folder.name.startswith(".") and not (in_workspace and _is_shelf(folder))
+
+
+def _subfolders(entries: Iterable[os.DirEntry], in_workspace: bool) -> Iterator[Path]:
+    for entry in entries:
+        if _is_searched(path := Path(entry.path), in_workspace) and entry.is_dir():
+            yield path
+
+
+def find_workspace_folders() -> list[Path]:
+    """Every folder with a `context.json` under the root workspace folders.
+
+    Walks what the scan walks, but never passes over what it can't read: the
+    caller concludes from the list that something does *not* exist.
+
+    Raises:
+        IncompleteWalkError: a root is unavailable or isn't a workspace, or a
+            folder can't be listed.
+        ConfigError: the roots can't be read from the settings.
+    """
+    found: list[Path] = []
+
+    def walk(folder: Path, is_root: bool = False) -> None:
+        try:
+            with os.scandir(folder) as listing:
+                entries = sorted(listing, key=lambda entry: entry.name)
+            in_workspace = _has_manifest(folder)
+            children = list(_subfolders(entries, in_workspace))
+        except OSError as error:
+            raise IncompleteWalkError(folder, error.strerror or str(error)) from error
+        if is_root and not in_workspace:
+            # An unmounted or unsynced drive can leave an empty folder in its place.
+            raise IncompleteWalkError(folder, f"this root folder has no {MANIFEST_FILENAME}")
+        if in_workspace:
+            found.append(folder)
+        for child in children:
+            walk(child)
+
+    for root in get_root_workspace_folders():
+        walk(Path(root), is_root=True)
+    return found
+
+
+def workspace_chain(folder: Path) -> list[Path]:
+    """A workspace folder and the folders with a `context.json` above it, up to its root.
+
+    Nearest first, as they are on disk now: the registry may be older. Whether
+    a manifest can be read is for the caller to check.
+
+    Raises:
+        IncompleteWalkError: the scan wouldn't get to this folder.
+        ConfigError: the roots can't be read from the settings.
+    """
+    root = next((Path(r) for r in get_root_workspace_folders() if is_path_inside(folder, r)), None)
+    if root is None:
+        raise IncompleteWalkError(folder, "it is in none of the root workspace folders")
+    chain = [root] if _has_manifest(root) else []
+    if not chain:
+        raise IncompleteWalkError(root, f"this root folder has no {MANIFEST_FILENAME}")
+    current, in_workspace = root, True
+    for name in folder.relative_to(root).parts:
+        if not _is_searched(current / name, in_workspace):
+            raise IncompleteWalkError(current / name, "folders here are not searched for workspaces")
+        current, in_workspace = current / name, _has_manifest(current / name)
+        if in_workspace:
+            chain.insert(0, current)
+    if not in_workspace:
+        raise IncompleteWalkError(folder, f"it has no {MANIFEST_FILENAME}")
+    return chain
 
 
 class Scanner:
@@ -266,10 +379,9 @@ class Scanner:
             # folders we simply recurse to find deeper workspaces.
             if parent_id is None:
                 return
-            for entry in self._readdir_sorted(folder_path):
-                if not entry.is_dir() or entry.name.startswith("."):
-                    continue
-                self._scan_workspace(Path(entry.path), parent_id)
+            entries = self._readdir_sorted(folder_path)
+            for subfolder in _subfolders(entries, in_workspace=_has_manifest(folder_path)):
+                self._scan_workspace(subfolder, parent_id)
             return
 
         unique_name = self._resolve_unique_name(manifest.name, "workspace", manifest_path)
@@ -321,11 +433,8 @@ class Scanner:
                     )
                 )
 
-        shelves = set(SHELVES) if manifest.own_ticket_code else set()
-        for entry in self._readdir_sorted(folder_path):
-            if not entry.is_dir() or entry.name.startswith(".") or entry.name in shelves:
-                continue
-            self._scan_workspace(Path(entry.path), workspace_id)
+        for subfolder in _subfolders(self._readdir_sorted(folder_path), in_workspace=True):
+            self._scan_workspace(subfolder, workspace_id)
 
     def _remember_frontmatter(self, index_path: Path) -> None:
         """Keep the raw frontmatter of a registered workspace's INDEX.md for the watcher, by real path."""

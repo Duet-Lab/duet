@@ -10,6 +10,7 @@ import { binTickets } from '../../core/intents/binTree';
 import { BinProvider } from '../../vscode/providers/BinProvider';
 import { BinActions } from '../../vscode/commands/intents';
 import { TicketOpener } from '../../vscode/commands/openTicket';
+import { prepareWorkspaceRepos } from '../../vscode/commands/workspaceRepos';
 import { MemFs, createMemFs, workspaceFiles } from './helpers/memFs';
 
 vi.mock('vscode', () => ({
@@ -30,7 +31,7 @@ vi.mock('vscode', () => ({
     }
 }));
 vi.mock('../../vscode/commands/workspaceRepos', () => ({
-    prepareWorkspaceRepos: async () => true, isSafeRepoName: () => true
+    prepareWorkspaceRepos: vi.fn(async () => true), isSafeRepoName: () => true
 }));
 
 const H = '/drive/Home';
@@ -40,6 +41,7 @@ const workspace = (id: string, name: string, absolute_path: string, ticket_code:
     id, name, absolute_path, path: name, type: 'workspace', icon: null, parent_id: null, meta: false, git_repos: null, ticket_code
 });
 const curator = '---\nticket-type: routine\nroutine-type: workspace-curation\n---\n';
+const deskCurator = '---\nticket-type: routine\nroutine-type: workspace-curation\nadditional-workspaces:\n  - "@Desk"\n---\n';
 
 /**
  * Stands in for the Duet server: makes and moves ticket folders in the same
@@ -179,6 +181,35 @@ describe('DUE019: explicit ownership of bin actions and shared ticket opening', 
         await expect(new TicketOpener(new Paths('/data'), runtime as never, service, undefined, mem.fs)
             .open(row!, workspace('2', 'Foreign', F, 'OTH'), true, true)).rejects.toThrow('изменился');
         expect(mem.dirs.has(C)).toBe(true);
+        expect(vscode.commands.executeCommand).not.toHaveBeenCalled();
+        bin.dispose(); board.dispose();
+    });
+
+    it('DUE102: a Curator that gains an additional workspace after the choice is neither moved nor focused', async () => {
+        const { bin, board, tickets, runtime, mem, service } = setup();
+        runtime.getActive.mockReturnValue([{ ticket: 'OTHA01', workspaceFile: '/existing.code-workspace' }]);
+        const row = await tickets.findRoutine(F, WORKSPACE_CURATION);
+        await mem.fs.writeFile(`${C}/INDEX.md`, deskCurator, 'utf8');
+        await expect(new TicketOpener(new Paths('/data'), runtime as never, service, undefined, mem.fs)
+            .open(row!, workspace('2', 'Foreign', F, 'OTH'), true, true)).rejects.toThrow('изменился');
+        expect(mem.dirs.has(C)).toBe(true);
+        expect(vscode.commands.executeCommand).not.toHaveBeenCalled();
+        bin.dispose(); board.dispose();
+    });
+
+    it('DUE102: a Curator that gains an additional workspace while the window is prepared is not opened', async () => {
+        const { bin, board, tickets, runtime, mem, service } = setup();
+        const row = await tickets.findRoutine(F, WORKSPACE_CURATION);
+        vi.mocked(prepareWorkspaceRepos).mockImplementationOnce(async () => {
+            await mem.fs.writeFile(`${F}/work/OTHA01_Curator/INDEX.md`, deskCurator, 'utf8');
+            return true;
+        });
+        const before = mem.calls.atomicWriteFile;
+        await expect(new TicketOpener(new Paths('/data'), runtime as never, service, undefined, mem.fs)
+            .open(row!, workspace('2', 'Foreign', F, 'OTH'), true, true)).rejects.toThrow('изменился');
+        expect(prepareWorkspaceRepos).toHaveBeenCalled();
+        expect(mem.calls.atomicWriteFile).toBe(before);
+        expect(runtime.reserve).not.toHaveBeenCalled();
         expect(vscode.commands.executeCommand).not.toHaveBeenCalled();
         bin.dispose(); board.dispose();
     });

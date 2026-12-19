@@ -1,0 +1,852 @@
+"""Focus tabs: the files in `DuetData/intents/bb`, the service over them, and its routes."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import re
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+import pytest_asyncio
+from httpx import ASGITransport, AsyncClient
+
+from config import get_duet_config_path
+from mcp_handler import get_tabs_service, init_services
+from scanner import Scanner
+from server import create_app
+from services import deploy_instructions as deploy_module
+from services.agent_templates import AgentDeployError, AgentInstallError
+from services.entities import EntitiesService
+from services.orientation import OrientationService
+from services.tabs import colors, locks as locks_module, pages, service as service_module, store as store_module
+from services.tabs.locks import deploy_lock
+from services.tabs.pages import PAGES_FILE, PageError, PageWriter, check_page, read_page
+from services.tabs.store import TabError, TabStore
+from services.tabs.yaml_edit import YamlFileError, list_notes, load_mapping, set_key
+from services.tickets import model
+from tests.fixtures import ManifestBuilder
+
+EXTENSION_COLORS = Path(__file__).parents[2] / "extension/src/core/intents/colors.ts"
+
+
+def wait_until(check, timeout: float = 5) -> None:
+    deadline = time.monotonic() + timeout
+    while not check():
+        assert time.monotonic() < deadline, "timed out"
+        time.sleep(0.005)
+
+
+class TestYamlEdit:
+    @pytest.mark.parametrize("newline", ["\n", "\r\n"])
+    def test_other_lines_stay_as_written(self, newline):
+        text = newline.join(["# mine", "sectionId: sec_a  # the section", 'color: "#1f7a7a" # teal', "extra: [1, 2]", ""])
+        edited = set_key(text, "color", "#6b3fa0")
+        assert edited == text.replace("#1f7a7a", "#6b3fa0")
+        paused = set_key(edited, "paused", "2026-12-18T17:40:00-07:00")
+        assert paused == edited + f"paused: 2026-12-18T17:40:00-07:00{newline}"
+        assert set_key(paused, "paused", None) == edited
+
+    def test_lists_change_shape_without_touching_their_neighbors(self):
+        text = "pinned: []\n# the row\nactive:\n  - ABC001\n  - ABC002\n\n# the end\nnote: kept\n"
+        edited = set_key(set_key(text, "pinned", ["ABC003"]), "active", ["ABC002"])
+        assert edited == "pinned:\n  - ABC003\n# the row\nactive:\n  - ABC002\n\n# the end\nnote: kept\n"
+        assert set_key(edited, "active", []).endswith("active: []\n\n# the end\nnote: kept\n")
+
+    @pytest.mark.parametrize("text", ["", "- a\n", "a: 1\na: 2\n", "a: [\n", "a: \x00\n", "!!set {test: null}\n"])
+    def test_refuses_what_is_not_a_mapping(self, text):
+        with pytest.raises(YamlFileError):
+            load_mapping(text)
+
+    def test_comments_of_a_list_stay_with_their_items(self):
+        text = "active:\n  # first\n  - ABC001 # B\n  - ABC002 # C\n  - ABC003\n# after\n"
+        edited = set_key(text, "active", ["ABC003", "ABC001"], list_notes(text))
+        assert edited == "active:\n  - ABC003\n  # first\n  - ABC001 # B\n# after\n"
+
+    def test_moving_an_item_there_and_back_restores_the_file(self):
+        original = "pinned: []\nactive:\n  # one\n  - ABC001 # first\n  - ABC002 # second\n# end\n"
+        text = original
+        for _ in range(4):
+            notes = list_notes(text)
+            text = set_key(set_key(text, "pinned", ["ABC002"], notes), "active", ["ABC001"], notes)
+            assert text == "pinned:\n  - ABC002 # second\nactive:\n  # one\n  - ABC001 # first\n# end\n"
+            notes = list_notes(text)
+            text = set_key(set_key(text, "pinned", [], notes), "active", ["ABC001", "ABC002"], notes)
+            assert text == original
+
+    def test_refuses_an_edit_that_would_damage_the_file(self):
+        with pytest.raises(YamlFileError):
+            set_key("{a: b}\n", "c", "d")
+
+
+class TestColors:
+    def test_the_palette_is_the_one_of_the_extension(self):
+        block = re.search(r"INTENT_PALETTE[^=]*= \[(.*?)\]", EXTENSION_COLORS.read_text(), re.S).group(1)
+        assert tuple(re.findall(r"#[0-9a-f]{6}", block)) == colors.PALETTE
+
+    def test_a_new_color_is_free_and_far_from_the_active_ones(self):
+        assert colors.choose_color([], pick=lambda free: free[3]) == colors.PALETTE[3]
+        row = [colors.PALETTE[0]]
+        while len(row) < len(colors.PALETTE):
+            chosen = colors.choose_color(row)
+            gaps = {c: min(colors._distance(colors.hue(c), colors.hue(t)) for t in row)
+                    for c in colors.PALETTE if c not in row}
+            assert gaps[chosen] == max(gaps.values())
+            row.append(chosen)
+        assert sorted(row) == sorted(colors.PALETTE)
+        assert colors.choose_color([*row, *row[1:]]) == row[0], "with all taken, the rarest"
+
+
+@pytest.fixture
+def tabs(tmp_path) -> TabStore:
+    """Two active tabs, one pin, and one tab in the Basket."""
+    store = TabStore(tmp_path / "bb")
+    for number, color in (("ABC001", 0), ("ABC002", 1), ("ABCX01", 2), ("ABC009", 0)):
+        folder = store.folder(number)
+        folder.mkdir(parents=True)
+        (folder / "tab.yaml").write_text(f'# {number}\nsectionId: sec_{number}\ncolor: "{colors.PALETTE[color]}"\nextra: 1\n')
+    (store.root / "tabs.yaml").write_text("pinned:\n  - ABCX01\nactive:\n  - ABC001\n  - ABC002\n")
+    return store
+
+
+def row(store: TabStore) -> tuple[list[str], list[str]]:
+    layout, _ = store.read()
+    return list(layout.pinned), list(layout.active)
+
+
+class TestStore:
+    def test_moves_on_the_bar(self, tabs):
+        tabs.place("ABC002", "active", "ABC001")
+        assert row(tabs) == (["ABCX01"], ["ABC002", "ABC001"])
+        tabs.place("ABC002", "active", None)
+        assert row(tabs) == (["ABCX01"], ["ABC001", "ABC002"])
+        tabs.place("ABC001", "pinned")
+        assert row(tabs) == (["ABCX01", "ABC001"], ["ABC002"])
+        tabs.place("ABC001", "active", "ABC777")
+        assert row(tabs) == (["ABCX01"], ["ABC002", "ABC001"]), "a neighbor that left the row means the end"
+
+    def test_repeating_a_request_changes_nothing(self, tabs):
+        for request in (("ABC001", "pinned"), ("ABC002", "active"), ("ABC002", "basket")):
+            tabs.place(*request)
+            before = (tabs.root / "tabs.yaml").read_text(), (tabs.folder(request[0]) / "tab.yaml").read_text()
+            tabs.place(*request)
+            assert ((tabs.root / "tabs.yaml").read_text(), (tabs.folder(request[0]) / "tab.yaml").read_text()) == before
+
+    def test_pause_and_return(self, tabs):
+        original = (tabs.folder("ABC001") / "tab.yaml").read_text()
+        tabs.place("ABC001", "basket")
+        assert row(tabs) == (["ABCX01"], ["ABC002"])
+        assert (datetime.now().astimezone() - tabs.tab("ABC001").paused).total_seconds() < 60
+        tabs.show("ABC001")
+        assert row(tabs) == (["ABCX01"], ["ABC002", "ABC001"])
+        assert (tabs.folder("ABC001") / "tab.yaml").read_text() == original, "comments and other fields stay"
+
+    @pytest.mark.parametrize("to, before", [("active", "ABC001"), ("active", None), ("pinned", None), ("basket", None)])
+    def test_a_late_drag_does_not_bring_a_paused_tab_back(self, tabs, to, before):
+        tabs.place("ABC002", "basket")
+        tabs.place("ABC002", to, before)
+        assert row(tabs) == (["ABCX01"], ["ABC001"])
+
+    def test_a_pin_is_not_paused(self, tabs):
+        tabs.place("ABCX01", "basket")
+        assert row(tabs)[0] == ["ABCX01"] and tabs.tab("ABCX01").paused is None
+
+    def test_a_tab_that_joins_the_row_gives_up_a_taken_color(self, tabs):
+        tabs.show("ABC009")  # Has the color of ABC001.
+        taken = {tabs.tab(n).color for n in ("ABC001", "ABC002", "ABCX01")}
+        assert tabs.tab("ABC009").color not in taken and tabs.tab("ABC009").color in colors.PALETTE
+        pinned = tabs.tab("ABCX01").color
+        tabs.place("ABCX01", "active")
+        assert tabs.tab("ABCX01").color == pinned, "nobody took it, so it stays"
+
+    def test_no_tab_gets_the_color_of_a_pin(self, tabs):
+        for n in range(10, 15):
+            tabs.create(f"ABC0{n}", f"sec_{n}")
+        on_bar = [tabs.tab(n).color for n in (*row(tabs)[0], *row(tabs)[1])]
+        assert len(on_bar) == len(set(on_bar)) == len(colors.PALETTE)
+
+    def test_creating_twice_keeps_the_first(self, tabs):
+        assert tabs.create("ABC010", "sec_new") and not tabs.create("ABC010", "sec_other")
+        assert tabs.tab("ABC010").section_id == "sec_new" and row(tabs)[1][-1] == "ABC010"
+        tabs.place("ABC010", "basket")
+        assert not tabs.create("ABC010", "sec_new")
+        assert "ABC010" not in row(tabs)[1]
+
+    @pytest.mark.parametrize("content", [b"", b"pinned: [\n", b"- ABC001\n", b"\xff\xfe", b"active: ABC001\n"])
+    def test_an_unreadable_layout_is_set_aside(self, tabs, content):
+        (tabs.root / "tabs.yaml").write_bytes(content)
+        layout, found = tabs.read()
+        assert layout.pinned == layout.active == () and len(found) == 4
+        assert (tabs.root / "tabs.yaml.bad").read_bytes() == content
+        assert "tabs.yaml.bad" in tabs.read()[0].errors[0], "the notice stays until the file is deleted"
+        tabs.show("ABC001")
+        assert row(tabs) == ([], ["ABC001"])
+
+    def test_a_layout_that_can_not_be_read_right_now_is_not_set_aside(self, tabs, monkeypatch):
+        def denied(self):
+            raise PermissionError(13, "Permission denied")
+        monkeypatch.setattr(Path, "read_bytes", denied)
+        with pytest.raises(TabError, match="couldn't read"):
+            tabs.layout()
+        monkeypatch.undo()
+        assert row(tabs) == (["ABCX01"], ["ABC001", "ABC002"])
+
+    def test_without_the_layout_every_tab_is_in_the_basket(self, tabs):
+        (tabs.root / "tabs.yaml").unlink()
+        assert row(tabs) == ([], []) and len(tabs.read()[1]) == 4
+
+    def test_odd_lines_in_the_layout(self, tabs):
+        (tabs.root / "tabs.yaml").write_text("pinned: [ABC001]\nactive: [ABC001, ABC404, what, ABC002, ABC002]\n")
+        layout, _ = tabs.read()
+        assert (layout.pinned, layout.active) == (("ABC001",), ("ABC002",)), "in both lists means pinned"
+        assert "`what`" in layout.errors[0] and "ABC404" in layout.errors[1]
+
+    def test_a_broken_tab_is_left_alone_and_can_still_be_paused(self, tabs):
+        path = tabs.folder("ABC001") / "tab.yaml"
+        path.write_text("sectionId: [\n")
+        assert "invalid YAML" in tabs.tab("ABC001").error
+        tabs.place("ABC001", "basket")
+        tabs.show("ABC001")
+        assert path.read_text() == "sectionId: [\n" and row(tabs)[1] == ["ABC002", "ABC001"]
+
+    def test_one_bad_value_is_the_error_of_one_tab(self, tabs):
+        path = tabs.folder("ABC001") / "tab.yaml"
+        for value in ("0001-01-01T00:00:00+00:00", "oops", "[1]"):
+            path.write_text(f"sectionId: sec_ABC002\npaused: {value}\n")
+            tab = tabs.tab("ABC001")
+            assert "`paused`" in tab.error and tab.section_id == "sec_ABC002", "still counts as a claim to the section"
+        assert len(tabs.read()[1]) == 4
+
+    def test_a_full_disk_leaves_the_tab_where_it_was(self, tabs, monkeypatch):
+        def full(path, content):
+            raise OSError(28, "No space left on device")
+        monkeypatch.setattr(store_module, "replace_file", full)
+        for request in (("ABC001", "basket"), ("ABC001", "pinned")):
+            with pytest.raises(TabError, match="No space left.*The tab stays"):
+                tabs.place(*request)
+        with pytest.raises(TabError, match="No space left"):
+            tabs.create("ABC010", "sec_new")
+        monkeypatch.undo()
+        assert row(tabs) == (["ABCX01"], ["ABC001", "ABC002"])
+
+    def test_a_tab_is_back_even_if_the_time_of_its_pause_stays(self, tabs, monkeypatch):
+        tabs.place("ABC001", "basket")
+        real = store_module.replace_file
+
+        def only_layout(path, content):
+            if path.name != "tabs.yaml":
+                raise OSError(28, "No space left on device")
+            real(path, content)
+        monkeypatch.setattr(store_module, "replace_file", only_layout)
+        assert "ABC001" in tabs.show("ABC001").active
+
+    def test_a_layout_that_can_not_be_edited_is_refused_not_damaged(self, tabs):
+        path = tabs.root / "tabs.yaml"
+        path.write_text("{pinned: [], active: [ABC001, ABC002]}\n")
+        with pytest.raises(TabError, match="can't be changed|invalid YAML"):
+            tabs.place("ABC001", "pinned")
+        assert path.read_text() == "{pinned: [], active: [ABC001, ABC002]}\n"
+
+    @pytest.mark.parametrize("failing", ["tab.yaml", "tabs.yaml"])
+    def test_a_crash_between_the_two_writes_of_a_pause(self, tabs, monkeypatch, failing):
+        """The replacement of `tabs.yaml` decides. Before it the tab is on the bar, and a retry finishes."""
+        real = store_module.replace_file
+
+        def crash(path, content):
+            if path.name == failing:
+                raise KeyboardInterrupt
+            real(path, content)
+
+        monkeypatch.setattr(store_module, "replace_file", crash)
+        with pytest.raises(KeyboardInterrupt):
+            tabs.place("ABC001", "basket")
+        monkeypatch.undo()
+        assert row(tabs)[1] == ["ABC001", "ABC002"]
+        tabs.place("ABC001", "basket")
+        assert row(tabs)[1] == ["ABC002"]
+
+    def test_two_windows_at_once_leave_every_tab_in_one_place(self, tabs):
+        def shuffle(number):
+            for i in range(30):
+                tabs.place(number, ("active", "pinned")[i % 2], None)
+        workers = [threading.Thread(target=shuffle, args=(n,)) for n in ("ABC001", "ABC002", "ABCX01")]
+        [w.start() for w in workers]
+        [w.join() for w in workers]
+        pinned, active = row(tabs)
+        assert sorted(pinned + active) == ["ABC001", "ABC002", "ABCX01"]
+
+
+class TestPages:
+    @pytest.mark.parametrize("page", [
+        {"file": "@Lab/notes/a b.md"}, {"url": "https://example.com/path?q=1", "scroll": 300}, {"thread": "thr_example"}])
+    def test_round_trip(self, tmp_path, page):
+        (tmp_path / PAGES_FILE).write_text(pages.render_pages(check_page(page)), encoding="utf-8")
+        assert read_page(tmp_path) == (page, None)
+
+    @pytest.mark.parametrize("page", [
+        None, {}, {"file": "notes.md"}, {"file": "@Lab/../x"}, {"thread": "x"}, {"url": "ftp://a"}, {"url": "javascript:1"},
+        {"url": "https://me:pw@example.com"}, {"url": "https://a", "thread": "thr_a"}, {"thread": "thr_a", "scroll": 1},
+        {"url": "https://a", "scroll": -1}, {"url": "https://a", "scroll": float("nan")}, {"url": "https://a\nb"}, {"url": "https://a", "x": 1}])
+    def test_refused(self, page):
+        with pytest.raises(PageError):
+            check_page(page)
+
+    def test_an_unreadable_file_is_not_an_absent_one(self, tmp_path):
+        assert read_page(tmp_path) == (None, None)
+        (tmp_path / PAGES_FILE).write_text("- file: [\n")
+        page, error = read_page(tmp_path)
+        assert page is None and PAGES_FILE in error
+
+    def test_a_page_is_kept_in_memory_until_the_folder_is_back(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(pages, "RETRY_DELAYS_SECONDS", (0.01,))
+        folder = tmp_path / "ticket"
+        writer = PageWriter(lambda number: folder)
+        writer.save("ABC001", {"thread": "thr_a"})
+        wait_until(lambda: writer.pending("ABC001")[1])
+        writer.save("ABC001", {"thread": "thr_b"})
+        assert writer.pending("ABC001")[0] == {"thread": "thr_b"} and not folder.exists(), "the folder is never created"
+        folder.mkdir()
+        wait_until(lambda: writer.pending("ABC001") is None)
+        assert read_page(folder)[0] == {"thread": "thr_b"} and os.listdir(folder) == [PAGES_FILE]
+
+    def test_writing_while_the_folder_moves(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(pages, "RETRY_DELAYS_SECONDS", (0.001,))
+        places = [tmp_path / "work", tmp_path / "archive"]
+        places[0].mkdir()
+
+        def locate(number):
+            for place in places:
+                if place.exists():
+                    return place
+            raise FileNotFoundError(number)
+
+        writer, stop = PageWriter(locate), threading.Event()
+
+        def move():
+            at = 0
+            while not stop.is_set():
+                places[at].rename(places[1 - at])
+                at = 1 - at
+
+        mover = threading.Thread(target=move)
+        mover.start()
+        try:
+            for i in range(300):
+                writer.save("ABC001", {"thread": f"thr_{i}"})
+                if i % 10 == 0:
+                    wait_until(lambda: writer.pending("ABC001") is None, 20)
+            wait_until(lambda: writer.pending("ABC001") is None, 20)
+        finally:
+            stop.set()
+            mover.join()
+        left = [place for place in places if place.exists()]
+        assert len(left) == 1 and read_page(left[0])[0] == {"thread": "thr_299"}
+
+
+@pytest.fixture
+def lab(db, duet_data_builder, monkeypatch):
+    """A business `Lab` (ABC) with a desk `Desk`, an agent `Helper`, and tabs of three of its tickets."""
+    builder = duet_data_builder
+    builder.add_root_workspace("Lab")
+    builder.build(monkeypatch)
+    root = builder.get_root_workspace_path(0)
+    ManifestBuilder.workspace(root, "Lab", icon="🏢", ticket_code="ABC")
+    ManifestBuilder.workspace(root / "Desk", "Desk", icon="🐚", ticket_code="inherit")
+    tickets = {
+        "work/ABCX01_OldName": '---\nadditional-workspaces: ["@Desk"]\n---\n\n# ABCX01 — The Program: part 2\n',
+        "work/ABC001_PlainThing": "---\nparent: ABCX01\n---\n\nNo heading here.\n",
+        "archive/202612/ABC002_Done": "---\nicon: ✅\n---\n\n# ABC002\n",
+        "backlog/ABC003_Later": "---\n---\n",
+    }
+    for folder, text in tickets.items():
+        (root / folder).mkdir(parents=True)
+        (root / folder / "INDEX.md").write_text(text, encoding="utf-8")
+    Scanner(db).scan()
+    service = OrientationService(db)
+    init_services(service, EntitiesService(db), time.time())
+    store = service.tab_store
+    store.root.mkdir(parents=True)
+    for number in ("ABCX01", "ABC001", "ABC002"):
+        store.create(number, f"sec_{number}")
+    return {"root": root, "store": store, "service": service}
+
+
+@pytest_asyncio.fixture
+async def local(lab):
+    transport = ASGITransport(app=create_app())
+    async with AsyncClient(transport=transport, base_url="http://127.0.0.1:19680") as client:
+        yield client
+
+
+async def listed(client) -> dict[str, dict]:
+    response = await client.get("/tabs")
+    assert response.status_code == 200, response.text
+    return {tab["ticket"]: tab for tab in response.json()["tabs"]}
+
+
+@pytest.mark.asyncio
+class TestRoutes:
+    async def test_a_tab_shows_its_ticket(self, lab, local):
+        found = await listed(local)
+        program, plain, done = (found[n] for n in ("ABCX01", "ABC001", "ABC002"))
+        desk = {"address": "@Desk", "path": str(lab["root"] / "Desk")}
+        assert (program["name"], program["icon"], program["filesRoot"]) == ("The Program: part 2", "🐚", desk)
+        assert (plain["name"], plain["icon"], plain["filesRoot"]) == ("Plain Thing", "🐚", desk), "inherited from the parent"
+        assert (done["name"], done["icon"], done["shelf"]) == ("Done", "✅", "archive")
+        assert done["filesRoot"] == {"address": "@Lab", "path": str(lab["root"])}
+        assert program["sectionId"] == "sec_ABCX01" and program["errors"] == [] and program["page"] is None
+
+    async def test_order_and_basket(self, lab, local):
+        for number, day in (("ABC001", 18), ("ABCX01", 11)):
+            response = await local.post("/tabs/place", json={"tab": number, "to": "basket"})
+            assert response.status_code == 200
+            path = lab["store"].folder(number) / "tab.yaml"
+            path.write_text(set_key(path.read_text(), "paused", f"2026-12-{day}T10:00:00+00:00"))
+        assert response.json() == {"pinned": [], "active": ["ABC002"]}
+        assert [(t, tab["place"]) for t, tab in (await listed(local)).items()] == [
+            ("ABC002", "active"), ("ABC001", "basket"), ("ABCX01", "basket")]
+
+    async def test_errors_stay_with_their_tab(self, lab, local):
+        import shutil
+        shutil.rmtree(lab["root"] / "work/ABC001_PlainThing")
+        (lab["store"].folder("ABC002") / "tab.yaml").write_text("sectionId: sec_ABCX01\n")
+        found = await listed(local)
+        assert found["ABC001"]["name"] is None and "not found" in found["ABC001"]["errors"][0]
+        assert found["ABC001"]["sectionId"] == "sec_ABC001"
+        for number in ("ABC002", "ABCX01"):
+            assert found[number]["sectionId"] is None and "same section" in found[number]["errors"][0]
+
+    async def test_create(self, lab, local):
+        body = {"ticket": "abc003", "sectionId": "sec_new"}
+        first, second = [(await local.post("/tabs/create", json=body)).json() for _ in range(2)]
+        assert (first["created"], second["created"]) == (True, False)
+        assert first["tab"] == second["tab"] and first["tab"]["name"] == "Later" and first["tab"]["place"] == "active"
+        missing = await local.post("/tabs/create", json={"ticket": "ABC777", "sectionId": "sec_x"})
+        assert missing.status_code == 409 and not lab["store"].folder("ABC777").exists()
+
+    async def test_the_last_page(self, lab, local, monkeypatch):
+        page = {"url": "https://example.com/a", "scroll": 120}
+        assert (await local.post("/tabs/save-page", json={"ticket": "ABC001", "page": page})).json() == {"ok": True}
+        assert (await listed(local))["ABC001"]["page"] == page, "right away, from memory or disk"
+        service = get_tabs_service()
+        wait_until(lambda: service._pages.pending("ABC001") is None)
+        assert read_page(lab["root"] / "work/ABC001_PlainThing")[0] == page
+
+        def offline(*args, **kwargs):
+            raise OSError("the drive is offline")
+        real = service_module.list_ticket_folders
+        monkeypatch.setattr(pages, "RETRY_DELAYS_SECONDS", (0.01,))
+        monkeypatch.setattr("services.tabs.service.list_ticket_folders", offline)
+        await local.post("/tabs/save-page", json={"ticket": "ABC001", "page": {"thread": "thr_new"}})
+        wait_until(lambda: service._pages.pending("ABC001")[1])
+        tab = (await listed(local))["ABC001"]
+        assert tab["page"] == {"thread": "thr_new"} and "isn't saved yet" in tab["errors"][0]
+        bad = await local.post("/tabs/save-page", json={"ticket": "ABC001", "page": {"url": "file:///etc"}})
+        assert bad.status_code == 409
+        monkeypatch.setattr("services.tabs.service.list_ticket_folders", real)
+        wait_until(lambda: service._pages.pending("ABC001") is None)
+        assert read_page(lab["root"] / "work/ABC001_PlainThing")[0] == {"thread": "thr_new"}
+
+    async def test_pause_does_not_wait_for_tickets(self, lab, local, monkeypatch):
+        monkeypatch.setattr(model, "LOCK_TIMEOUT_SECONDS", 0.2)
+        held, release = threading.Event(), threading.Event()
+
+        def stall():
+            with model.disk_lock():
+                held.set()
+                release.wait(10)
+
+        worker = threading.Thread(target=stall)
+        worker.start()
+        held.wait(5)
+        try:
+            started = time.monotonic()
+            paused = await local.post("/tabs/place", json={"tab": "ABC001", "to": "basket"})
+            saved = await local.post("/tabs/save-page", json={"ticket": "ABC001", "page": {"thread": "thr_a"}})
+            assert paused.status_code == saved.status_code == 200 and time.monotonic() - started < 0.2
+            assert (await local.get("/tabs")).status_code == 503
+        finally:
+            release.set()
+            worker.join()
+        assert (await listed(local))["ABC001"]["place"] == "basket"
+
+    async def test_stalled_polls_leave_room_for_a_pause(self, lab, local, monkeypatch):
+        entered, release, real = threading.Event(), threading.Event(), service_module.read_tickets
+
+        def stalled(*args, **kwargs):
+            entered.set()
+            assert release.wait(20)
+            return real(*args, **kwargs)
+        monkeypatch.setattr("services.tabs.service.read_tickets", stalled)
+        polls = [asyncio.create_task(local.get("/tabs")) for _ in range(60)]
+        while not entered.is_set():
+            await asyncio.sleep(0.005)
+        try:
+            paused = await asyncio.wait_for(local.post("/tabs/place", json={"tab": "ABC001", "to": "basket"}), 5)
+            saved = await asyncio.wait_for(
+                local.post("/tabs/save-page", json={"ticket": "ABC001", "page": {"thread": "thr_a"}}), 5)
+            assert paused.status_code == saved.status_code == 200
+            assert (await asyncio.wait_for(local.get("/duet-data-path"), 5)).status_code == 200
+        finally:
+            assert not any(poll.done() for poll in polls), "they really wait"
+            release.set()
+            answers = await asyncio.gather(*polls)
+        assert {answer.status_code for answer in answers} == {200}
+
+    async def test_the_ticket_and_its_page_are_read_under_one_lock(self, lab, local, monkeypatch):
+        held = []
+        monkeypatch.setattr("services.tabs.tickets.read_page",
+                            lambda folder: (held.append(model._disk_lock._is_owned()), (None, None))[1])
+        await listed(local)
+        assert held and all(held)
+
+    async def test_a_broken_tab_still_claims_its_section(self, lab, local):
+        (lab["store"].folder("ABC001") / "tab.yaml").write_text("sectionId: sec_ABCX01\npaused: oops\n")
+        found = await listed(local)
+        for number in ("ABC001", "ABCX01"):
+            assert found[number]["sectionId"] is None and "same section" in found[number]["errors"][0]
+
+    async def test_opening_from_the_navigator(self, lab, local):
+        async def open_ticket(**body):
+            response = await local.post("/navigator/open", json=body)
+            assert response.status_code == 200, response.text
+            return response.json()
+
+        later = await open_ticket(existing="ABC003")
+        assert later["ticket"]["name"] == "Later" and later["tab"] is None
+        assert (lab["root"] / "work/ABC003_Later").is_dir(), "opening takes a ticket out of the backlog"
+        created = await open_ticket(workspace="Desk", new="fresh idea")
+        assert created["ticket"] == {"number": "ABC004", "name": "Fresh Idea", "icon": "🐚"} and created["tab"] is None
+        homes = [await open_ticket(workspace=name, home=True) for name in ("Desk", "Lab", "Desk", "Lab")]
+        assert [home["ticket"]["number"] for home in homes] == ["ABCA01", "ABCA02", "ABCA01", "ABCA02"]
+        assert homes[0]["ticket"]["name"] == "Desk Curation"
+
+        await local.post("/tabs/place", json={"tab": "ABC001", "to": "basket"})
+        back = await open_ticket(existing="ABC001")
+        assert back["tab"]["place"] == "active" and lab["store"].layout().active[-1] == "ABC001"
+        await local.post("/tabs/place", json={"tab": "ABC001", "to": "pinned"})
+        assert (await open_ticket(existing="ABC001"))["tab"]["place"] == "pinned", "a tab on the bar keeps its place"
+
+    async def test_after_a_ticket_is_created_no_answer_invites_to_create_it_again(self, lab, local, monkeypatch):
+        """The drive stalls between the creation and the reading for the answer."""
+        real = service_module.navigator.create
+        release = threading.Event()
+
+        def create_then_stall(*args):
+            ticket, held = real(*args), threading.Event()
+
+            def stall():
+                with model.disk_lock():
+                    held.set()
+                    release.wait(10)
+            threading.Thread(target=stall, daemon=True).start()
+            held.wait(5)
+            monkeypatch.setattr(model, "LOCK_TIMEOUT_SECONDS", 0.1)
+            return ticket
+        monkeypatch.setattr(service_module.navigator, "create", create_then_stall)
+        response = await local.post("/navigator/open", json={"workspace": "Desk", "new": "My Idea"})
+        release.set()
+        answer = response.json()
+        assert response.status_code == 200 and answer["ticket"]["number"] == "ABC004"
+        assert answer["ticket"]["name"] == "My Idea" and answer["tab"] is None and "couldn't be read again" in answer["errors"][0]
+        assert not re.search("nothing was changed|try again", str(answer), re.I), "it would be created twice"
+
+    @pytest.mark.skipif(os.name == "nt" or not hasattr(os, "geteuid") or os.geteuid() == 0, reason="needs file modes")
+    async def test_a_layout_that_can_not_be_read_hides_no_number(self, lab, local):
+        layout = lab["store"].root / "tabs.yaml"
+        layout.chmod(0)
+        try:
+            new = await local.post("/navigator/open", json={"workspace": "Desk", "new": "My Idea"})
+            tab = await local.post("/navigator/open", json={"existing": "ABC001"})
+            plain = await local.post("/navigator/open", json={"existing": "ABC003"})
+        finally:
+            layout.chmod(0o644)
+        assert new.status_code == 200 and new.json()["ticket"]["number"] == "ABC004" and new.json()["tab"] is None
+        assert plain.status_code == 200 and plain.json()["tab"] is None
+        assert tab.status_code == 409 and "ABC001" in tab.json()["error"], "its tab is there, so it isn't called absent"
+
+    @pytest.mark.parametrize("content", [b"", b"[]", '{"root_workspace_folders": ["@\u041b'.encode()[:-1]])
+    async def test_settings_broken_after_the_work_is_done_undo_nothing(self, lab, local, monkeypatch, content):
+        """A cloud drive can show a half-written file between the write and the answer."""
+        settings = get_duet_config_path() / "settings.json"
+        whole, real_create, real_show = settings.read_bytes(), service_module.navigator.create, TabStore.show
+        monkeypatch.setattr(service_module.navigator, "create",
+                            lambda *args: (real_create(*args), settings.write_bytes(content))[0])
+        new = await local.post("/navigator/open", json={"workspace": "Desk", "new": "My Idea"})
+        settings.write_bytes(whole)
+        assert new.status_code == 200 and new.json()["tab"] is None and new.json()["errors"]
+        assert (new.json()["ticket"]["number"], new.json()["ticket"]["name"]) == ("ABC004", "My Idea")
+
+        await local.post("/tabs/place", json={"tab": "ABC001", "to": "basket"})
+        monkeypatch.setattr(TabStore, "show",
+                            lambda self, number: (real_show(self, number), settings.write_bytes(content))[0])
+        back = await local.post("/navigator/open", json={"existing": "ABC001"})
+        settings.write_bytes(whole)
+        assert back.status_code == 200 and back.json()["tab"]["place"] == "active"
+        assert "couldn't be read again" in back.json()["tab"]["errors"][0]
+
+    async def test_the_page_of_a_ticket_whose_code_the_registry_does_not_know_yet(self, lab, local):
+        index = lab["root"] / "INDEX.md"
+        index.write_text(index.read_text().replace("ABC", "OTH"))
+        (lab["root"] / "work/ABC001_PlainThing").rename(lab["root"] / "work/OTH001_Fresh")
+        await local.post("/tabs/create", json={"ticket": "OTH001", "sectionId": "sec_oth"})
+        await local.post("/tabs/save-page", json={"ticket": "OTH001", "page": {"thread": "thr_new"}})
+        wait_until(lambda: get_tabs_service()._pages.pending("OTH001") is None)
+        assert read_page(lab["root"] / "work/OTH001_Fresh")[0] == {"thread": "thr_new"}
+
+    async def test_a_code_the_registry_does_not_know_yet(self, lab, local):
+        index = lab["root"] / "INDEX.md"
+        index.write_text(index.read_text().replace("ABC", "OTH"))
+        refused = await local.post("/navigator/open", json={"workspace": "Lab", "new": "fresh"})
+        assert refused.status_code == 409 and "Run `scan`" in refused.json()["error"], "a new ticket waits for the scan"
+        (lab["root"] / "backlog/ABC003_Later").rename(lab["root"] / "work/OTH001_Fresh")
+        opened = (await local.post("/navigator/open", json={"existing": "OTH001"})).json()
+        assert (opened["ticket"]["number"], opened["tab"], opened["errors"]) == ("OTH001", None, [])
+        created = await local.post("/tabs/create", json={"ticket": "OTH001", "sectionId": "sec_oth"})
+        assert created.status_code == 200 and created.json()["tab"]["name"] == "Fresh"
+
+    async def test_a_waiting_page_hides_the_old_file(self, lab, local, monkeypatch):
+        (lab["root"] / "work/ABC001_PlainThing" / PAGES_FILE).write_text("- file: [\n")
+        assert "invalid YAML" in (await listed(local))["ABC001"]["errors"][0]
+        monkeypatch.setattr(PageWriter, "_write", lambda *args: threading.Event().wait(1))
+        await local.post("/tabs/save-page", json={"ticket": "ABC001", "page": {"thread": "thr_new"}})
+        tab = (await listed(local))["ABC001"]
+        assert tab["page"] == {"thread": "thr_new"} and tab["errors"] == []
+
+    async def test_half_a_surrogate_pair_breaks_nothing(self, lab, local):
+        (lab["store"].folder("ABC001") / "tab.yaml").write_text('sectionId: sec_ABC001\ncolor: "\\uD800"\n')
+        index = lab["root"] / "archive/202612/ABC002_Done/INDEX.md"
+        index.write_text('---\nicon: "\\ud800"\n---\n')
+        found = await listed(local)
+        # The fast YAML parser calls the escape an error of this file, the plain one reads it.
+        assert len(found) == 3 and found["ABC001"]["color"] is None and found["ABCX01"]["errors"] == []
+
+    async def test_a_ticket_sent_back_to_the_backlog_returns_to_work_with_its_tab(self, lab, local):
+        await local.post("/tabs/place", json={"tab": "ABC001", "to": "basket"})
+        (lab["root"] / "work/ABC001_PlainThing").rename(lab["root"] / "backlog/ABC001_PlainThing")
+        response = await local.post("/navigator/open", json={"existing": "ABC001"})
+        assert response.json()["tab"]["shelf"] == "work" and response.json()["tab"]["place"] == "active"
+
+    async def test_a_ticket_that_can_not_be_taken_leaves_its_tab_in_the_basket(self, lab, local):
+        await local.post("/tabs/place", json={"tab": "ABC001", "to": "basket"})
+        (lab["root"] / "work/ABC001_PlainThing").rename(lab["root"] / "backlog/ABC001_PlainThing")
+        (lab["root"] / "backlog").chmod(0o555)
+        try:
+            response = await local.post("/navigator/open", json={"existing": "ABC001"})
+        finally:
+            (lab["root"] / "backlog").chmod(0o755)
+        assert response.status_code == 409 and lab["store"].layout().place("ABC001") == "basket"
+
+    async def test_board_and_code(self, lab, local):
+        board = (await local.post("/navigator/board", json={"workspace": "Desk"})).json()
+        assert (board["code"], board["owner"]["name"]) == ("ABC", "Lab")
+        assert [t["number"] for t in board["tickets"]] == ["ABC001", "ABCX01", "ABC003"]
+        refused = await local.post("/navigator/assign-code", json={"workspace": "Desk", "own": "XYZ"})
+        assert refused.status_code == 409 and "already has" in refused.json()["error"]
+
+    @pytest.mark.parametrize("body", [
+        {}, {"workspace": "Lab"}, {"existing": "ABC001", "workspace": "Lab"}, {"existing": 7},
+        {"workspace": "Lab", "new": "x", "home": True}, {"existing": "ABC001", "new": "x"}])
+    async def test_ambiguous_requests_to_open_are_refused(self, local, body):
+        assert (await local.post("/navigator/open", json=body)).status_code == 409
+
+    @pytest.mark.parametrize("headers, status", [
+        ({"origin": "https://evil.example"}, 403), ({"origin": "http://127.0.0.1:3000"}, 403), ({"origin": "null"}, 403),
+        ({"host": "evil.example"}, 403), ({"content-type": "text/plain"}, 400), ({}, 200)])
+    async def test_only_json_from_this_machine(self, local, headers, status):
+        content = '{"tab": "ABC001", "to": "pinned"}'
+        response = await local.post("/tabs/place", content=content, headers={"content-type": "application/json", **headers})
+        assert response.status_code == status
+
+    async def test_a_caller_from_the_network_is_refused(self, lab):
+        transport = ASGITransport(app=create_app(), client=("192.168.1.7", 5000))
+        async with AsyncClient(transport=transport, base_url="http://127.0.0.1") as client:
+            assert (await client.get("/tabs")).status_code == 403
+
+    @pytest.mark.parametrize("body", ["[]", "nope", '{"tab": "ABC001"}', '{"tab": "ABC001", "to": "active", "after": 1}'])
+    async def test_malformed_bodies(self, local, body):
+        response = await local.post("/tabs/place", content=body, headers={"content-type": "application/json"})
+        assert response.status_code == 400
+
+    async def test_no_agent_tool_knows_tabs(self):
+        from mcp_handler import mcp
+        assert not [tool.name for tool in await mcp.list_tools() if "tab" in tool.name or "navigator" in tool.name]
+
+
+class TestBringBack:
+    @pytest.fixture
+    def agent(self, lab):
+        from tests.test_agent_deploy import put
+        import json
+        ws = lab["root"] / "Helper"
+        put(ws / "INDEX.md", "---\nname: Helper\n---\n")
+        put(ws / "context.json", json.dumps({
+            "version": 4, "workspace_type": "agent", "agent": {
+                "name": "Helper", "workspace": "@Helper", "sysprompt": "@Helper/msg.md",
+                "boot-skill": {"path": "@Helper/task.md", "modules": []}}}))
+        put(ws / "msg.md", "---\nname: Helper\n---\nversion one\n")
+        put(ws / "task.md", "---\nname: task\ndescription: boot\n---\nBoot\n")
+        Scanner(lab["service"].db).scan()
+        lab["service"].deploy_instructions("@Helper", "ABC001")
+        lab["store"].place("ABC001", "basket")
+        return ws, lab["store"].folder("ABC001") / "Helper/.codex/duet-instructions.md"
+
+    def test_agents_are_current_before_the_tab_is_on_the_bar(self, lab, agent, monkeypatch):
+        ws, prompt = agent
+        (ws / "msg.md").write_text("---\nname: Helper\n---\nversion two\n")
+        lab["service"].deploy_instructions("@Helper")
+        assert "version one" in prompt.read_text(), "the Basket is skipped"
+        seen = []
+        real = TabStore.show
+        monkeypatch.setattr(TabStore, "show", lambda self, number: (seen.append(prompt.read_text()), real(self, number))[1])
+        assert get_tabs_service().bring_back("ABC001") == []
+        assert "version two" in seen[0] and lab["store"].layout().active[-1] == "ABC001"
+
+    def test_the_page_is_the_one_sent_while_the_agents_were_deployed(self, lab, agent, monkeypatch):
+        service, real = get_tabs_service(), OrientationService._deploy_to
+        service.save_page("ABC001", {"thread": "thr_old"})
+
+        def deploy(self, *args, **kwargs):
+            service.save_page("ABC001", {"thread": "thr_new"})
+            return real(self, *args, **kwargs)
+        monkeypatch.setattr(OrientationService, "_deploy_to", deploy)
+        tab = service.open_ticket(existing="ABC001")["tab"]
+        assert tab["place"] == "active" and tab["page"] == {"thread": "thr_new"}
+        wait_until(lambda: service._pages.pending("ABC001") is None)
+
+    def test_a_broken_agent_does_not_hold_the_tab_back(self, lab, agent):
+        ws, prompt = agent
+        (ws / "msg.md").write_text("---\nname: Helper\n---\n{{#open}} never closed\n")
+        errors = get_tabs_service().bring_back("ABC001")
+        assert len(errors) == 1 and "Mustache" in errors[0]
+        assert "ABC001" in lab["store"].layout().active
+
+    def test_an_unreadable_manifest_does_not_hold_the_tab_back(self, lab, agent):
+        ws, prompt = agent
+        (ws / "context.json").write_bytes(b"\xff")
+        errors = get_tabs_service().bring_back("ABC001")
+        assert len(errors) == 1 and "Helper" in errors[0], "the reason names the agent"
+        assert "ABC001" in lab["store"].layout().active
+
+    def test_a_deploy_of_every_tab_does_not_miss_a_first_install(self, lab, agent, monkeypatch):
+        """The agent has no folder in the tab until it has built, but its deploy already runs."""
+        ws, _ = agent
+        prompt = lab["store"].folder("ABC002") / "Helper/.codex/duet-instructions.md"
+        real, built, release = deploy_module.build_agent, threading.Event(), threading.Event()
+
+        def held(*args):
+            result = real(*args)
+            if not built.is_set():
+                built.set()
+                assert release.wait(10)
+            return result
+        monkeypatch.setattr(deploy_module, "build_agent", held)
+        first = threading.Thread(target=lab["service"].deploy_instructions, args=("@Helper", "ABC002"))
+        first.start()
+        assert built.wait(10) and not prompt.exists()
+        (ws / "msg.md").write_text("---\nname: Helper\n---\nversion two\n")
+        general = threading.Thread(target=lab["service"].deploy_instructions, args=("@Helper",))
+        general.start()
+        wait_until(lambda: "version two" in (ws / ".codex/duet-instructions.md").read_text()
+                   if (ws / ".codex/duet-instructions.md").exists() else False)
+        release.set()
+        first.join(10), general.join(10)
+        assert "version two" in prompt.read_text()
+
+    def test_a_slow_tab_does_not_hold_up_the_others(self, lab, agent, monkeypatch):
+        ws, _ = agent
+        for number in ("ABC002", "ABCX01"):
+            lab["service"].deploy_instructions("@Helper", number)
+        (ws / "msg.md").write_text("---\nname: Helper\n---\nversion two\n")
+        prompts = {n: lab["store"].folder(n) / "Helper/.codex/duet-instructions.md" for n in ("ABC002", "ABCX01")}
+        real, release = OrientationService._deploy_to, threading.Event()
+
+        def slow(self, folder, target=None, ticket=None, agent=None):
+            if ticket == "ABC002":
+                assert release.wait(10)
+            return real(self, folder, target, ticket, agent)
+        monkeypatch.setattr(OrientationService, "_deploy_to", slow)
+        worker = threading.Thread(target=lab["service"].deploy_instructions, args=("@Helper",))
+        worker.start()
+        try:
+            wait_until(lambda: "version two" in prompts["ABCX01"].read_text())
+            assert "version one" in prompts["ABC002"].read_text()
+        finally:
+            release.set()
+            worker.join(10)
+        assert "version two" in prompts["ABC002"].read_text()
+
+    def test_a_busy_tab_does_not_hold_up_the_others(self, lab, agent, monkeypatch):
+        ws, prompt = agent
+        lab["service"].deploy_instructions("@Helper", "ABC002")
+        (ws / "msg.md").write_text("---\nname: Helper\n---\nversion two\n")
+        monkeypatch.setattr(locks_module, "LOCK_TIMEOUT_SECONDS", 0.1)
+        held, release = threading.Event(), threading.Event()
+
+        def hold():
+            with deploy_lock("ABC001"):
+                held.set()
+                release.wait(10)
+        holder = threading.Thread(target=hold)
+        holder.start()
+        held.wait(5)
+        try:
+            with pytest.raises(AgentInstallError, match="ABC001.*still running"):
+                lab["service"].deploy_instructions("@Helper")
+        finally:
+            release.set()
+            holder.join()
+        assert "version two" in (lab["store"].folder("ABC002") / "Helper/.codex/duet-instructions.md").read_text()
+
+    def test_a_deploy_of_another_agent_concerns_nobody(self, lab, agent, monkeypatch):
+        """The tab is busy, but this agent was never in it, and the tab itself is already on the bar."""
+        monkeypatch.setattr(locks_module, "LOCK_TIMEOUT_SECONDS", 0.1)
+        held, release = threading.Event(), threading.Event()
+
+        def hold():
+            with deploy_lock("ABC002", "Other"):
+                held.set()
+                release.wait(10)
+        holder = threading.Thread(target=hold)
+        holder.start()
+        held.wait(5)
+        try:
+            assert lab["service"].deploy_instructions("@Helper")["status"] == "ok"
+            assert get_tabs_service().bring_back("ABC002") == []
+        finally:
+            release.set()
+            holder.join()
+        assert not (lab["store"].folder("ABC002") / "Helper").exists()
+
+    def test_a_workspace_that_stopped_being_the_agent_is_not_deployed_into_a_tab(self, lab, agent, monkeypatch):
+        ws, _ = agent
+        real = OrientationService._agent_folder
+
+        def swap(store, ticket, name):
+            (ws / "context.json").write_text('{"version": 4}')
+            return real(store, ticket, name)
+        monkeypatch.setattr(OrientationService, "_agent_folder", staticmethod(swap))
+        with pytest.raises(AgentDeployError, match="no longer holds this agent"):
+            lab["service"].deploy_instructions("@Helper", "ABC002")
+        assert not (lab["store"].folder("ABC002") / "Helper").exists()
+
+    def test_a_deploy_of_every_tab_does_not_miss_one_on_its_way_back(self, lab, agent):
+        """The general deploy waits for the tab and then finds it on the bar."""
+        ws, prompt = agent
+        done = threading.Event()
+
+        def general():
+            lab["service"].deploy_instructions("@Helper")
+            done.set()
+
+        with deploy_lock("ABC001"):
+            (ws / "msg.md").write_text("---\nname: Helper\n---\nversion two\n")
+            worker = threading.Thread(target=general)
+            worker.start()
+            assert not done.wait(0.5), "it waits for this tab"
+            lab["store"].show("ABC001")
+        worker.join(10)
+        assert done.is_set() and "version two" in prompt.read_text()

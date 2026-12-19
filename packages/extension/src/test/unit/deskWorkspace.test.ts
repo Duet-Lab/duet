@@ -322,6 +322,14 @@ describe('DUE063: the curation window is found on the workspace\'s own shelves o
         expect(await reader.findRoutine(DEV, WORKSPACE_CURATION)).toBeNull();
         expect((await reader.findRoutine(LAB, WORKSPACE_CURATION))?.number).toBe('DUEA01');
     });
+
+    it('DUE102: the button of DuetDev still opens the desk\'s window when DuetLab holds a Curator of the desk', async () => {
+        const deskCurator = '---\nticket-type: routine\nroutine-type: workspace-curation\nadditional-workspaces: ["@DuetDev"]\n---\n';
+        const mem = createMemFs({ [`${LAB}/work/DUEA02_DuetDevCuration/INDEX.md`]: deskCurator }, [DEV]);
+        const reader = new TicketReader(mem.fs);
+        expect(await reader.findRoutine(DEV, WORKSPACE_CURATION)).toBeNull();
+        expect(await reader.findRoutine(LAB, WORKSPACE_CURATION)).toBeNull();
+    });
 });
 
 describe('DUE063: the first folder counts only when it is the folder of a registered workspace', () => {

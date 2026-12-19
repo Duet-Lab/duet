@@ -1,6 +1,7 @@
 """Tests for scanner.py — strict v3 reader, multi-repo workspaces."""
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -9,7 +10,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from db import DatabaseManager
-from scanner import Scanner
+from scanner import IncompleteWalkError, Scanner, find_workspace_folders
 
 from tests.fixtures import ManifestBuilder
 
@@ -744,17 +745,103 @@ class TestTicketShelves:
         assert result["errors"] == []
         assert sorted(e.name for e in db.get_all_entities()) == ["Nested", "Root"]
 
-    @pytest.mark.parametrize("ticket_code", [None, "inherit"])
-    def test_folders_of_those_names_are_searched_where_no_tickets_are_owned(
-        self, db: DatabaseManager, tmp_path: Path, monkeypatch, ticket_code
+    @pytest.mark.parametrize("shelf", ["work", "backlog", "archive"])
+    @pytest.mark.parametrize("ticket_code", [None, "inherit", "ABC"])
+    def test_shelves_are_never_searched_whatever_the_ticket_code(
+        self, db: DatabaseManager, tmp_path: Path, monkeypatch, ticket_code, shelf
     ) -> None:
         root = self._tree(tmp_path, ticket_code)
-        inside = root / "work" / "Inner"
-        inside.mkdir()
-        ManifestBuilder.workspace(inside, "Inner")
+        ManifestBuilder.workspace(root / shelf / "Inner", "Inner")
         monkeypatch.setattr("scanner.get_root_workspace_folders", lambda: [str(root)])
 
         result = Scanner(db).scan()
 
+        assert result["errors"] == []
+        assert sorted(e.name for e in db.get_all_entities()) == ["Nested", "Root"]
+        assert find_workspace_folders() == [root, root / "Nested"]
+
+    def test_a_broken_manifest_does_not_open_the_shelves(
+        self, db: DatabaseManager, tmp_path: Path, monkeypatch
+    ) -> None:
+        root = self._tree(tmp_path, None)
+        broken = root / "Broken"
+        ManifestBuilder.workspace(broken / "work" / "Inner", "Inner")
+        ManifestBuilder.workspace(broken / "Below", "Below")
+        (broken / "context.json").write_text("{")
+        monkeypatch.setattr("scanner.get_root_workspace_folders", lambda: [str(root)])
+
+        result = Scanner(db).scan()
+
+        assert {e["reason_code"] for e in result["errors"]} == {"invalid_manifest"}
+        assert sorted(e.name for e in db.get_all_entities()) == ["Below", "Nested", "Root"]
+
+    def test_a_shelf_spelled_with_a_capital(self, db: DatabaseManager, tmp_path: Path, monkeypatch) -> None:
+        root = tmp_path / "Root"
+        ManifestBuilder.workspace(root, "Root", ticket_code="ABC")
+        ManifestBuilder.workspace(root / "Work" / "Inner", "Inner")
+        monkeypatch.setattr("scanner.get_root_workspace_folders", lambda: [str(root)])
+        # On a drive that ignores case new tickets go into this folder; elsewhere it is an ordinary one.
+        same = (root / "work").exists()
+
+        Scanner(db).scan()
+
+        assert ("Inner" in {e.name for e in db.get_all_entities()}) != same
+        assert (root / "Work" / "Inner" in find_workspace_folders()) != same
+
+    def test_folders_of_those_names_are_searched_in_a_plain_folder(
+        self, db: DatabaseManager, tmp_path: Path, monkeypatch
+    ) -> None:
+        root = self._tree(tmp_path, "ABC")
+        inside = root / "Plain" / "work" / "Inner"
+        ManifestBuilder.workspace(inside, "Inner")
+        monkeypatch.setattr("scanner.get_root_workspace_folders", lambda: [str(root)])
+
+        Scanner(db).scan()
+
         assert "Inner" in {e.name for e in db.get_all_entities()}
-        assert {e["reason_code"] for e in result["errors"]} == {"missing_workspace_name"}
+        assert inside in find_workspace_folders()
+
+
+class TestCompleteWalk:
+    """`find_workspace_folders` refuses where the scan passes over."""
+
+    def _root(self, tmp_path: Path, monkeypatch) -> Path:
+        root = tmp_path / "Root"
+        ManifestBuilder.workspace(root, "Root")
+        monkeypatch.setattr("scanner.get_root_workspace_folders", lambda: [str(root)])
+        return root
+
+    def test_a_missing_root_is_named(self, tmp_path: Path, monkeypatch) -> None:
+        root = self._root(tmp_path, monkeypatch)
+        gone = tmp_path / "Unmounted"
+        monkeypatch.setattr("scanner.get_root_workspace_folders", lambda: [str(root), str(gone)])
+        with pytest.raises(IncompleteWalkError) as caught:
+            find_workspace_folders()
+        assert caught.value.folder == gone
+
+    def test_an_empty_root_is_not_a_root_without_workspaces(
+        self, tmp_path: Path, monkeypatch
+    ) -> None:
+        empty = tmp_path / "MountPoint"
+        empty.mkdir()
+        monkeypatch.setattr("scanner.get_root_workspace_folders", lambda: [str(empty)])
+        with pytest.raises(IncompleteWalkError, match="MountPoint.*context.json"):
+            find_workspace_folders()
+
+    @pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0,
+                        reason="needs a user whom permissions stop")
+    def test_an_unreadable_folder_is_named_and_the_scan_stays_tolerant(
+        self, db: DatabaseManager, tmp_path: Path, monkeypatch
+    ) -> None:
+        root = self._root(tmp_path, monkeypatch)
+        closed = root / "Plain" / "Closed"
+        closed.mkdir(parents=True)
+        closed.chmod(0o000)
+        try:
+            with pytest.raises(IncompleteWalkError) as caught:
+                find_workspace_folders()
+            result = Scanner(db).scan()
+        finally:
+            closed.chmod(0o755)
+        assert caught.value.folder == closed
+        assert result["status"] == "completed"

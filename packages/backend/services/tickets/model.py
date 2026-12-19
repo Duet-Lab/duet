@@ -78,12 +78,15 @@ class TicketEnv:
 
     `workspaces` are the registered workspaces, `today` is the date in Duet's
     time zone, and `repos` is `DuetData/repos`, where the clones and the
-    tickets' worktrees live (None if it doesn't exist yet).
+    tickets' worktrees live (None if it doesn't exist yet). `scanned_codes` is
+    each workspace's `ticket-code` as the last scan read it, by name; None when
+    the caller doesn't say. The navigator compares it with the disk.
     """
 
     workspaces: list[WorkspaceRef]
     today: date
     repos: Path | None = None
+    scanned_codes: dict[str, str | None] | None = None
 
 
 @dataclass
@@ -443,21 +446,26 @@ def collect_affected():
         _affected.reset(token)
 
 
-def record(ticket: Ticket, repos: Path | None) -> None:
-    """Report a ticket the current operation resolved or changed, with its branches.
+def ticket_record(ticket: Ticket, repos: Path | None) -> dict:
+    """A ticket as data for a program, with its branches.
 
     `additional_workspaces` is the stored list, or None without one. A list that can't be
     read is None too: the ticket's card explains it, and a write that has
     already happened must not fail here.
     """
+    try:
+        additional = ticket.own_additional_workspaces()
+    except FieldError:
+        additional = None
+    return {"number": ticket.number, "name": ticket.name,
+            "shelf": ticket.shelf, "folder": str(ticket.folder),
+            "owner": str(ticket.owner) if ticket.owner else None,
+            "additional_workspaces": additional,
+            **record_fields(ticket.number, ticket.branches, repos)}
+
+
+def record(ticket: Ticket, repos: Path | None) -> None:
+    """Report a ticket the current operation resolved or changed (`ticket_record`)."""
     collected = _affected.get()
     if collected is not None:
-        try:
-            additional = ticket.own_additional_workspaces()
-        except FieldError:
-            additional = None
-        collected.append({"number": ticket.number, "name": ticket.name,
-                          "shelf": ticket.shelf, "folder": str(ticket.folder),
-                          "owner": str(ticket.owner) if ticket.owner else None,
-                          "additional_workspaces": additional,
-                          **record_fields(ticket.number, ticket.branches, repos)})
+        collected.append(ticket_record(ticket, repos))

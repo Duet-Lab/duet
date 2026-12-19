@@ -14,7 +14,7 @@ from db import DatabaseManager, Entity
 from fileio import atomic_write_json
 from description import read_workspace_description
 from scanner import Scanner, make_scan_result
-from services.manifest import read_manifest, read_reference_repos
+from services.manifest import MANIFEST_FILENAME, read_manifest, read_reference_repos
 
 
 # Minimum interval between scans (seconds)
@@ -81,7 +81,7 @@ class EntitiesService:
 
         return [self._entity_to_dict(e, path_lookup) for e in ordered]
 
-    def run_scan(self) -> dict:
+    def run_scan(self, force: bool = False) -> dict:
         """Run full hierarchy scan, one at a time. Blocking; run it in a worker thread.
 
         A call made while another scan runs waits for it. Then, if a scan that
@@ -91,14 +91,18 @@ class EntitiesService:
         "recent_scan"}; else it scans. A completed scan writes the cache files
         before the next scan can start, so they always describe the registry.
 
+        With `force`, the call always scans once its turn comes. It is for a
+        caller that has just changed a declaration and needs it in the registry.
+
         Returns scan statistics with `duration_ms` for a scan that ran.
         """
         requested_at = time.time()
         with self._scan_lock:
-            if self._last_result is not None and self._last_scan_started >= requested_at:
-                return {**self._last_result, "errors": list(self._last_result["errors"])}
-            if time.time() - self._last_scan_time < SCAN_DEBOUNCE_SECONDS:
-                return make_scan_result("skipped", reason="recent_scan")
+            if not force:
+                if self._last_result is not None and self._last_scan_started >= requested_at:
+                    return {**self._last_result, "errors": list(self._last_result["errors"])}
+                if time.time() - self._last_scan_time < SCAN_DEBOUNCE_SECONDS:
+                    return make_scan_result("skipped", reason="recent_scan")
 
             started = time.time()
             scanner = Scanner(self.db)
@@ -193,6 +197,8 @@ class EntitiesService:
         - `description` — the explicit description in INDEX.md frontmatter.
         - `ticket_code` — `ticket-code` as the last scan read it: a code,
           `"inherit"`, or `null`.
+        - `workspace_type` — `"ordinary"` or `"agent"`; `null` when the
+          declarations can't be read now, and then `manifest_error` says why.
         """
         absolute_path = None
         if path_lookup is not None:
@@ -203,10 +209,18 @@ class EntitiesService:
         git_repos: dict[str, str] | None = None
         ref_repos: dict[str, str] | None = None
         description: str | None = None
+        workspace_type: str | None = None
+        manifest_error: str | None = None
 
         if entity.type == "workspace" and absolute_path:
-            manifest = read_manifest(absolute_path)
-            if manifest:
+            errors: list[dict] = []
+            manifest = read_manifest(absolute_path, errors)
+            if manifest is None:
+                # The reader reports what stopped it last; a missing manifest it doesn't report.
+                manifest_error = (errors[-1]["description"] if errors
+                                  else f"{MANIFEST_FILENAME} is missing at {absolute_path}")
+            else:
+                workspace_type = "agent" if manifest.deploy_mode == "agent" else "ordinary"
                 if manifest.git_repos:
                     git_repos = dict(manifest.git_repos)
                 if manifest.reference_repos:
@@ -216,6 +230,7 @@ class EntitiesService:
             # Fallback path for workspaces whose absolute path didn't resolve —
             # reference_repos still comes from the raw helper for parity.
             ref_repos = read_reference_repos(absolute_path)
+            manifest_error = f"{entity.drive_path} is in none of the root workspace folders"
 
         return {
             "id": str(entity.id),
@@ -230,4 +245,6 @@ class EntitiesService:
             "git_repos": git_repos,
             "reference_repos": ref_repos,
             "ticket_code": entity.ticket_code,
+            "workspace_type": workspace_type,
+            "manifest_error": manifest_error,
         }

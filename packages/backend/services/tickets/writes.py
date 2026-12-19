@@ -5,10 +5,10 @@ is moved by a different path; a ticket without one is moved here, by
 `move_plain`, and the branch path reuses the checks and the move below.
 
 Failure contract: an error means nothing changed. Each operation validates
-everything first, writes `INDEX.md` atomically, and rolls back a folder move
-or creation if the write that follows it fails. The one exception is a failed
-rollback, and in that case the error message describes the exact state left
-on disk.
+everything first and writes `INDEX.md` atomically. A new ticket is put together
+under a temporary name and appears in one rename. A folder move is rolled back
+if the write that follows it fails. The one exception is a failed rollback, and
+in that case the error message describes the exact state left on disk.
 """
 
 from __future__ import annotations
@@ -16,11 +16,12 @@ from __future__ import annotations
 import os
 import re
 import shutil
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-from services.resolve_paths import TICKET_NUMBER_RE
+from services.resolve_paths import TICKET_NUMBER_RE, WorkspaceRef
 from services.tickets.frontmatter import ADDITIONAL_WORKSPACES, FieldError, Frontmatter
 from services.tickets.workspaces import WorkspaceDirectory, checked_workspaces
 from services.tickets.model import (
@@ -35,6 +36,7 @@ from services.tickets.model import (
     find_ticket,
     find_workspace,
     group_numbers,
+    load_owner,
     location_lines,
     parse_number,
     pluralize,
@@ -198,7 +200,7 @@ def require_editable(ticket: Ticket) -> None:
 # === Writing to disk ===
 
 
-def _write_index(path: Path, text: str) -> None:
+def write_index(path: Path, text: str) -> None:
     """Replace `INDEX.md` atomically, so a failed write never leaves a truncated file.
 
     Written as bytes so line endings go to disk exactly as they are in `text`.
@@ -217,7 +219,7 @@ def _write_index(path: Path, text: str) -> None:
 
 def write_frontmatter(ticket: Ticket) -> None:
     try:
-        _write_index(ticket.index_path, ticket.frontmatter.render())
+        write_index(ticket.index_path, ticket.frontmatter.render())
         if not ticket.has_index:
             ticket.has_index = ticket.created_index = True
     except OSError as error:
@@ -235,7 +237,7 @@ def move_folder_and_write(ticket: Ticket, target: Path) -> None:
     source = ticket.folder
     _move_folder(ticket, target)
     try:
-        _write_index(ticket.index_path, ticket.frontmatter.render())
+        write_index(ticket.index_path, ticket.frontmatter.render())
         if not ticket.has_index:
             ticket.has_index = ticket.created_index = True
     except OSError as error:
@@ -290,19 +292,71 @@ def frontmatter_block(frontmatter: Frontmatter, label: str) -> list[str]:
 # === new_ticket ===
 
 
+# A new ticket is put together in this folder on its shelf and then renamed. The
+# dot keeps it out of every list of tickets. One name per shelf is enough, since
+# tickets are created under `disk_lock`, and it lets the next call find and
+# remove what a crash left behind.
+DRAFT_FOLDER = ".duet-new-ticket"
+# All an interrupted creation can leave in it: `INDEX.md`, or the file `write_index` replaces it with.
+_DRAFT_FILES = (INDEX_FILENAME, INDEX_FILENAME + ".tmp")
+
+
+@dataclass
+class CreatedTicket:
+    """A ticket `create_ticket` has made, with what the answer says about it."""
+
+    ticket: Ticket
+    owner: TicketOwner
+    parent: Ticket | None
+    own_workspaces: list[str] | None
+    # The desk the ticket was requested through, or None.
+    inherited_by: str | None
+    description_note: str
+
+
 def new_ticket(env: TicketEnv, name: str, workspace: str = "", code: str = "",
                ticket_type: str = "project", parent: str = "", shelf: str = "work",
                description: str = "", icon: str = "",
                additional_workspaces: list[str] | str | None = None) -> str:
-    """Create a ticket: allocate its number, create its folder, write `INDEX.md`.
+    """Create a ticket and describe it. See `create_ticket`."""
+    created = create_ticket(env, name, workspace, code, ticket_type, parent, shelf,
+                            description, icon, additional_workspaces)
+    ticket, owner, own = created.ticket, created.owner, created.own_workspaces
+    record(ticket, env.repos)
+    summary = [f"{ticket.ticket_type.capitalize()} in {ticket.shelf} of {owner.name}."]
+    summary.append(f"Parent: {created.parent.title}." if created.parent else "No parent.")
+    if own is not None:
+        summary.append(f"Additional workspaces: {_describe_list(own)}.")
+    lines = [f"### Created {ticket.title}", "", *location_lines(ticket, env.repos), "",
+             " ".join(summary), ""]
+    if created.inherited_by:
+        lines += [f"{created.inherited_by} inherits the tickets of {owner.name}, so the ticket "
+                  f"was created there, under the code {owner.code}.", ""]
+    if note := _name_note(name, ticket.name):
+        lines += [f"{note[0].upper()}{note[1:]}.", ""]
+    if created.description_note:
+        lines += [created.description_note, ""]
+    lines += [*frontmatter_block(ticket.frontmatter, f"Frontmatter written to {INDEX_FILENAME}:"),
+              "", f"{INDEX_FILENAME} already has a title heading. Add your content below it; "
+              f"{_MANAGED_NOTE}."]
+    return "\n".join(lines)
+
+
+def create_ticket(env: TicketEnv, name: str, workspace: str = "", code: str = "",
+                  ticket_type: str = "project", parent: str = "", shelf: str = "work",
+                  description: str = "", icon: str = "",
+                  additional_workspaces: list[str] | str | None = None,
+                  routine_type: str = "") -> CreatedTicket:
+    """Create a ticket: allocate its number and publish its folder with `INDEX.md` in it.
 
     The ticket goes to the tickets workspace of `workspace` (or of the owner
     `code` or `parent` names). Children inherit context unless explicitly
     overridden. A parentless ticket created from a desk lists that desk.
+    `routine_type` is the class of a routine, written together with the rest.
 
     Not idempotent: every successful call creates a new ticket.
     """
-    registry, today = env.workspaces, env.today
+    registry = env.workspaces
     ticket_type = (ticket_type or "project").strip().lower()
     shelf = (shelf or "work").strip().lower()
     if ticket_type not in LETTER_BY_TICKET_TYPE:
@@ -314,6 +368,10 @@ def new_ticket(env: TicketEnv, name: str, workspace: str = "", code: str = "",
     slug = _slugify(name)
     description, description_note = _clean_description(description or "")
     icon = _one_line(icon or "")
+    routine_type = _clean_routine_type(routine_type)
+    if routine_type and ticket_type != "routine":
+        raise TicketError(f"a {ticket_type} can't have a `routine-type`: it names a "
+                          f"routine's class.")
     with disk_lock():
         if parent:
             parent_number = parse_number(parent)
@@ -341,74 +399,102 @@ def new_ticket(env: TicketEnv, name: str, workspace: str = "", code: str = "",
         own = (checked_workspaces(env, owner, additional_workspaces)
                if additional_workspaces is not None else None)
 
-        number = next_number(owner.code, ticket_type, [t.number for t in owner.tickets])
-        if number is None:
-            raise TicketError(f"no {ticket_type} numbers left for code {owner.code}. Numbers are "
-                              f"never reused, so the highest one in use decides.")
+        def compose(number: str) -> Ticket:
+            heading = f"# {number} — {humanize_name(slug)}" if slug else f"# {number}"
+            frontmatter = Frontmatter(present=True, body=f"\n{heading}\n")
+            frontmatter.lines = ["folder-type: ticket", f"ticket-type: {ticket_type}"]
+            if routine_type:
+                frontmatter.set("routine-type", routine_type)
+            if icon:
+                frontmatter.set("icon", icon)
+            if description:
+                frontmatter.set("description", description)
+            frontmatter.lines.append(f"opened: {env.today.isoformat()}")
+            if own is not None:
+                frontmatter.set(ADDITIONAL_WORKSPACES, own)
+            frontmatter.lines.append(
+                f"parent: {parent_ticket.number if parent_ticket else 'null'}")
+            folder = owner.folder / shelf / (f"{number}_{slug}" if slug else number)
+            return Ticket(number, slug, folder, shelf, frontmatter, owner=owner.folder)
 
-        folder = owner.folder / shelf / (f"{number}_{slug}" if slug else number)
-        heading = f"# {number} — {humanize_name(slug)}" if slug else f"# {number}"
-        frontmatter = Frontmatter(present=True, body=f"\n{heading}\n")
-        frontmatter.lines = ["folder-type: ticket", f"ticket-type: {ticket_type}"]
-        if icon:
-            frontmatter.set("icon", icon)
-        if description:
-            frontmatter.set("description", description)
-        frontmatter.lines.append(f"opened: {today.isoformat()}")
-        if own is not None:
-            frontmatter.set(ADDITIONAL_WORKSPACES, own)
-        frontmatter.lines.append(f"parent: {parent_ticket.number if parent_ticket else 'null'}")
-
-        _create_ticket_folder(folder, number, frontmatter)
-
-    created = Ticket(number, slug, folder, shelf, frontmatter, owner=owner.folder)
-    record(created, env.repos)
-    summary = [f"{ticket_type.capitalize()} in {shelf} of {owner.name}."]
-    summary.append(f"Parent: {parent_ticket.title}." if parent_ticket else "No parent.")
-    if own is not None:
-        summary.append(f"Additional workspaces: {_describe_list(own)}.")
-    lines = [f"### Created {created.title}", "", *location_lines(created, env.repos), "",
-             " ".join(summary), ""]
-    if inherited_by:
-        lines += [f"{inherited_by} inherits the tickets of {owner.name}, so the ticket was "
-                  f"created there, under the code {owner.code}.", ""]
-    if note := _name_note(name, slug):
-        lines += [f"{note[0].upper()}{note[1:]}.", ""]
-    if description_note:
-        lines += [description_note, ""]
-    lines += [*frontmatter_block(frontmatter, f"Frontmatter written to {INDEX_FILENAME}:"), "",
-              f"{INDEX_FILENAME} already has a title heading. Add your content below it; "
-              f"{_MANAGED_NOTE}."]
-    return "\n".join(lines)
+        ticket = compose(_free_number(owner, ticket_type))
+        while not _publish(ticket):
+            # Someone outside Duet has just made that folder: take the next number.
+            owner = load_owner(WorkspaceRef(owner.name, owner.folder), owner.code)
+            number = _free_number(owner, ticket_type)
+            if number == ticket.number:
+                raise TicketError(f"`{ticket.folder}` already exists, but it isn't a ticket "
+                                  f"folder. Nothing was changed. Ask the user what it is.")
+            ticket = compose(number)
+    return CreatedTicket(ticket, owner, parent_ticket, own, inherited_by, description_note)
 
 
-def _create_ticket_folder(folder: Path, number: str, frontmatter: Frontmatter) -> None:
-    """Create a ticket folder with its `INDEX.md`, or leave nothing behind."""
+def _free_number(owner: TicketOwner, ticket_type: str) -> str:
+    number = next_number(owner.code, ticket_type, [t.number for t in owner.tickets])
+    if number is None:
+        raise TicketError(f"no {ticket_type} numbers left for code {owner.code}. Numbers are "
+                          f"never reused, so the highest one in use decides.")
+    return number
+
+
+def _publish(ticket: Ticket) -> bool:
+    """Put a new ticket on its shelf whole, in one rename. Call under `disk_lock`.
+
+    Before the rename there is no ticket, after it there is one with its
+    `INDEX.md`. Returns False if the place is taken: a rename never replaces a
+    folder that has anything in it.
+    """
+    draft = ticket.folder.with_name(DRAFT_FOLDER)
     try:
-        folder.parent.mkdir(parents=True, exist_ok=True)
-        # Not exist_ok: never write into a folder someone else just created.
-        folder.mkdir()
-    except FileExistsError:
-        raise TicketError(f"`{folder}` was just created by someone else. Nothing was "
-                          f"changed. Try again to get the next number.") from None
+        # Only the shelf: if the workspace's own folder is gone, it has moved.
+        draft.parent.mkdir(exist_ok=True)
+        _remove_draft(draft)
+        draft.mkdir()
     except OSError as error:
-        raise TicketError(f"couldn't create `{folder}`: {error}. Nothing was changed. Try "
-                          f"again once the drive is available.") from error
+        raise _not_created(ticket, error) from error
     try:
-        _write_index(folder / INDEX_FILENAME, frontmatter.render())
+        write_index(draft / INDEX_FILENAME, ticket.frontmatter.render())
+        os.rename(draft, ticket.folder)
     except OSError as error:
-        try:
-            folder.rmdir()
-        except OSError as rollback_error:
-            raise TicketError(
-                f"{number} was left half-created. The folder `{folder}` exists, but its "
-                f"{INDEX_FILENAME} couldn't be written ({error}) and the folder couldn't be "
-                f"removed ({rollback_error}). Don't call `new_ticket` again for this ticket, "
-                f"or you'll get a second number: tell the user that {number} has no "
-                f"{INDEX_FILENAME}.") from error
-        raise TicketError(f"couldn't write `{folder / INDEX_FILENAME}`: {error}. The new "
-                          f"folder was removed, so nothing was changed and {number} is still "
-                          f"free. Try again once the drive is available.") from error
+        with suppress(OSError, TicketError):  # What stays is no ticket; the next call deals with it.
+            _remove_draft(draft)
+        if os.path.lexists(ticket.folder):
+            return False
+        raise _not_created(ticket, error) from error
+    return True
+
+
+def _remove_draft(draft: Path) -> None:
+    """Remove the draft folder of an interrupted creation, if there is one.
+
+    Only files a creation writes are deleted. With anything else in it, nothing
+    is: someone has put it there.
+
+    Raises:
+        TicketError: there is something else in the folder.
+        OSError: it can't be read or removed.
+    """
+    if not os.path.lexists(draft):
+        return
+    if draft.is_symlink() or not draft.is_dir():
+        strange = ["it isn't a folder"]
+    else:
+        with os.scandir(draft) as entries:
+            strange = sorted(f"`{entry.name}`" for entry in entries
+                             if entry.name not in _DRAFT_FILES
+                             or not entry.is_file(follow_symlinks=False))
+    if strange:
+        raise TicketError(f"Duet puts new tickets together in `{draft}`, but there is something "
+                          f"it didn't create: {', '.join(strange)}. Nothing was changed. Ask the "
+                          f"user to move it elsewhere, then try again.")
+    for name in _DRAFT_FILES:
+        (draft / name).unlink(missing_ok=True)
+    draft.rmdir()
+
+
+def _not_created(ticket: Ticket, error: OSError) -> TicketError:
+    return TicketError(f"couldn't create `{ticket.folder}`: {error}. Nothing was changed and "
+                       f"{ticket.number} is still free. Try again once the drive is available.")
 
 
 # === move_ticket ===

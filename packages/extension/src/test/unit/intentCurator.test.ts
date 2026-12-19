@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { WORKSPACE_CURATION, INDEX_HEAD_BYTES, TicketReader, parseTicketFrontmatter, pickRoutine } from '../../core/intents/tickets';
+import { WORKSPACE_CURATION, INDEX_HEAD_BYTES, Shelf, TicketReader, parseTicketFrontmatter, pickRoutine } from '../../core/intents/tickets';
 import { createMemFs } from './helpers/memFs';
 import { buildBinTree, findBinNode, isContainer, ticketKey } from '../../core/intents/binTree';
 
@@ -20,19 +20,20 @@ describe('DUE019: curator selection', () => {
         expect(parseTicketFrontmatter(header('"Routine" # note', "'WORKSPACE-CURATION'")))
             .toMatchObject({ ticketType: 'routine', routineType: 'workspace-curation' });
         expect((await reader.findRoutine(B, WORKSPACE_CURATION))?.number).toBe('DUEA01');
-        const all = await reader.readShelves(B);
-        expect(pickRoutine(all.reverse(), WORKSPACE_CURATION)?.number).toBe('DUEA01');
-        expect(pickRoutine(all, 'other')?.number).toBe('DUEA00');
+        expect((await reader.findRoutine(B, 'other'))?.number).toBe('DUEA00');
         expect(await reader.isRoutineAt(`${B}/work/DUE001_Curator`, WORKSPACE_CURATION)).toBe(false);
     });
 
-    it('two routines of one class are an error naming both, not a silent choice of the lower number', async () => {
-        const mem = createMemFs({
-            [`${B}/work/DUEA02_Second/INDEX.md`]: header(),
-            [`${B}/backlog/DUEA01_First/INDEX.md`]: header()
+    it('of several routines takes the first by number in work, whatever the order of the folders', () => {
+        const ticket = (number: string, shelf: Shelf) => ({
+            number, shelf, folder: `${number}_Curation`, name: 'Curation', path: `${B}/${shelf}/${number}_Curation`,
+            ticketType: 'routine', routineType: WORKSPACE_CURATION, parent: null, icon: '', additionalWorkspaces: null
         });
-        await expect(new TicketReader(mem.fs).findRoutine(B, WORKSPACE_CURATION)).rejects
-            .toThrow(/несколько рутин класса workspace-curation: DUEA01 .*, DUEA02 /);
+        const all = [ticket('DUEA04', 'work'), ticket('DUEA01', 'backlog'), ticket('DUEA03', 'work'), ticket('DUEA02', 'backlog')];
+        expect(pickRoutine(all, WORKSPACE_CURATION)?.number).toBe('DUEA03');
+        expect(pickRoutine([...all].reverse(), WORKSPACE_CURATION)?.number).toBe('DUEA03');
+        expect(pickRoutine(all.filter(t => t.shelf === 'backlog').reverse(), WORKSPACE_CURATION)?.number).toBe('DUEA01');
+        expect(pickRoutine([], WORKSPACE_CURATION)).toBeNull();
     });
 
     it('missing shelves and missing INDEX are confirmed absence, not an error', async () => {
@@ -78,6 +79,72 @@ describe('DUE019: curator selection', () => {
         await mem.fs.writeFile(file, header('routine', 'other'), 'utf8');
         expect(await reader.findRoutine(B, WORKSPACE_CURATION)).toBeNull();
         expect(await reader.isRoutineAt(`${B}/work/DUEA01_First`, WORKSPACE_CURATION)).toBe(false);
+    });
+});
+
+describe('DUE102: the Curator of a business and the Curators of its desks on the same shelves', () => {
+    const curator = (...fields: string[]) => ['---', 'ticket-type: routine', 'routine-type: workspace-curation', ...fields, '---', ''].join('\n');
+    const desk = curator('additional-workspaces:', '  - "@Desk"');
+
+    it('the desk\'s Curator is passed over, even with a lower number or alone in work', async () => {
+        const own = `${B}/backlog/DUEA02_LabCuration`;
+        const desks = `${B}/work/DUEA01_DeskCuration`;
+        const mem = createMemFs({ [`${desks}/INDEX.md`]: desk, [`${own}/INDEX.md`]: curator() });
+        const reader = new TicketReader(mem.fs);
+        expect((await reader.findRoutine(B, WORKSPACE_CURATION))?.path).toBe(own);
+        expect(await reader.isRoutineAt(own, WORKSPACE_CURATION)).toBe(true);
+        expect(await reader.isRoutineAt(desks, WORKSPACE_CURATION)).toBe(false);
+    });
+
+    it('a project is not a Curator, even when its header calls it a routine', async () => {
+        const project = `${B}/work/DUE001_Project`;
+        const mem = createMemFs({ [`${project}/INDEX.md`]: curator(), [`${B}/work/DUEA01_LabCuration/INDEX.md`]: curator() });
+        const reader = new TicketReader(mem.fs);
+        expect((await reader.findRoutine(B, WORKSPACE_CURATION))?.number).toBe('DUEA01');
+        expect(await reader.isRoutineAt(project, WORKSPACE_CURATION)).toBe(false);
+    });
+
+    it('with only the desk\'s Curator the business has none', async () => {
+        const mem = createMemFs({ [`${B}/work/DUEA01_DeskCuration/INDEX.md`]: desk });
+        expect(await new TicketReader(mem.fs).findRoutine(B, WORKSPACE_CURATION)).toBeNull();
+    });
+
+    it('an empty list is the same as an absent one', async () => {
+        const mem = createMemFs({ [`${B}/work/DUEA01_LabCuration/INDEX.md`]: curator('additional-workspaces: []') });
+        const reader = new TicketReader(mem.fs);
+        expect((await reader.findRoutine(B, WORKSPACE_CURATION))?.number).toBe('DUEA01');
+        expect(await reader.isRoutineAt(`${B}/work/DUEA01_LabCuration`, WORKSPACE_CURATION)).toBe(true);
+    });
+
+    it('only the routine\'s own list counts, not the one inherited from its parent', async () => {
+        const routine = `${B}/work/DUEA01_LabCuration`;
+        const mem = createMemFs({
+            [`${B}/work/DUEX01_Program/INDEX.md`]: '---\nticket-type: program\nadditional-workspaces: ["@Desk"]\n---\n',
+            [`${routine}/INDEX.md`]: curator('parent: DUEX01')
+        });
+        const reader = new TicketReader(mem.fs);
+        expect((await reader.additionalWorkspaces(B, routine)).addresses).toEqual(['@Desk']);
+        expect((await reader.findRoutine(B, WORKSPACE_CURATION))?.path).toBe(routine);
+        expect(await reader.isRoutineAt(routine, WORKSPACE_CURATION)).toBe(true);
+    });
+
+    it('a damaged list is an error naming the file, neither an own Curator nor the absence of one', async () => {
+        const damaged = `${B}/work/DUEA02_Curation`;
+        const mem = createMemFs({
+            [`${B}/work/DUEA01_LabCuration/INDEX.md`]: curator(),
+            [`${damaged}/INDEX.md`]: curator('additional-workspaces: "@Desk"')
+        });
+        const reader = new TicketReader(mem.fs);
+        await expect(reader.findRoutine(B, WORKSPACE_CURATION)).rejects.toThrow(`${damaged}/INDEX.md: поле additional-workspaces`);
+        await expect(reader.isRoutineAt(damaged, WORKSPACE_CURATION)).rejects.toThrow(`${damaged}/INDEX.md: поле additional-workspaces`);
+    });
+
+    it('a damaged list of any other ticket doesn\'t keep the Curator from opening', async () => {
+        const mem = createMemFs({
+            [`${B}/work/DUEA01_LabCuration/INDEX.md`]: curator(),
+            [`${B}/work/DUE001_Task/INDEX.md`]: '---\nticket-type: project\nadditional-workspaces: "@Desk"\n---\n'
+        });
+        expect((await new TicketReader(mem.fs).findRoutine(B, WORKSPACE_CURATION))?.number).toBe('DUEA01');
     });
 });
 

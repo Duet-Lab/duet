@@ -1,4 +1,4 @@
-"""`workspace_tree` lists the registry, the same records `GET /workspaces` returns."""
+"""`workspace_tree` lists the registry: the records of `GET /workspaces` without the navigator's fields."""
 
 import asyncio
 
@@ -41,7 +41,9 @@ async def test_mcp_keeps_tree_data_and_rest_contract(client, db, duet_data_build
     response = await client.get("/workspaces")
     assert response.status_code == 200
     expected = response.json()["workspaces"]
-    assert workspace_tree() == expected
+    for_agents = [{key: value for key, value in item.items()
+                   if key not in ("workspace_type", "manifest_error")} for item in expected]
+    assert workspace_tree() == for_agents
     assert [item["name"] for item in expected] == ["Root", "Desk", "Lab"]
     root_item, desk, lab = expected
     assert lab["parent_id"] == root_item["id"] and desk["parent_id"] == lab["id"]
@@ -52,10 +54,11 @@ async def test_mcp_keeps_tree_data_and_rest_contract(client, db, duet_data_build
     assert (lab["ticket_code"], desk["ticket_code"], root_item["ticket_code"]) == (
         "LAB", "inherit", None)
     assert set(lab) == {"id", "type", "name", "icon", "path", "absolute_path", "parent_id",
-                        "meta", "description", "git_repos", "reference_repos", "ticket_code"}
+                        "meta", "description", "git_repos", "reference_repos", "ticket_code",
+                        "workspace_type", "manifest_error"}
 
     _, structured = await mcp.call_tool("workspace_tree", {})
-    assert structured == {"result": expected}
+    assert structured == {"result": for_agents}
 
 
 @pytest.mark.asyncio

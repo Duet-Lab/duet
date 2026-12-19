@@ -314,7 +314,7 @@ class TestAddWorktree:
     def test_failed_write_removes_what_was_created(self, world: World, monkeypatch) -> None:
         def refuse(path, text):
             raise OSError("disk full")
-        monkeypatch.setattr(writes, "_write_index", refuse)
+        monkeypatch.setattr(writes, "write_index", refuse)
         before = snapshot(world)
         text = world.error("add_worktree", ticket=NUMBER, repo="Duet", branch=BRANCH)
         assert "disk full" in text and "removed again" in text
@@ -587,18 +587,18 @@ class TestCloseWithBranch:
             self, world: World, monkeypatch) -> None:
         world.ok("add_worktree", ticket=NUMBER, repo="Duet", branch=BRANCH)
         tip = sh(world.worktree("Duet"), "rev-parse", "HEAD")
-        real = writes._write_index
+        real = writes.write_index
 
         def refuse(path, text):
             raise OSError("disk full")
-        monkeypatch.setattr(writes, "_write_index", refuse)
+        monkeypatch.setattr(writes, "write_index", refuse)
         text = world.error("move_ticket", ticket=NUMBER, to="archive")
         assert "disk full" in text and f"recreate the branch at `{tip[:12]}`" in text
         assert not world.worktree("Duet").exists()
         assert world.frontmatter().get_list("git-branch-repos") == ["Duet"]
         assert world.ticket().parts[-2] == "work"
         # The agent puts the repo back with git and retries.
-        monkeypatch.setattr(writes, "_write_index", real)
+        monkeypatch.setattr(writes, "write_index", real)
         sh(world.clone("Duet"), "worktree", "add", "-q", "-b", BRANCH,
            str(world.worktree("Duet")), tip)
         world.ok("move_ticket", ticket=NUMBER, to="archive")

@@ -229,12 +229,12 @@ export class TicketReader {
     }
 
     /**
-     * The workspace's routine of a class, e.g. `findRoutine(path, WORKSPACE_CURATION)`;
+     * The workspace's own routine of a class, e.g. `findRoutine(path, WORKSPACE_CURATION)`;
      * null when it has none. Only the workspace's own shelves are searched,
      * never those of the workspace it inherits tickets from: the curation of
-     * a desk is not that of its tickets workspace. A workspace has one routine of each
-     * class: two are an error that names both. The search cannot silently
-     * treat unreadable shelves or headers as "no routine".
+     * a desk is not that of its tickets workspace. Routines of desks on the same
+     * shelves are skipped, see `isOwnRoutine`; `pickRoutine` chooses among the rest.
+     * The search cannot silently treat unreadable shelves or headers as "no routine".
      */
     async findRoutine(workspacePath: string, routineType: string): Promise<TicketInfo | null> {
         const places = (await Promise.all(SHELVES.map(async shelf =>
@@ -247,7 +247,8 @@ export class TicketReader {
             const front = await this.checkedFrontmatter(path.join(place.path, 'INDEX.md'));
             return {
                 ...place, number: parsed.number, name: spaceIntentName(parsed.rest), ...front,
-                ticketType: ticketTypeOfNumber(parsed.number) ?? front.ticketType
+                // As for the Backend, a plain number is a project whatever its header says.
+                ticketType: ticketTypeOfNumber(parsed.number) ?? 'project'
             };
         }));
         return pickRoutine(tickets, routineType);
@@ -271,11 +272,13 @@ export class TicketReader {
         }
     }
 
-    /** Revalidate the criterion on the resolved folder before opening it. */
+    /** Recheck on the resolved folder, before opening it, the rule `pickRoutine` selects by. */
     async isRoutineAt(ticketPath: string, routineType: string): Promise<boolean> {
         const front = await this.checkedFrontmatter(path.join(ticketPath, 'INDEX.md'));
         const number = parseTicketFolderName(path.basename(ticketPath))?.number;
-        return isRoutine({ ...front, ticketType: (number && ticketTypeOfNumber(number)) ?? front.ticketType }, routineType);
+        return isOwnRoutine({
+            ...front, path: ticketPath, ticketType: number ? ticketTypeOfNumber(number) ?? 'project' : front.ticketType
+        }, routineType);
     }
 
     private async checkedFrontmatter(indexPath: string): Promise<TicketFrontmatter> {
@@ -472,23 +475,34 @@ export function ticketTypeOfNumber(number: string): string | null {
 /** `routine-type` of the routine that curates a workspace; its chat is the workspace's Curator. */
 export const WORKSPACE_CURATION = 'workspace-curation';
 
-export function isRoutine(ticket: Pick<TicketFrontmatter, 'ticketType' | 'routineType'>, routineType: string): boolean {
-    return ticket.ticketType === 'routine' && ticket.routineType === routineType;
+/** What the choice of a routine looks at: the ticket's type and its own `additional-workspaces`. */
+type RoutineFields = Pick<TicketFrontmatter, 'ticketType' | 'routineType' | 'additionalWorkspaces' | 'additionalWorkspacesError'>;
+
+/**
+ * Whether the ticket is a routine of the class that belongs to the owner of the
+ * shelves itself: its own `additional-workspaces` is empty or absent. One that
+ * lists a desk there is the desk's. A list inherited through `parent` doesn't count.
+ *
+ * @throws when the field of such a routine is damaged: whose routine it is, is then unknown
+ */
+function isOwnRoutine(ticket: RoutineFields & Pick<TicketInfo, 'path'>, routineType: string): boolean {
+    if (ticket.ticketType !== 'routine' || ticket.routineType !== routineType) {
+        return false;
+    }
+    if (ticket.additionalWorkspacesError) {
+        throw new Error(`Не удалось проверить Куратора: ${path.join(ticket.path, 'INDEX.md')}: ${ticket.additionalWorkspacesError}`);
+    }
+    return !ticket.additionalWorkspaces?.length;
 }
 
 /**
- * The one routine of a class among the tickets, or null. Two routines of one
- * class are refused with both named, in number order, rather than one being
- * chosen silently.
+ * The owner's own routine of a class among the tickets, or null. Of several, the
+ * first by number in `work/`; with none there, the first by number in `backlog/`.
  */
-export function pickRoutine(tickets: readonly TicketInfo[], routineType: string): TicketInfo | null {
-    const found = tickets.filter(ticket => isRoutine(ticket, routineType))
+export function pickRoutine(tickets: readonly (TicketInfo & RoutineFields)[], routineType: string): TicketInfo | null {
+    const found = tickets.filter(ticket => isOwnRoutine(ticket, routineType))
         .sort((a, b) => a.number < b.number ? -1 : a.number > b.number ? 1 : 0);
-    if (found.length > 1) {
-        const names = found.map(ticket => `${ticket.number} ${ticket.name}`).join(', ');
-        throw new Error(`У воркспейса несколько рутин класса ${routineType}: ${names}. Должна быть одна — оставьте одну и повторите.`);
-    }
-    return found[0] ?? null;
+    return found.find(ticket => ticket.shelf === 'work') ?? found[0] ?? null;
 }
 
 /** Reject with a timeout error when `promise` has not settled within `ms` milliseconds. */

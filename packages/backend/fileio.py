@@ -1,6 +1,7 @@
 """File I/O utilities for Duet backend."""
 
 import json
+import os
 from pathlib import Path
 
 
@@ -39,3 +40,19 @@ def atomic_write_json(path: Path, data: dict | list) -> None:
     Convenience wrapper over atomic_write with JSON serialization.
     """
     atomic_write(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+
+
+def replace_file(path: Path, content: str) -> None:
+    """Replace a file in one step: a reader sees the old file or the new one, never neither.
+
+    Unlike `atomic_write`, it never creates a missing folder: when the folder is
+    gone, it has moved, and a new one in its place would be a second copy.
+    Text is written as given, without translating line endings.
+    """
+    temp = path.with_name(f".{path.name}.tmp")
+    try:
+        temp.write_bytes(content.encode("utf-8"))
+        os.replace(temp, path)
+    except OSError:
+        temp.unlink(missing_ok=True)
+        raise

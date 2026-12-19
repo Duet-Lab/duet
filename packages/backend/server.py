@@ -16,13 +16,16 @@ import argparse
 import asyncio
 import faulthandler
 import functools
+import json
 import logging
 import signal
 import sys
 import time
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import anyio
 import uvicorn
@@ -30,7 +33,7 @@ from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.types import ASGIApp, Receive, Scope, Send
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 from starlette.routing import Mount, Route
 
 from config import (
@@ -42,6 +45,7 @@ from config import (
     get_root_workspace_folders,
     get_version,
 )
+from services import navigator
 from services.agent_templates import AgentDeployError
 from db import DatabaseManager
 from watcher import ManifestWatcher
@@ -49,13 +53,15 @@ from mcp_handler import (
     get_duet_data_path_str,
     get_entities_service,
     get_orientation_service,
+    get_tabs_service,
     init_services,
     mcp,
     set_scan_runner,
 )
 from services.entities import EntitiesService
 from services.tickets import ACTIONS as TICKET_ACTIONS, TicketError
-from services.tickets.model import parse_number
+from services.tabs.store import TabError
+from services.tickets.model import TicketStorageError, parse_number
 from services.orientation import OrientationService
 
 
@@ -201,8 +207,9 @@ async def deploy_instructions_handler(request: Request) -> JSONResponse:
     Request body: {"workspace_path": "/path"}: a workspace folder itself,
     absolute or as an alpha path. Legacy declarations or a compiled agent
     are installed into its Drive folder, and an agent also into its folders in the
-    intents of this machine. Optional "focus_tab", a ticket number, limits an agent's
-    deploy to its folder in that intent. Agent errors return 422 (build) or 500 (install).
+    tabs on the bar. With the optional "ticket", the number of a tab, an agent goes
+    only into its folder in that tab, created if needed, and the response has its
+    "path". Agent errors return 422 (build) or 500 (install).
 
     Response: {status, mode, notes, deployed: {...}, warnings: [...], errors: [...]}; `errors`
     lists the symlinks in the workspace folder that the deploy refused to follow.
@@ -222,18 +229,28 @@ async def deploy_instructions_handler(request: Request) -> JSONResponse:
             status_code=400,
         )
 
-    focus_tab = body.get("focus_tab")
-    if focus_tab is not None:
+    if "focus_tab" in body:
+        # An old plugin would start the thread in a folder that gets no instructions.
+        return JSONResponse(
+            {"error": "'focus_tab' is no longer supported. Update the Duet Shell plugin, "
+                      "which sends 'ticket' and starts threads in the returned 'path'",
+             "code": "BAD_REQUEST"},
+            status_code=400,
+        )
+    ticket = body.get("ticket")
+    if ticket is not None:
         try:
-            focus_tab = parse_number(focus_tab)
+            ticket = parse_number(ticket)
         except (TicketError, AttributeError):
             return JSONResponse(
-                {"error": "'focus_tab' must be a ticket number", "code": "BAD_REQUEST"},
+                {"error": "'ticket' must be a ticket number", "code": "BAD_REQUEST"},
                 status_code=400,
             )
 
     try:
-        result = get_orientation_service().deploy_instructions(workspace_path, focus_tab)
+        # Off the event loop: a deploy reads cloud drives and may wait for another one.
+        result = await anyio.to_thread.run_sync(
+            get_orientation_service().deploy_instructions, workspace_path, ticket)
     except AgentDeployError as e:
         return JSONResponse({"error": str(e), "code": e.code}, status_code=e.status)
     except ConfigError as e:
@@ -279,6 +296,116 @@ async def tickets_handler(request: Request) -> JSONResponse:
     result = await anyio.to_thread.run_sync(work)
     return JSONResponse(
         {"text": result.text, "is_error": result.is_error, "tickets": result.tickets})
+
+
+# === Focus tabs, for the shell on this machine ===
+
+_LOOPBACK = ("127.0.0.1", "::1", "localhost")
+
+
+def _not_local(request: Request) -> str | None:
+    """Why a request doesn't come from a program on this machine, or None if it does.
+
+    A page in a browser here also reaches this port. It always sends its origin,
+    and a page that points its own domain at 127.0.0.1 sends that domain as the host.
+    """
+    if request.client is None or request.client.host not in _LOOPBACK:
+        return "only this machine can use it"
+    if request.url.hostname not in _LOOPBACK:
+        return "unexpected Host header"
+    origin = request.headers.get("origin")
+    if origin is not None and urlsplit(origin).netloc != request.url.netloc:
+        return "web pages can't use it"
+    return None
+
+
+def _local_json(work: Callable[..., dict], required: tuple[str, ...] = (), optional: tuple[str, ...] = (),
+                threads: int | None = None):
+    """A handler that takes JSON from this machine and passes its fields to `work`, in a worker thread.
+
+    `threads` gives the route worker threads of its own. The shared ones can all
+    be waiting for a stalled drive, and moving a tab must not wait with them;
+    nor may a poll of the tabs take all the shared ones.
+
+    Refusals are `{error, code}`: 403 for a caller from elsewhere, 400 for a
+    malformed body, 409 when the request can't be carried out, 503 when the
+    ticket folders can't be read in time.
+    """
+    limiter = anyio.CapacityLimiter(threads) if threads else None
+
+    async def handler(request: Request) -> JSONResponse:
+        def refuse(status: int, code: str, error: object) -> JSONResponse:
+            return JSONResponse({"error": str(error), "code": code}, status_code=status)
+
+        if reason := _not_local(request):
+            return refuse(403, "FORBIDDEN", f"{request.url.path}: {reason}")
+        body = {}
+        if request.method == "POST":
+            if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "application/json":
+                return refuse(400, "BAD_REQUEST", "Content-Type must be application/json")
+            try:
+                body = await request.json()
+            except ValueError:
+                body = None
+            if not isinstance(body, dict):
+                return refuse(400, "BAD_REQUEST", "Body must be a JSON object")
+            missing = [name for name in required if name not in body]
+            unknown = [name for name in body if name not in (*required, *optional)]
+            if missing or unknown:
+                return refuse(400, "BAD_REQUEST", f"missing {missing[0]!r}" if missing else f"unknown {unknown[0]!r}")
+        try:
+            answer = await anyio.to_thread.run_sync(functools.partial(work, **body), limiter=limiter)
+            # ASCII with escapes: half of a surrogate pair in one hand-edited file must not
+            # break the answer about all the others.
+            return Response(json.dumps(answer), media_type="application/json")
+        except TicketStorageError as error:
+            return refuse(503, "UNAVAILABLE", error)
+        except (TabError, TicketError) as error:
+            return refuse(409, "REFUSED", error)
+    return handler
+
+
+def _text(value: object) -> str:
+    if not isinstance(value, str):
+        raise TabError("expected text")
+    return value
+
+
+def _tab_routes() -> list[Route]:
+    """Routes for the shell's plugin. They are not MCP tools: agents work with tickets, not tabs."""
+    def list_tabs() -> dict:
+        return get_tabs_service().tabs()
+
+    def create(ticket, sectionId) -> dict:
+        return get_tabs_service().create(ticket, sectionId)
+
+    def place(**fields) -> dict:
+        return get_tabs_service().place(**fields)
+
+    def save_page(ticket, page) -> dict:
+        return get_tabs_service().save_page(ticket, page)
+
+    def board(workspace) -> dict:
+        return navigator.board(get_orientation_service().ticket_env(), _text(workspace))
+
+    def assign_code(workspace, own="", inherit="") -> dict:
+        return navigator.assign_code(get_orientation_service().ticket_env, get_entities_service(),
+                                     _text(workspace), _text(own), _text(inherit))
+
+    def open_ticket(**fields) -> dict:
+        return get_tabs_service().open_ticket(**fields)
+
+    return [
+        Route("/navigator/board", _local_json(board, ("workspace",)), methods=["POST"]),
+        Route("/navigator/assign-code", _local_json(assign_code, ("workspace",), ("own", "inherit")),
+              methods=["POST"]),
+        Route("/navigator/open", _local_json(open_ticket, (), ("existing", "workspace", "new", "home")),
+              methods=["POST"]),
+        Route("/tabs", _local_json(list_tabs, threads=4), methods=["GET"]),
+        Route("/tabs/create", _local_json(create, ("ticket", "sectionId")), methods=["POST"]),
+        Route("/tabs/place", _local_json(place, ("tab", "to"), ("before",), threads=4), methods=["POST"]),
+        Route("/tabs/save-page", _local_json(save_page, ("ticket", "page"), threads=4), methods=["POST"]),
+    ]
 
 
 # === Application Setup ===
@@ -401,6 +528,7 @@ def create_app() -> Starlette:
         Route("/scan", scan_handler, methods=["POST"]),
         Route("/deploy-instructions", deploy_instructions_handler, methods=["POST"]),
         Route("/tickets/{action}", tickets_handler, methods=["POST"]),
+        *_tab_routes(),
         # Mount MCP at /mcp (streamable HTTP transport)
         Mount("/mcp", app=mcp_app),
     ]

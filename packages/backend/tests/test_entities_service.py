@@ -5,6 +5,7 @@ Besides the registry fields, every `/workspaces` record carries:
 - `reference_repos` — name→URL map; `null` when absent.
 - `description` — explicit description from INDEX.md frontmatter.
 - `ticket_code` — `ticket-code` as the scan read it, or `null`.
+- `workspace_type` — `ordinary` or `agent`; `null` with `manifest_error` when unreadable.
 """
 
 from __future__ import annotations
@@ -152,6 +153,42 @@ class TestContextsCanonicalOrder:
         workspaces = EntitiesService(db).get_workspaces()
         roots = [c["name"] for c in workspaces if c["parent_id"] is None]
         assert roots == ["Альфа", "БАЗА"]
+
+
+class TestWorkspaceType:
+    def _records(self, service: EntitiesService) -> dict[str, dict]:
+        return {w["name"]: w for w in service.get_workspaces()}
+
+    def test_type_comes_from_the_manifest_and_a_broken_one_is_explained(
+        self, tmp_path: Path, db: DatabaseManager, monkeypatch
+    ) -> None:
+        builder = DuetDataBuilder(tmp_path)
+        builder.add_root_workspace("Root")
+        builder.build(monkeypatch)
+        root = builder.get_root_workspace_path(0)
+        ManifestBuilder.workspace(root / "Bot", "Bot", workspace_type="agent",
+                                  agent={"name": "Bot", "workspace": "@Bot"})
+        for name in ("Lab", "Binary", "Gone"):
+            ManifestBuilder.workspace(root / name, name)
+        Scanner(db).scan()
+        service = EntitiesService(db)
+
+        records = self._records(service)
+        assert {n: r["workspace_type"] for n, r in records.items()} == {
+            "Root": "ordinary", "Bot": "agent", "Lab": "ordinary", "Binary": "ordinary",
+            "Gone": "ordinary"}
+        assert {r["manifest_error"] for r in records.values()} == {None}
+
+        # One unreadable manifest costs its own record the type, never the whole list.
+        (root / "Lab" / "context.json").write_text("{")
+        (root / "Binary" / "context.json").write_bytes(b"\xff\xfe")
+        (root / "Gone" / "context.json").unlink()
+        records = self._records(service)
+        assert records["Root"]["workspace_type"] == "ordinary"
+        for name, reason in (("Lab", "Invalid JSON"), ("Binary", "Cannot read"),
+                             ("Gone", "missing")):
+            assert records[name]["workspace_type"] is None
+            assert reason in records[name]["manifest_error"]
 
 
 class TestWorkspacesIncludeDescription:

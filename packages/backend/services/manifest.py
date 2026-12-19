@@ -14,17 +14,22 @@ A workspace is a folder with `context.json`. Its declarations live in two files:
   nearest ancestor that has a code of its own), or absent (no tickets).
 
 `name`, `icon` and `ticket_code` are no longer read from `context.json`.
-Backend never writes either file.
+Backend never writes `context.json`. In `INDEX.md` it writes one thing: the
+`ticket-code` line of a workspace that has none, when the person assigns a code
+(`services/navigator.py`). `read_index_header` and `with_ticket_code` serve that.
 """
 
 from __future__ import annotations
 
+import io
 import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from description import read_frontmatter
+import yaml
+
+from description import frontmatter_block, read_frontmatter
 
 
 MANIFEST_FILENAME = "context.json"
@@ -36,6 +41,10 @@ TICKET_CODE_RE = re.compile(r"[A-Z]{3}")
 # `ticket-code: inherit`: the workspace's tickets are those of its nearest
 # ancestor with a code of its own.
 INHERIT = "inherit"
+TICKET_CODE_FIELD = "ticket-code"
+# Codes that can't be assigned: a code names a folder in DuetData, and Windows
+# can't create folders with these names.
+RESERVED_TICKET_CODES = frozenset({"CON", "PRN", "AUX", "NUL"})
 
 
 @dataclass
@@ -113,7 +122,7 @@ def read_manifest(
         text = manifest_path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return None
-    except OSError as e:
+    except (OSError, UnicodeError) as e:
         if errors is not None:
             errors.append({
                 "path": str(manifest_path),
@@ -422,6 +431,83 @@ def _read_index_fields(
         ticket_code = None
 
     return name, icon or None, ticket_code
+
+
+@dataclass(frozen=True)
+class IndexHeader:
+    """An `INDEX.md` read for editing: its exact text and what its frontmatter says."""
+
+    text: str
+    fields: dict
+    # Top-level keys written more than once. YAML keeps only the last value.
+    repeated: frozenset[str]
+
+
+def read_index_header(folder: Path) -> IndexHeader | None:
+    """Read the `INDEX.md` of a workspace without changing a byte of it.
+
+    Unlike `read_manifest`, it tells a header without a field from a header
+    that can't be trusted.
+
+    Returns:
+        The header, or None when there is no `INDEX.md` or it has no frontmatter.
+
+    Raises:
+        OSError: the file can't be read.
+        ValueError: not UTF-8, an unclosed frontmatter, invalid YAML, or not a mapping.
+    """
+    try:
+        # Bytes, because `read_text` would translate CRLF to LF.
+        text = (folder / INDEX_FILENAME).read_bytes().decode("utf-8")
+    except FileNotFoundError:
+        return None
+    return _parse_index_header(text)
+
+
+def _parse_index_header(text: str) -> IndexHeader | None:
+    # With the line endings `read_frontmatter` gets from `read_text`, so that both
+    # see the same header: a file may separate its lines with a bare CR.
+    translated = io.StringIO(text, newline=None).read()
+    block = frontmatter_block(translated)
+    if block is None:
+        if re.match(r"\ufeff?---[ \t]*(?:\n|\Z)", translated):
+            raise ValueError("the frontmatter is not closed")
+        return None
+    try:
+        node = yaml.compose(block, Loader=yaml.SafeLoader)
+        fields = yaml.safe_load(block)
+    except yaml.YAMLError as error:
+        raise ValueError(f"invalid YAML: {error}") from error
+    if node is None:
+        return IndexHeader(text, {}, frozenset())
+    if not isinstance(fields, dict):
+        raise ValueError("the frontmatter is not a mapping of fields")
+    keys = [key.value for key, _ in node.value if isinstance(key, yaml.ScalarNode)]
+    return IndexHeader(text, fields, frozenset(k for k in keys if keys.count(k) > 1))
+
+
+def with_ticket_code(header: IndexHeader, value: str) -> str:
+    """The text of an `INDEX.md` with one line added: `ticket-code: "<value>"`.
+
+    The line goes last in the frontmatter, in the file's own line ending; every
+    other byte stays. The value is quoted, or YAML would read `YES` and `OFF`
+    as booleans.
+
+    Raises:
+        ValueError: the frontmatter is written in a form where one more line
+            doesn't add a field, such as `{name: Lab}`, or its lines end in a bare CR.
+    """
+    block = frontmatter_block(header.text)
+    if block is None:
+        raise ValueError("a field can't be added to frontmatter with such line endings")
+    start = header.text.index("\n") + 1
+    end = start + len(block)
+    newline = "\r\n" if header.text[:start].endswith("\r\n") else "\n"
+    text = f'{header.text[:end]}{TICKET_CODE_FIELD}: "{value}"{newline}{header.text[end:]}'
+    written = _parse_index_header(text)
+    if written is None or written.fields != {**header.fields, TICKET_CODE_FIELD: value}:
+        raise ValueError("a field can't be added to frontmatter written this way")
+    return text
 
 
 def read_reference_repos(folder: Path | str | None) -> dict[str, str] | None:

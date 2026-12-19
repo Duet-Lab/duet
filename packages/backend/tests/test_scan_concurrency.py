@@ -182,6 +182,32 @@ class TestSerializedScans:
         assert all(r["entities_count"] == len(EXPECTED) for r in waiting)
 
 
+class TestForcedScan:
+    def test_force_passes_the_debounce(self, db: DatabaseManager, roots: list[Path]) -> None:
+        service = EntitiesService(db)
+        assert service.run_scan()["status"] == "completed"
+        ManifestBuilder.workspace(roots[0] / "Three", "Alpha Three")
+        assert service.run_scan()["status"] == "skipped"
+        assert service.run_scan(force=True)["status"] == "completed"
+        assert "Alpha Three" in names(db)
+
+    def test_force_waits_for_a_running_scan_and_then_scans_itself(
+        self, db: DatabaseManager, roots: list[Path], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        slow_walk(monkeypatch, 0.05)
+        service = EntitiesService(db)
+        running = threading.Thread(target=service.run_scan)
+        running.start()
+        while not service._scan_lock.locked():
+            time.sleep(0.001)
+        time.sleep(0.1)  # The running scan is past the first folders by now.
+        (roots[0] / "INDEX.md").write_text(
+            "---\nname: Alpha\nticket-code: ALP\n---\n", encoding="utf-8")
+        service.run_scan(force=True)
+        running.join()
+        assert db.find_by_name("Alpha").ticket_code == "ALP"
+
+
 class TestScanCache:
     def test_every_completed_scan_writes_the_cache(
         self, db: DatabaseManager, roots: list[Path], tmp_path: Path

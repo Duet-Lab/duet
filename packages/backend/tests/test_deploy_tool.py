@@ -2,9 +2,8 @@
 
 `OrientationService.deploy_instructions` resolves alpha paths before it picks the
 workspace, so the HTTP endpoint and the `deploy_instructions` MCP tool, which both
-call it, accept absolute paths and alpha paths alike. The tool is a synchronous
-wrapper: FastMCP calls it on the event loop, as the HTTP handler calls the
-service, so deploys never run at the same time.
+call it, accept absolute paths and alpha paths alike. Both run it in a worker
+thread; deploys into one place take turns (`services/tabs/locks.py`).
 """
 
 from __future__ import annotations
@@ -21,6 +20,7 @@ from httpx import AsyncClient
 from mcp_handler import init_services, mcp
 from scanner import Scanner
 from services.entities import EntitiesService
+from services import orientation
 from services.orientation import OrientationService
 from tests.fixtures import ManifestBuilder
 
@@ -127,32 +127,34 @@ class TestEntries:
         assert result.content[0].text.startswith(text)
         assert not (lab["proj"] / ".claude").exists()
 
-    async def test_tool_and_http_deploys_run_one_at_a_time(
+    async def test_deploys_take_turns_and_the_server_keeps_answering(
         self, lab: dict, client: AsyncClient, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         service = lab["service"]
         init_services(service, EntitiesService(service.db), time.time())
-        lock = threading.Lock()
-        running = 0
-        peak = 0
+        guard, running, peaks = threading.Lock(), {}, {}
+        started, release = threading.Event(), threading.Event()
 
-        def slow_deploy(path: str, focus_tab: str | None = None) -> dict:
-            nonlocal running, peak
-            with lock:
-                running += 1
-                peak = max(peak, running)
-            time.sleep(0.05)
-            with lock:
-                running -= 1
-            return {"status": "unknown", "reason": "not_a_workspace_folder"}
+        def slow_deploy(folder: Path, target: Path | None = None, ticket: str | None = None) -> dict:
+            with guard:
+                running[folder] = running.get(folder, 0) + 1
+                peaks[folder] = max(peaks.get(folder, 0), running[folder])
+            started.set()
+            assert release.wait(10)
+            with guard:
+                running[folder] -= 1
+            return {"mode": "legacy", "notes": [], "deployed": {}, "warnings": [], "errors": []}
 
-        monkeypatch.setattr(service, "deploy_instructions", slow_deploy)
-        await asyncio.gather(
+        monkeypatch.setattr(service, "_deploy_to", slow_deploy)
+        deploys = asyncio.gather(
             mcp.call_tool("deploy_instructions", {"workspace_path": "@Proj"}),
             client.post("/deploy-instructions", json={"workspace_path": "@Proj"}),
-            mcp.call_tool("deploy_instructions", {"workspace_path": "@Root"}),
         )
-        assert peak == 1
+        assert await asyncio.to_thread(started.wait, 10)
+        assert (await asyncio.wait_for(client.get("/health"), 5)).status_code == 200
+        release.set()
+        await deploys
+        assert peaks == {lab["proj"]: 1}
 
 
 @pytest.mark.asyncio
@@ -205,8 +207,8 @@ async def test_ordinary_workspace_cannot_install_an_agent(lab, client):
 
 
 @pytest.mark.asyncio
-class TestIntentFolders:
-    """An agent lives in its workspace and in `intents/bb/int_<ticket>/<agent>` of this machine."""
+class TestTabs:
+    """An agent lives in its workspace and in `intents/bb/<code>/<ticket>/<agent>` of this machine."""
 
     @pytest.fixture
     def agent(self, lab, duet_data_builder):
@@ -220,10 +222,12 @@ class TestIntentFolders:
         put(ws / "msg.md", "---\nname: Proj\n---\nversion one\n")
         put(ws / "task.md", "---\nname: task\ndescription: boot\n---\nBoot\n")
         intents = duet_data_builder.get_repos_path().parent / "intents" / "bb"
-        for tab in ("int_ABCX01", "int_ABCX02"):
-            (intents / tab / "Proj").mkdir(parents=True)
-        (intents / "int_ABCX01" / "Other").mkdir()
-        put(intents / "ABCX01 Tab.yaml", "ticket: ABCX01")
+        for number in ("ABCX01", "ABCX02", "ABCX03"):
+            put(intents / "ABC" / number / "tab.yaml", f"sectionId: sec_{number}")
+            (intents / "ABC" / number / "Proj").mkdir()
+        (intents / "ABC/ABCX01/Other").mkdir()
+        (intents / "int_ABCX01/Proj").mkdir(parents=True)
+        put(intents / "tabs.yaml", "pinned: [ABCX01]\nactive: [ABCX02]\n")
         init_services(lab["service"], EntitiesService(lab["service"].db), time.time())
 
         def prompt(folder: Path) -> str | None:
@@ -234,36 +238,38 @@ class TestIntentFolders:
             return file.read_text().split("\n# Intent Tab\n")[0].rstrip().rsplit("\n", 1)[-1]
         return ws, intents, prompt
 
-    async def test_agent_deploy_reaches_every_folder(self, agent, client):
+    async def test_agent_deploy_reaches_the_tabs_on_the_bar(self, agent, client):
         ws, intents, prompt = agent
-        folders = [ws, intents / "int_ABCX01/Proj", intents / "int_ABCX02/Proj"]
+        folders = [ws, intents / "ABC/ABCX01/Proj", intents / "ABC/ABCX02/Proj"]
         for version in ("version one", "version two"):
             (ws / "msg.md").write_text(f"---\nname: Proj\n---\n{version}\n")
             response = await client.post("/deploy-instructions", json={"workspace_path": "@Proj"})
             assert response.status_code == 200
             assert [prompt(f) for f in folders] == [version] * 3
-        assert list((intents / "int_ABCX01/Other").iterdir()) == []
+        assert list((intents / "ABC/ABCX01/Other").iterdir()) == []
+        assert prompt(intents / "ABC/ABCX03/Proj") is None, "a tab in the Basket is updated when it comes back"
+        assert list((intents / "int_ABCX01/Proj").iterdir()) == []
         assert not any(p.is_symlink() for p in intents.rglob("*"))
 
-    async def test_focus_tab_touches_one_folder(self, agent, client):
+    async def test_a_ticket_limits_the_deploy_to_its_tab(self, agent, client):
         ws, intents, prompt = agent
         response = await client.post("/deploy-instructions",
-                                     json={"workspace_path": "@Proj", "focus_tab": "@abcx02"})
+                                     json={"workspace_path": "@Proj", "ticket": "@abcx02"})
         assert response.status_code == 200
-        assert prompt(intents / "int_ABCX02/Proj") == "version one"
-        assert prompt(ws) is None and prompt(intents / "int_ABCX01/Proj") is None
+        assert prompt(intents / "ABC/ABCX02/Proj") == "version one"
+        assert prompt(ws) is None and prompt(intents / "ABC/ABCX01/Proj") is None
 
     CLIENT_FILES = (".claude/agents/Proj.md", ".codex/duet-instructions.md", ".agents/agents/Proj/agent.md")
 
     async def test_each_intent_gets_the_section_of_its_ticket(self, agent, lab, client):
         ws, intents, _ = agent
-        tabs = {ticket: intents / f"int_{ticket}/Proj" for ticket in ("ABCX01", "ABCX02")}
+        tabs = {ticket: intents / f"ABC/{ticket}/Proj" for ticket in ("ABCX01", "ABCX02")}
         (intents / "int_notes/Proj").mkdir(parents=True)
 
         def texts(folder: Path) -> list[str]:
             return [(folder / name).read_text() for name in self.CLIENT_FILES]
 
-        for body in ({}, {"focus_tab": "ABCX01"}):
+        for body in ({}, {"ticket": "ABCX01"}):
             response = await client.post("/deploy-instructions", json={"workspace_path": "@Proj", **body})
             assert response.status_code == 200
             for ticket, folder in tabs.items():
@@ -276,8 +282,8 @@ class TestIntentFolders:
 
     async def test_the_section_follows_the_ticket_and_unchanged_files_stay(self, agent, client, monkeypatch):
         _, intents, _ = agent
-        body = {"workspace_path": "@Proj", "focus_tab": "ABCX01"}
-        files = [intents / "int_ABCX01/Proj" / name for name in self.CLIENT_FILES]
+        body = {"workspace_path": "@Proj", "ticket": "ABCX01"}
+        files = [intents / "ABC/ABCX01/Proj" / name for name in self.CLIENT_FILES]
         monkeypatch.setattr(OrientationService, "tab_context", lambda self, number: f"context of {number}")
         await client.post("/deploy-instructions", json=body)
         before = [f.stat().st_mtime_ns for f in files]
@@ -289,8 +295,8 @@ class TestIntentFolders:
 
     async def test_an_unknown_ticket_is_reported_in_the_section(self, agent, client):
         _, intents, _ = agent
-        await client.post("/deploy-instructions", json={"workspace_path": "@Proj", "focus_tab": "ABCX01"})
-        text = (intents / "int_ABCX01/Proj/.claude/agents/Proj.md").read_text()
+        await client.post("/deploy-instructions", json={"workspace_path": "@Proj", "ticket": "ABCX01"})
+        text = (intents / "ABC/ABCX01/Proj/.claude/agents/Proj.md").read_text()
         assert "**Errors:**" in text and "ABCX01" in text
 
     async def test_unreadable_shelves_stop_only_the_intents(self, agent, client, monkeypatch):
@@ -301,24 +307,24 @@ class TestIntentFolders:
             raise TicketStorageError("private data")
 
         monkeypatch.setattr(OrientationService, "tab_context", unavailable)
-        for body in ({"focus_tab": "ABCX01"}, {}):
+        for body in ({"ticket": "ABCX01"}, {}):
             response = await client.post("/deploy-instructions", json={"workspace_path": "@Proj", **body})
             assert response.status_code == 500
             assert "ticket shelves" in response.json()["error"] and "private data" not in response.json()["error"]
-            assert prompt(intents / "int_ABCX01/Proj") is None
+            assert prompt(intents / "ABC/ABCX01/Proj") is None
         assert prompt(ws) == "version one"
 
-    async def test_focus_tab_refusals(self, agent, lab, client):
+    async def test_ticket_refusals(self, agent, lab, client):
         ws, intents, _ = agent
         async def post(**body):
             response = await client.post("/deploy-instructions", json={"workspace_path": "@Proj", **body})
             return response.status_code, response.json()["error"]
-        status, error = await post(focus_tab="ABCX09")
-        assert status == 422 and "no folder in ABCX09" in error
-        assert not (intents / "int_ABCX09").exists()
+        status, error = await post(ticket="ABCX09")
+        assert status == 422 and "ABCX09 has no tab" in error
+        assert not (intents / "ABC/ABCX09").exists()
         for bad in ("", "nope", 7):
-            assert (await post(focus_tab=bad))[0] == 400
-        status, error = await post(workspace_path="@Root", focus_tab="ABCX01")
+            assert (await post(ticket=bad))[0] == 400
+        status, error = await post(workspace_path="@Root", ticket="ABCX01")
         assert status == 422 and "only an agent" in error
 
     async def test_broken_template_changes_nothing(self, agent, client):
@@ -326,20 +332,67 @@ class TestIntentFolders:
         body = {"workspace_path": "@Proj"}
         await client.post("/deploy-instructions", json=body)
         (ws / "msg.md").write_text("---\nname: Proj\n---\n{{#open}} never closed\n")
-        for extra in ({}, {"focus_tab": "ABCX01"}):
+        for extra in ({}, {"ticket": "ABCX01"}):
             response = await client.post("/deploy-instructions", json={**body, **extra})
             assert response.status_code == 422 and "Mustache" in response.json()["error"]
-        assert prompt(intents / "int_ABCX01/Proj") == "version one"
+        assert prompt(intents / "ABC/ABCX01/Proj") == "version one"
 
     async def test_one_bad_folder_does_not_hold_back_the_others(self, agent, client, tmp_path):
         ws, intents, prompt = agent
         (tmp_path / "elsewhere").mkdir()
-        (intents / "int_ABCX01/Proj/.claude").symlink_to(tmp_path / "elsewhere")
+        (intents / "ABC/ABCX01/Proj/.claude").symlink_to(tmp_path / "elsewhere")
         response = await client.post("/deploy-instructions", json={"workspace_path": "@Proj"})
-        assert response.status_code == 500 and "int_ABCX01" in response.json()["error"]
-        assert prompt(ws) == prompt(intents / "int_ABCX02/Proj") == "version one"
+        assert response.status_code == 500 and "ABCX01" in response.json()["error"]
+        assert prompt(ws) == prompt(intents / "ABC/ABCX02/Proj") == "version one"
         assert list((tmp_path / "elsewhere").iterdir()) == []
 
-    async def test_tool_has_no_focus_tab(self):
+    async def test_a_new_agent_gets_its_folder_only_when_it_builds(self, agent, client):
+        ws, intents, prompt = agent
+        folder = intents / "ABC/ABCX03/Proj"
+        folder.rmdir()
+        good = (ws / "msg.md").read_text()
+        body = {"workspace_path": "@Proj", "ticket": "ABCX03"}
+        (ws / "msg.md").write_text("---\nname: Proj\n---\n{{#open}} never closed\n")
+        assert (await client.post("/deploy-instructions", json=body)).status_code == 422
+        assert not folder.exists()
+        (ws / "msg.md").write_text(good)
+        response = await client.post("/deploy-instructions", json=body)
+        assert response.json()["path"] == str(folder) and prompt(folder) == "version one"
+
+    async def test_the_old_field_is_refused_before_anything_is_written(self, agent, client):
+        _, intents, prompt = agent
+        response = await client.post("/deploy-instructions", json={"workspace_path": "@Proj", "focus_tab": "ABCX01"})
+        assert response.status_code == 400 and "Update the Duet Shell plugin" in response.json()["error"]
+        assert prompt(intents / "ABC/ABCX01/Proj") is None
+
+    async def test_a_waiting_deploy_reads_the_sources_after_its_turn_comes(self, agent, lab, client, monkeypatch):
+        ws, intents, prompt = agent
+        body = {"workspace_path": "@Proj", "ticket": "ABCX01"}
+        real, inside, release = orientation._deploy_instructions, threading.Event(), threading.Event()
+        calls = []
+
+        def held(*args):
+            calls.append(None)
+            if len(calls) > 1:
+                return real(*args)
+            result = real(*args)  # The first deploy has read "version one" and still holds the lock.
+            inside.set()
+            assert release.wait(10)
+            return result
+
+        monkeypatch.setattr(orientation, "_deploy_instructions", held)
+        first = asyncio.create_task(client.post("/deploy-instructions", json=body))
+        assert await asyncio.to_thread(inside.wait, 10)
+        second = asyncio.create_task(client.post("/deploy-instructions", json=body))
+        await asyncio.sleep(0.1)
+        assert len(calls) == 1, "deploys into one tab take turns"
+        other = await client.post("/deploy-instructions", json={**body, "ticket": "ABCX02"})
+        assert other.status_code == 200, "another tab doesn't wait"
+        (ws / "msg.md").write_text("---\nname: Proj\n---\nversion two\n")
+        release.set()
+        assert {(await first).status_code, (await second).status_code} == {200}
+        assert prompt(intents / "ABC/ABCX01/Proj") == "version two"
+
+    async def test_tool_has_no_ticket(self):
         tool = next(t for t in await mcp.list_tools() if t.name == "deploy_instructions")
         assert list(tool.inputSchema["properties"]) == ["workspace_path"]

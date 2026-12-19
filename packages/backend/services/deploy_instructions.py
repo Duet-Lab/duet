@@ -46,7 +46,6 @@ import shutil
 import stat
 import tempfile
 import unicodedata
-from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from pathlib import Path
@@ -146,16 +145,15 @@ def deploy_instructions(
     manifest: Manifest,
     repos_path: Path | None,
     workspace_folders: dict[str, str],
-    targets: dict[Path, str | None] | None = None,
-    tab_section: Callable[[str], str] | None = None,
+    target: Path | None = None,
+    section: str | None = None,
 ) -> dict:
-    """Deploy all instruction components for one workspace. Idempotent.
+    """Deploy all instruction components for one workspace into one folder. Idempotent.
 
-    An agent is built once and installed into each of `targets`, by default its
-    own workspace folder. `targets` maps a folder to the focus ticket of its
-    intent: there the prompt ends with what `tab_section` returns for the ticket.
-    The agent's own folder has no ticket (None) and gets the prompt alone.
-    Other workspaces are always their own target.
+    An agent goes into `target`, by default its own workspace folder. In a tab,
+    the target is the agent's folder there, created if needed, and the prompt ends
+    with `section`, the text about the tab's ticket. Other workspaces are always
+    their own target. The caller holds the target's deploy lock (`tabs/locks.py`).
 
     Returns ``{mode, notes, deployed, warnings, errors}`` on success.
     ``errors`` lists the symlinks the deploy refused to follow. An invalid
@@ -165,8 +163,9 @@ def deploy_instructions(
     # describe an edit that this deploy misses, so it must not become the version.
     versions = read_versions(workspace_folder, manifest.name)
     if manifest.deploy_mode == "agent":
-        return _deploy_agent(targets or {workspace_folder: None}, tab_section, manifest, repos_path,
-                             workspace_folders, versions)
+        return _deploy_agent(target or workspace_folder, section, manifest, repos_path, workspace_folders, versions)
+    if target is not None:
+        raise AgentDeployError(f"@{manifest.name}", "only an agent can be deployed into a tab")
 
     warnings: list[str] = []
     errors: list[str] = []
@@ -199,27 +198,7 @@ class _InstallFailures(list):
         raise AgentInstallError(self.ref, f"installation may be partial: {reason}")
 
 
-_INTENT_FOLDER_RE = re.compile(r"int_(?P<ticket>[A-Z]{3}(?:\d{3}|[A-Z]\d{2}))", re.ASCII)
-
-
-def intent_folders(intents: Path, agent: str) -> dict[Path, str]:
-    """The folders an agent has in the intents of this machine, `int_<ticket>/<agent>`,
-    each with its ticket number.
-
-    The folder itself says that the agent is used there, so there is no list to
-    fall out of step with the disk.
-    """
-    try:
-        tabs = sorted(intents.iterdir())
-    except FileNotFoundError:
-        return {}
-    found = ((tab / agent, _INTENT_FOLDER_RE.fullmatch(tab.name)) for tab in tabs)
-    return {folder: match["ticket"] for folder, match in found
-            if match and folder.is_dir() and not folder.is_symlink()}
-
-
-def _deploy_agent(targets: dict[Path, str | None], tab_section: Callable[[str], str] | None,
-                  manifest: Manifest, repos_path: Path | None,
+def _deploy_agent(target: Path, section: str | None, manifest: Manifest, repos_path: Path | None,
                   workspace_folders: dict[str, str], versions: Versions) -> dict:
     ref = f"@{manifest.name}/context.json"
     try:
@@ -236,22 +215,17 @@ def _deploy_agent(targets: dict[Path, str | None], tab_section: Callable[[str], 
                 raise AgentDeployError(build.prompt_ref, f"expected prompt name {manifest.name!r}, got {prompt.name!r}")
             warnings: list[str] = []
             servers = _valid_servers(manifest.mcp_servers, warnings)
-            reports: list[dict] = []
-            failed: list[str] = []
-            # One folder that can't be written must not leave the others behind.
-            for target, ticket in targets.items():
-                try:
-                    final = prompt
-                    if ticket is not None:
-                        section = tab_section(ticket)
-                        final = replace(prompt, body=f"{prompt.body.rstrip()}\n\n{section.strip()}\n")
-                    reports.append(_install_agent(target, ref, build.skills, final, servers, versions))
-                except (AgentInstallError, OSError, ValueError, RuntimeError, TypeError) as exc:
-                    reason = exc.reason if isinstance(exc, AgentInstallError) else f"installation may be partial: {exc}"
-                    failed.append(reason if len(targets) == 1 else f"{target}: {reason}")
-            if failed:
-                raise AgentInstallError(ref, "; ".join(failed))
-            return {"mode": "agent", "notes": [], "deployed": reports[0], "warnings": warnings, "errors": []}
+            if section is not None:
+                prompt = replace(prompt, body=f"{prompt.body.rstrip()}\n\n{section.strip()}\n")
+            try:
+                # Only now: a folder in a tab says that the agent works there.
+                target.mkdir(parents=True, exist_ok=True)
+                deployed = _install_agent(target, ref, build.skills, prompt, servers, versions)
+            except AgentInstallError:
+                raise
+            except (OSError, ValueError, RuntimeError, TypeError) as exc:
+                raise AgentInstallError(ref, f"installation may be partial: {exc}") from exc
+            return {"mode": "agent", "notes": [], "deployed": deployed, "warnings": warnings, "errors": []}
     except AgentDeployError:
         raise
     except (OSError, ValueError, RuntimeError, TypeError) as exc:

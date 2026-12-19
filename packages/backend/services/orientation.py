@@ -34,6 +34,7 @@ the first folder of the window.
 import functools
 import re
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -50,7 +51,7 @@ from db import DatabaseManager, Entity
 from normalization import normalize_path
 from paths import is_path_inside
 from services.at_paths import AT_PREFIX, resolve_at_path
-from services.manifest import MANIFEST_FILENAME, Manifest, read_manifest
+from services.manifest import INHERIT, MANIFEST_FILENAME, Manifest, read_manifest
 from services.resolve_paths import (
     MAX_GROUPING_DEPTH,
     STATUS_DIRS,
@@ -65,7 +66,9 @@ from services.tickets.context_text import code
 from services.focus import Context, build_context, render_context
 from services.tickets.views import find_for_orientation, ticket_orientation
 from services.agent_templates import AgentDeployError, AgentInstallError
-from services.deploy_instructions import deploy_instructions as _deploy_instructions, intent_folders
+from services.deploy_instructions import deploy_instructions as _deploy_instructions
+from services.tabs.locks import DeployBusy, deploy_lock, deploying
+from services.tabs.store import BASKET, TabError, TabStore
 
 
 TAB_INTRODUCTION = (
@@ -716,73 +719,171 @@ class OrientationService:
         return _run_ticket_action(action, self._workspace_refs(), date.today(),
                                   repos=get_repos_path(), **arguments)
 
-    @_one_registry
-    def deploy_instructions(self, workspace_path: str, focus_tab: str | None = None) -> dict:
-        """Deploy the legacy or agent instruction components of a workspace into
-        its Drive folder.
+    def ticket_env(self) -> TicketEnv:
+        """The registered workspaces as they are now, for ticket operations."""
+        entities = self.db.get_workspaces()
+        return TicketEnv(list(self._refs_by_id(entities).values()), date.today(), get_repos_path(),
+                         scanned_codes={e.name: e.ticket_code for e in entities})
+
+    def ticket_codes(self) -> list[tuple[WorkspaceRef, str]]:
+        """The workspaces with a ticket code of their own, as the last scan read them.
+
+        For callers that ask every couple of seconds: reading every `INDEX.md`
+        each time would depend on every cloud drive. The watcher rescans when
+        a code changes.
+        """
+        entities = self.db.get_workspaces()
+        refs = self._refs_by_id(entities)
+        return [(refs[e.id], e.ticket_code) for e in entities
+                if e.id in refs and e.ticket_code and e.ticket_code != INHERIT]
+
+    @property
+    def tab_store(self) -> TabStore:
+        return TabStore(get_duet_data_path() / "intents" / "bb")
+
+    def deploy_instructions(self, workspace_path: str, ticket: str | None = None) -> dict:
+        """Deploy the legacy or agent instruction components of a workspace.
 
         `workspace_path` is the workspace folder itself, absolute or as an alpha
         path (`@DuetDev`). A folder inside a workspace (`@DUE062`, `@DuetDev/notes`),
         a repo folder, or an alpha path that doesn't resolve deploys nothing.
 
-        An agent is installed into its workspace and into every folder it has in
-        an intent, `DuetData/intents/bb/int_<ticket>/<agent>`. `focus_tab`, a
-        ticket number, limits the deploy to the agent's folder in that intent.
-        The prompt in an intent's folder ends with the section of its ticket
-        (`tab_section`); the one in the agent's workspace, which serves windows
-        of any ticket, has none, and its sessions call `orientation`.
+        With `ticket`, the number of a tab, an agent goes into its folder in that
+        tab, created if needed, and the answer has the `path`. Without it, the
+        workspace's own folder is updated and, for an agent, its folders in the
+        tabs on the bar. Tabs in the Basket are updated when they come back.
+
+        The prompt in a tab ends with the section of its ticket (`tab_section`);
+        the one in the agent's workspace, which serves windows of any ticket, has
+        none, and its sessions call `orientation`.
 
         Agent build and installation failures and invalid change files raise AgentDeployError.
         Returns `{status, mode, notes, deployed, warnings, errors}` or `{status: "unknown", reason}`
         when the path is no workspace folder (`not_a_workspace_folder`) or it has no
         readable manifest (`no_workspace_manifest`).
         """
+        source = self._deploy_source(workspace_path)
+        if isinstance(source, str):
+            return {"status": "unknown", "reason": source}
+        folder, manifest = source
+        ref, store = f"@{manifest.name}", self.tab_store
+        try:
+            if ticket is not None:
+                if manifest.deploy_mode != "agent":
+                    raise AgentDeployError(ref, "only an agent can be deployed into a tab")
+                target = self._agent_folder(store, ticket, manifest.name)
+                with deploy_lock(ticket, manifest.name):
+                    report = self._deploy_to(folder, target, ticket, manifest.name)
+                return {"status": "ok", **report, "path": str(target)}
+
+            report, failed, count = None, [], 1
+            try:
+                with deploy_lock(str(folder)):
+                    report = self._deploy_to(folder)
+            except (AgentInstallError, DeployBusy) as error:
+                # One folder that can't be written must not leave the others behind.
+                failed.append((folder, error))
+            if manifest.deploy_mode == "agent":
+                # A tab whose first deploy is still running has no folder for the agent yet. Ask about
+                # running deploys first: one that ends in between has left the folder by then.
+                busy = {number: deploying(number, manifest.name) for number in store.numbers()}
+                tabs = [n for n in busy if busy[n] or store.agent_folder(n, manifest.name)]
+                # Side by side, so that a tab that is busy or slow doesn't hold up the others.
+                with ThreadPoolExecutor(MAX_PARALLEL_DEPLOYS, thread_name_prefix="deploy") as pool:
+                    results = list(pool.map(lambda n: self._deploy_to_tab(store, folder, n, manifest.name), tabs))
+                deployed = [error for error in results if error is not SKIPPED]
+                count += len(deployed)
+                failed += [(store.folder(number) / manifest.name, error) for number, error in zip(tabs, results)
+                           if isinstance(error, Exception)]
+        except (DeployBusy, TabError) as error:
+            raise AgentInstallError(ref, str(error)) from error
+        if failed:
+            if count == 1 and isinstance(failed[0][1], AgentDeployError):
+                raise failed[0][1]
+            raise AgentInstallError(f"{ref}/{MANIFEST_FILENAME}", "; ".join(
+                f"{target}: {getattr(error, 'reason', error)}" for target, error in failed))
+        return {"status": "ok", **report}
+
+    def _deploy_to_tab(self, store: TabStore, folder: Path, number: str, agent: str) -> object:
+        """Deploy an agent into a tab if it is used there and the tab is on the bar.
+
+        Returns `SKIPPED`, None, or the error, which is this tab's alone.
+        """
+        try:
+            with deploy_lock(number, agent):
+                # Asked under the lock: the tab may be on its way to the bar right now.
+                target = store.agent_folder(number, agent)
+                if not target or store.layout().place(number) == BASKET:
+                    return SKIPPED
+                self._deploy_to(folder, target, number, agent)
+        except (AgentDeployError, DeployBusy, TabError) as error:
+            return error
+        return None
+
+    @_one_registry
+    def _deploy_source(self, workspace_path: str) -> tuple[Path, Manifest] | str:
+        """The folder and manifest of the workspace to deploy, or why there is none."""
         folder_path: str | None = workspace_path
         if workspace_path.strip().startswith(AT_PREFIX):
             absolute = self.resolve_paths([workspace_path])[0].absolute
             folder_path = str(absolute) if absolute is not None else None
         entity = self.resolve_workspace(folder_path) if folder_path else None
-
         if not (entity and entity.id):
-            return {"status": "unknown", "reason": "not_a_workspace_folder"}
+            return "not_a_workspace_folder"
+        folder = self._resolve_drive_path(entity)
+        manifest = self._deploy_manifest(folder) if folder else None
+        return (folder, manifest) if folder and manifest else "no_workspace_manifest"
 
-        drive_path = self._resolve_drive_path(entity)
+    @staticmethod
+    def _deploy_manifest(folder: Path) -> Manifest | None:
         errors: list[dict] = []
-        manifest = read_manifest(drive_path, errors) if drive_path else None
+        try:
+            manifest = read_manifest(folder, errors)
+        except (OSError, ValueError) as error:
+            raise AgentDeployError(str(folder / MANIFEST_FILENAME), f"can't be read: {error}") from error
         if not manifest and errors and errors[0]["reason_code"] == "invalid_manifest":
             raise AgentDeployError(errors[0]["path"], errors[0]["description"])
-        if not drive_path or not manifest:
-            return {"status": "unknown", "reason": "no_workspace_manifest"}
+        return manifest
 
-        targets = None
-        intents = get_duet_data_path() / "intents" / "bb"
-        if focus_tab is not None:
-            if manifest.deploy_mode != "agent":
-                raise AgentDeployError(f"@{manifest.name}", "only an agent can be deployed into an intent")
-            folder = intents / f"int_{focus_tab}" / manifest.name
-            if folder not in intent_folders(intents, manifest.name):
-                raise AgentDeployError(f"@{manifest.name}", f"the agent has no folder in {focus_tab}: {folder}")
-            targets = {folder: focus_tab}
-        elif manifest.deploy_mode == "agent":
-            targets = {Path(drive_path): None, **intent_folders(intents, manifest.name)}
+    @staticmethod
+    def _agent_folder(store: TabStore, ticket: str, agent: str) -> Path:
+        """Where an agent lives in a tab. Nothing is created here."""
+        if not store.exists(ticket):
+            raise AgentDeployError(f"@{agent}", f"{ticket} has no tab on this machine")
+        if not re.fullmatch(r"\w[\w.-]*", agent):
+            raise AgentDeployError(f"@{agent}", "the agent's name can't be used as a folder name")
+        target = store.folder(ticket) / agent
+        for path in (target.parent.parent, target.parent, target):
+            if path.is_symlink():
+                raise AgentDeployError(f"@{agent}", f"{path} is a symlink")
+        return target
 
-        def tab_section(number: str) -> str:
+    @_one_registry
+    def _deploy_to(self, folder: Path, target: Path | None = None, ticket: str | None = None,
+                   agent: str | None = None) -> dict:
+        """Build from the sources as they are now and install into one folder. Call under its lock.
+
+        `agent` is the name the target was chosen for. The manifest may have changed since.
+        """
+        manifest = self._deploy_manifest(folder)
+        if not manifest:
+            raise AgentDeployError(str(folder), "the workspace has no readable manifest")
+        if agent is not None and (manifest.deploy_mode != "agent" or manifest.name != agent):
+            raise AgentDeployError(f"@{agent}", f"{folder} no longer holds this agent")
+        section = None
+        if ticket is not None:
             try:
-                return self.tab_section(number)
+                section = self.tab_section(ticket)
             except TicketStorageError as exc:
                 raise AgentInstallError(
-                    f"@{manifest.name}", f"could not read the ticket shelves for {number}") from exc
+                    f"@{manifest.name}", f"could not read the ticket shelves for {ticket}") from exc
+        return _deploy_instructions(folder, manifest, get_repos_path(), self._build_workspace_folders(),
+                                    target, section)
 
-        report = _deploy_instructions(
-            Path(drive_path),
-            manifest,
-            get_repos_path(),
-            self._build_workspace_folders(),
-            targets,
-            tab_section,
-        )
-        return {"status": "ok", **report}
 
+# A deploy into every tab: how many at once, and the mark of a tab that didn't need it.
+MAX_PARALLEL_DEPLOYS = 4
+SKIPPED = object()
 
 # The same frontmatter shape the deployer reads from a system prompt.
 _FRONTMATTER_RE = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)

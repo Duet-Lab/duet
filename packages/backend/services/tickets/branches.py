@@ -417,6 +417,27 @@ def move_ticket(env: TicketEnv, ticket: str, to: str,
         return _move_with_branches(env, number, to, fields, parked_plan)
 
 
+def take_ticket(env: TicketEnv, number: str) -> Ticket:
+    """Take a ticket into work: from the backlog it moves, on another shelf it stays.
+
+    The shelf is checked under the same hold of `disk_lock` as the move, so a
+    ticket archived a moment ago is never pulled back into work.
+    """
+    with disk_lock():
+        owner, item = _load(env, number)
+        if item.shelf != "backlog":
+            return item
+        if not item.branches.active:
+            move_plain(env, owner, item, "work")
+            return item
+    # Branch fields on a shelved ticket: a branch operation may still be running.
+    with ticket_lock(number), disk_lock():
+        owner, item = _load(env, number)
+        if item.shelf == "backlog":
+            move_plain(env, owner, item, "work")
+        return item
+
+
 @dataclass
 class _ParkedPlan:
     """How `parked` changes the map: per repo with a branch, and for the others."""

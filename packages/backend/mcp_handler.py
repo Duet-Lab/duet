@@ -24,6 +24,7 @@ from services.resolve_paths import render_markdown
 from services.tickets import TicketError, check_arguments, check_workspace_argument
 from services.tickets.model import TicketStorageError
 from services.orientation import OrientationService
+from services.tabs.service import TabsService
 
 
 # Serve the mount root. Both /mcp and /mcp/ reach it without a redirect.
@@ -33,6 +34,7 @@ mcp = FastMCP("duet", json_response=True, streamable_http_path="/")
 # Services (initialized by server.py via init_services)
 _orientation_service: OrientationService | None = None
 _entities_service: EntitiesService | None = None
+_tabs_service: TabsService | None = None
 _start_time: float = 0
 # The server's scan (`run_scan_with_cache`), set at startup; see set_scan_runner.
 _scan_runner: Callable[[], Awaitable[dict]] | None = None
@@ -47,8 +49,9 @@ def init_services(
 
     Called by server.py after database initialization.
     """
-    global _orientation_service, _entities_service, _start_time
+    global _orientation_service, _entities_service, _tabs_service, _start_time
     _orientation_service = orientation_service
+    _tabs_service = TabsService(orientation_service)
     _entities_service = entities_service
     _start_time = start_time
 
@@ -66,8 +69,9 @@ def set_scan_runner(runner: Callable[[], Awaitable[dict]] | None) -> None:
 
 def reset_services() -> None:
     """Reset services to uninitialized state. Used by test teardown."""
-    global _orientation_service, _entities_service, _start_time, _scan_runner
+    global _orientation_service, _entities_service, _tabs_service, _start_time, _scan_runner
     _orientation_service = None
+    _tabs_service = None
     _entities_service = None
     _start_time = 0
     _scan_runner = None
@@ -93,6 +97,13 @@ def get_orientation_service() -> OrientationService:
 def get_entities_service() -> EntitiesService:
     """Get entities service. Raises if not initialized."""
     return _get_entities_service()
+
+
+def get_tabs_service() -> TabsService:
+    """Get the service of focus tabs. It has no MCP tools. Raises if not initialized."""
+    if _tabs_service is None:
+        raise RuntimeError("Services not initialized. Call init_services() first.")
+    return _tabs_service
 
 
 # === Utility functions (stateless, no services needed) ===
@@ -772,17 +783,20 @@ def workspace_tree() -> list[dict]:
     reference_repos, and ticket_code (a code, "inherit", or null); repository
     declarations are fields, not separate tree nodes.
     """
-    service = _get_entities_service()
-    return service.get_workspaces()
+    # What the BB navigator needs on top of this record stays out of the agents' answer.
+    return [{key: value for key, value in workspace.items()
+             if key not in ("workspace_type", "manifest_error")}
+            for workspace in _get_entities_service().get_workspaces()]
 
 
 @mcp.tool()
-def deploy_instructions(workspace_path: str) -> dict:
+async def deploy_instructions(workspace_path: str) -> dict:
     """Deploy a workspace's skills, prompt and MCP servers from its context.json into its folder.
 
     Call it only when the user or your session's instructions allow it: a deploy replaces
     the instruction files that every session of that workspace reads. An agent is also
-    installed into every folder it has in the BB intents of this machine.
+    installed into its folders in the BB tabs of this machine that are on the bar; a tab in
+    the Basket is updated when it comes back.
 
     Args:
         workspace_path: The workspace folder, absolute or as an alpha path (`@DuetDev`):
@@ -797,7 +811,9 @@ def deploy_instructions(workspace_path: str) -> dict:
     (`no_workspace_manifest`).
     """
     try:
-        return _get_orientation_service().deploy_instructions(workspace_path)
+        # Off the event loop: a deploy reads cloud drives and may wait for another one.
+        return await anyio.to_thread.run_sync(
+            _get_orientation_service().deploy_instructions, workspace_path)
     except AgentDeployError as exc:
         return _error_result(str(exc))
 

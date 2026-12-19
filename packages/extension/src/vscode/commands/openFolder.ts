@@ -23,7 +23,8 @@ export { buildGitCloneArgs, findUnsafeAliases, isSafeRepoName, prepareWorkspaceR
  * `git_repos` alias, cloned when missing. The window is opened by a file
  * because the file is where its colour lives. A meta workspace gets the
  * folders of the other roots and DuetData after its own. A workspace with a
- * curation routine on its own shelves opens the window of that routine.
+ * curation routine of its own opens the window of that routine; the curation
+ * routine of a desk on its shelves is not one.
  */
 async function openNode(
     node: TreeNode,

@@ -127,7 +127,7 @@ class Frontmatter:
         if field is None:
             return None
         value = field.value
-        if value is None and key == "parent":
+        if value is None and key in ("parent", "routine-type"):
             return None
         if not isinstance(value, str):
             raise FieldError(f"Expected a string in {key}.")

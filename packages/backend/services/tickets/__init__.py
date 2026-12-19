@@ -26,8 +26,9 @@ caller to display and raises `TicketError` when it can't proceed. `run` wraps
 both outcomes in a `Result`, so callers never infer failure from the text.
 
 Failure contract: an error means nothing changed. Write operations validate
-everything first, write `INDEX.md` atomically, and roll back a folder move or
-creation if the write that follows it fails. There are two exceptions, and in
+everything first, write `INDEX.md` atomically, publish a new ticket's folder
+whole, in one rename, and roll back a folder move if the write that follows it
+fails. There are two exceptions, and in
 both the error message describes the exact state left on disk: a failed
 rollback, and a failure while a ticket's worktrees are being removed, which
 can't be undone (`branches.py`).
