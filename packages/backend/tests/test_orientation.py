@@ -1006,9 +1006,7 @@ class TestOrientationMcpTool:
 
     @pytest.mark.parametrize("arguments", [
         {}, {"path": ""}, {"path": "work/ABC001"}, {"path": "~/DuetData"},
-        {"focus_tab": "null"}, {"focus_tab": ""}, {"focus_tab": 1},
-        {"focus_tab": "LAB001", "additional_folders": []}, {"focus_tab": "LAB001", "path": ""},
-        {"focus_tab": "LAB001", "ticket": "LAB001"},
+        {"focus_tab": "LAB001"},
     ])
     def test_bad_arguments(self, arguments):
         import asyncio
@@ -1058,7 +1056,7 @@ class TestOrientationMcpTool:
             raise OSError("private data")
 
         monkeypatch.setattr(model, "list_ticket_folders", unavailable)
-        result = asyncio.run(mcp_handler.mcp.call_tool("orientation", {"focus_tab": "LAB001"}))
+        result = asyncio.run(mcp_handler.mcp.call_tool("orientation", {"path": str(lab), "ticket": "LAB001"}))
         assert result.isError and "private data" not in result.content[0].text
 
 
@@ -1076,7 +1074,7 @@ def test_orientation_rereads_shared_user_name(tmp_path, db, monkeypatch):
     assert service.get_orientation("/outside").startswith("**User:** `Andrei`\n\n")
 
 
-class TestFocusTab:
+class TestTabContext:
     @pytest.fixture
     def context(self, tmp_path, db, monkeypatch):
         builder, service, lab = _lab(tmp_path, db, monkeypatch, ticket_code="LAB",
@@ -1093,7 +1091,7 @@ class TestFocusTab:
 
     def test_shared_context(self, context):
         service, lab, group, child = context
-        answer = service.get_orientation(focus_tab="LAB001")
+        answer = service.tab_context("LAB001")
         assert answer.startswith("**User:** `Human`\n\n**Context:**\n\n```text\n")
         tree = answer.split("```text\n")[1].split("```")[0]
         assert [tuple(part.strip() for part in line.split("←")) for line in tree.splitlines()] == [
@@ -1110,7 +1108,7 @@ class TestFocusTab:
         assert answer.index("@R.git") < answer.index("@S.git") < answer.index("@P.git") < answer.index("@Q.git")
         assert "@Book.git" in answer and "@Private.git" not in answer
         group.write_text('---\nadditional-workspaces: ["@B", "@A"]\n---\n')
-        swapped = service.get_orientation(focus_tab="LAB001")
+        swapped = service.tab_context("LAB001")
         assert set(steps.splitlines()) == set(swapped.split("**Next immediate steps:**")[1].splitlines())
         window = service.get_orientation(str(lab), ticket="LAB001")
         reads = [line.split("`")[1] for line in window.splitlines() if line.startswith("* Read ")]
@@ -1122,29 +1120,29 @@ class TestFocusTab:
     def test_source_errors_and_live_repair(self, context):
         service, lab, group, child = context
         group.write_text('---\nadditional-workspaces: ["@A", "@Missing"]\n---\n')
-        answer = service.get_orientation(focus_tab="LAB001")
+        answer = service.tab_context("LAB001")
         assert "`@LABX01/INDEX.md` (`additional-workspaces`): No registered workspace named `@Missing`." in answer
         assert "@R.git" in answer and "@P.git" not in answer
         group.write_text('---\nadditional-workspaces: ["@A"]\n---\n')
-        assert "**Errors:**" not in service.get_orientation(focus_tab="LAB001")
+        assert "**Errors:**" not in service.tab_context("LAB001")
         (lab / "A" / "INDEX.md").unlink()
-        answer = service.get_orientation(focus_tab="LAB001")
+        answer = service.tab_context("LAB001")
         assert "**Errors:**" in answer and str(lab / "A" / "INDEX.md") not in answer
         assert "@P.git" not in answer and "@R.git" not in answer
         child.write_text("---\nadditional-workspaces: []\n---\n")
-        answer = service.get_orientation(focus_tab="LAB001")
+        answer = service.tab_context("LAB001")
         assert "@P.git" in answer and "@Private.git" in answer
         child.unlink()
-        answer = service.get_orientation(focus_tab="LAB001")
+        answer = service.tab_context("LAB001")
         assert str(child.parent) in answer and str(child) not in answer
         assert "@P.git" not in answer and "**Errors:**" in answer
-        answer = service.get_orientation(focus_tab="LAB999")
+        answer = service.tab_context("LAB999")
         assert "**Errors:**" in answer and "**Context:**" not in answer
 
     def test_no_raw_instructions(self, context):
         service, _, group, _ = context
         group.write_text('---\nadditional-workspaces: ["@Missing```\\n# Heading", "@B"]\n---\nsecret body')
-        answer = service.get_orientation(focus_tab="LAB001")
+        answer = service.tab_context("LAB001")
         assert "\n# Heading" not in answer and "secret body" not in answer
         assert "````@Missing```\\u000a# Heading````" in answer
 
@@ -1166,7 +1164,7 @@ class TestFocusTab:
         Scanner(db, repos_path=builder.get_repos_path()).scan()
         ticket = _ticket(root, "archive", "ABCA01_Old", 'additional-workspaces: ["@Root", "@Leaf"]\n')
         service = OrientationService(db)
-        answer = service.get_orientation(focus_tab="ABCA01")
+        answer = service.tab_context("ABCA01")
         assert "**Errors:**" not in answer, answer
         tree = answer.split("```text\n")[1].split("```")[0]
         assert "Agent" not in tree and "Unrelated" not in answer
@@ -1174,11 +1172,11 @@ class TestFocusTab:
         assert "@Up.git" in answer and "closed (archived)" in answer
         assert str(agent / "INDEX.md") not in answer
         (middle / "context.json").unlink()
-        answer = service.get_orientation(focus_tab="ABCA01")
+        answer = service.tab_context("ABCA01")
         assert "**Errors:**" in answer and "@Up.git" not in answer
         assert "\n\nLeaf" in answer and str(leaf / "INDEX.md") in answer
         (ticket / "INDEX.md").write_text('---\nadditional-workspaces: ["@Agent"]\n---\n')
-        answer = service.get_orientation(focus_tab="ABCA01")
+        answer = service.tab_context("ABCA01")
         assert "Agent installations" in answer and str(agent / "INDEX.md") not in answer
 
     def test_roles_and_conflicting_addresses(self, context):
@@ -1186,7 +1184,7 @@ class TestFocusTab:
         ManifestBuilder.workspace(lab / "B", "B", ticket_code="inherit",
                                   git_repos={"Book": "https://example.org/book.git/",
                                              "S": "https://example.org/elsewhere"})
-        answer = service.get_orientation(focus_tab="LABX01")
+        answer = service.tab_context("LABX01")
         assert answer.count("@Book.git") == 1 and "reference in `@A`" in answer
         assert "@S.git" not in answer and "Conflicting" in answer and "https://" not in answer
 
@@ -1223,8 +1221,8 @@ async def test_orientation_over_http(tmp_path, db, monkeypatch):
         await rpc("notifications/initialized", {}, None)
         tools = (await rpc("tools/list", {}, 2)).json()["result"]["tools"]
         schemas = {t["name"]: t["inputSchema"] for t in tools}
-        assert "focus_tab" in schemas["orientation"]["properties"]
-        assert not schemas["orientation"].get("required")
+        assert "focus_tab" not in schemas["orientation"]["properties"]
+        assert schemas["orientation"]["required"] == ["path"]
         for action in ["new_ticket", "edit_ticket"]:
             properties = schemas[action]["properties"]
             assert "additional_workspaces" in properties and "workspaces" not in properties
@@ -1234,13 +1232,11 @@ async def test_orientation_over_http(tmp_path, db, monkeypatch):
             return response.json()["result"]
 
         for args in [{"path": str(lab), "key": "k", "interpretation": "Mine."},
-                     {"path": "/outside"}, {"focus_tab": "LAB001", "path": None},
-                     {"focus_tab": "LAB999"}]:
+                     {"path": "/outside"}, {"path": str(lab), "ticket": "LAB001"}]:
             response = await call(args)
             assert not response["isError"]
             assert response["content"][0]["text"] == service.get_orientation(**args)
-        assert (await call({"focus_tab": "LAB001", "path": str(lab)}))["isError"]
         assert (await call({}))["isError"]
         monkeypatch.setattr(mcp_handler, "_READ_TIMEOUT_SECONDS", 0)
-        assert (await call({"focus_tab": "LAB001"}))["isError"]
+        assert (await call({"path": str(lab)}))["isError"]
         await client.delete("/mcp", headers=headers)

@@ -46,7 +46,8 @@ import shutil
 import stat
 import tempfile
 import unicodedata
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -145,12 +146,16 @@ def deploy_instructions(
     manifest: Manifest,
     repos_path: Path | None,
     workspace_folders: dict[str, str],
-    targets: list[Path] | None = None,
+    targets: dict[Path, str | None] | None = None,
+    tab_section: Callable[[str], str] | None = None,
 ) -> dict:
     """Deploy all instruction components for one workspace. Idempotent.
 
     An agent is built once and installed into each of `targets`, by default its
-    own workspace folder. Other workspaces are always their own target.
+    own workspace folder. `targets` maps a folder to the focus ticket of its
+    intent: there the prompt ends with what `tab_section` returns for the ticket.
+    The agent's own folder has no ticket (None) and gets the prompt alone.
+    Other workspaces are always their own target.
 
     Returns ``{mode, notes, deployed, warnings, errors}`` on success.
     ``errors`` lists the symlinks the deploy refused to follow. An invalid
@@ -160,7 +165,8 @@ def deploy_instructions(
     # describe an edit that this deploy misses, so it must not become the version.
     versions = read_versions(workspace_folder, manifest.name)
     if manifest.deploy_mode == "agent":
-        return _deploy_agent(targets or [workspace_folder], manifest, repos_path, workspace_folders, versions)
+        return _deploy_agent(targets or {workspace_folder: None}, tab_section, manifest, repos_path,
+                             workspace_folders, versions)
 
     warnings: list[str] = []
     errors: list[str] = []
@@ -193,20 +199,27 @@ class _InstallFailures(list):
         raise AgentInstallError(self.ref, f"installation may be partial: {reason}")
 
 
-def intent_folders(intents: Path, agent: str) -> list[Path]:
-    """The folders an agent has in the intents of this machine: `int_<ticket>/<agent>`.
+_INTENT_FOLDER_RE = re.compile(r"int_(?P<ticket>[A-Z]{3}(?:\d{3}|[A-Z]\d{2}))", re.ASCII)
+
+
+def intent_folders(intents: Path, agent: str) -> dict[Path, str]:
+    """The folders an agent has in the intents of this machine, `int_<ticket>/<agent>`,
+    each with its ticket number.
 
     The folder itself says that the agent is used there, so there is no list to
     fall out of step with the disk.
     """
     try:
-        tabs = sorted(p for p in intents.iterdir() if p.name.startswith("int_"))
+        tabs = sorted(intents.iterdir())
     except FileNotFoundError:
-        return []
-    return [tab / agent for tab in tabs if (tab / agent).is_dir() and not (tab / agent).is_symlink()]
+        return {}
+    found = ((tab / agent, _INTENT_FOLDER_RE.fullmatch(tab.name)) for tab in tabs)
+    return {folder: match["ticket"] for folder, match in found
+            if match and folder.is_dir() and not folder.is_symlink()}
 
 
-def _deploy_agent(targets: list[Path], manifest: Manifest, repos_path: Path | None,
+def _deploy_agent(targets: dict[Path, str | None], tab_section: Callable[[str], str] | None,
+                  manifest: Manifest, repos_path: Path | None,
                   workspace_folders: dict[str, str], versions: Versions) -> dict:
     ref = f"@{manifest.name}/context.json"
     try:
@@ -226,9 +239,13 @@ def _deploy_agent(targets: list[Path], manifest: Manifest, repos_path: Path | No
             reports: list[dict] = []
             failed: list[str] = []
             # One folder that can't be written must not leave the others behind.
-            for target in targets:
+            for target, ticket in targets.items():
                 try:
-                    reports.append(_install_agent(target, ref, build.skills, prompt, servers, versions))
+                    final = prompt
+                    if ticket is not None:
+                        section = tab_section(ticket)
+                        final = replace(prompt, body=f"{prompt.body.rstrip()}\n\n{section.strip()}\n")
+                    reports.append(_install_agent(target, ref, build.skills, final, servers, versions))
                 except (AgentInstallError, OSError, ValueError, RuntimeError, TypeError) as exc:
                     reason = exc.reason if isinstance(exc, AgentInstallError) else f"installation may be partial: {exc}"
                     failed.append(reason if len(targets) == 1 else f"{target}: {reason}")
@@ -667,6 +684,10 @@ RETIRED_NOTICE = (
 # Source fields that never reach a deployed agent: Claude Code ignores
 # `keep-coding-instructions` in agents, and the retirement mark is Duet's own.
 _DROPPED_FIELDS = ("keep-coding-instructions", RETIRED_FIELD)
+# BB's core offers every Claude Code session an MCP tool to change the thread's
+# environment directory, which would move a Duet session away from its deployed
+# instructions and skills. Outside BB the entry is ignored.
+CLAUDE_DISALLOWED_TOOL = "mcp__bb-bridge__update_environment_directory"
 
 # Frontmatter must start at byte 0, so the banner goes after the closing `---`.
 _FRONTMATTER_RE = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
@@ -849,19 +870,64 @@ def _banner(ref: str, version: str | None) -> str:
     return f"<!-- {GENERATED_BANNER} from {ref} — edit the source, not this file{changeset} -->"
 
 
+def _claude_disallowed_tools(meta: dict) -> tuple[str, str | list[str], bool] | None:
+    """Return `(yaml_fragment, expected_value, replace_source)` for `disallowedTools`,
+    or `None` when the source's `disallowedTools` value has an unsupported shape."""
+    if "disallowedTools" not in meta:
+        return (
+            f"disallowedTools: {CLAUDE_DISALLOWED_TOOL}\n",
+            CLAUDE_DISALLOWED_TOOL,
+            False,
+        )
+    raw = meta["disallowedTools"]
+    if raw is None or raw == "" or raw == []:
+        return (
+            f"disallowedTools: {CLAUDE_DISALLOWED_TOOL}\n",
+            CLAUDE_DISALLOWED_TOOL,
+            True,
+        )
+    if isinstance(raw, str):
+        items = [part.strip() for part in raw.split(",") if part.strip()]
+        if CLAUDE_DISALLOWED_TOOL in items:
+            return ("", raw, False)
+        merged = ", ".join([*items, CLAUDE_DISALLOWED_TOOL])
+        return (
+            f"disallowedTools: {json.dumps(merged, ensure_ascii=False)}\n",
+            merged,
+            True,
+        )
+    if isinstance(raw, list) and all(isinstance(item, str) and item.strip() for item in raw):
+        items = [item.strip() for item in raw]
+        if CLAUDE_DISALLOWED_TOOL in items:
+            return ("", raw, False)
+        merged_list = [*raw, CLAUDE_DISALLOWED_TOOL]
+        lines = "".join(f"  - {json.dumps(item, ensure_ascii=False)}\n" for item in merged_list)
+        return (f"disallowedTools:\n{lines}", merged_list, True)
+    return None
+
+
 def _claude_frontmatter(name: str, description: str, meta: dict, source: str) -> str | None:
-    """The `name` and `description` Claude Code requires, then the author's other
-    fields as they are written in `source`, the YAML of the frontmatter. None
-    when its layout doesn't allow that: only a plain block of fields does.
+    """The `name`, `description`, and `disallowedTools` Duet ensures for Claude Code,
+    then the author's other fields as they are written in `source`, the YAML of the
+    frontmatter. None when its layout doesn't allow that: only a plain block of fields does.
 
     The fields are cut out of the text, not dumped from `meta`: PyYAML reads
     YAML 1.1 and Claude Code YAML 1.2, so a dump would turn `yes` into true and
     the text `"1e3"` into a number. For the same reason the two required values,
     which must be text, are always quoted.
     """
+    disallowed = _claude_disallowed_tools(meta)
+    if disallowed is None:
+        return None
+    disallowed_yaml, disallowed_expected, replace_disallowed = disallowed
     required = {"name": name, "description": description}
     front = "".join(f"{k}: {json.dumps(v, ensure_ascii=False)}\n" for k, v in required.items())
-    replaced = (*required, *_DROPPED_FIELDS)
+    front += disallowed_yaml
+    replaced = (
+        *required,
+        *_DROPPED_FIELDS,
+        *(("disallowedTools",) if replace_disallowed else ()),
+    )
     fields = yaml.compose(source, Loader=yaml.SafeLoader).value if meta else []
     starts = [key.start_mark.index for key, _ in fields]
     for (key, _), start, end in zip(fields, starts, [*starts[1:], len(source)]):
@@ -870,7 +936,11 @@ def _claude_frontmatter(name: str, description: str, meta: dict, source: str) ->
     if not front.endswith("\n"):
         front += "\n"
 
-    expected = required | {k: v for k, v in meta.items() if k not in replaced}
+    expected = (
+        required
+        | {"disallowedTools": disallowed_expected}
+        | {k: v for k, v in meta.items() if k not in replaced}
+    )
     try:
         return front if yaml.safe_load(front) == expected else None
     except (yaml.YAMLError, ValueError):

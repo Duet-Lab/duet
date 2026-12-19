@@ -22,7 +22,7 @@ from services.agent_templates import AgentDeployError
 from services.entities import EntitiesService
 from services.resolve_paths import render_markdown
 from services.tickets import TicketError, check_arguments, check_workspace_argument
-from services.tickets.model import TicketStorageError, parse_number
+from services.tickets.model import TicketStorageError
 from services.orientation import OrientationService
 
 
@@ -693,7 +693,7 @@ _reject_unknown_arguments(_TICKET_TOOLS)
 
 @mcp.tool(structured_output=False)
 async def orientation(
-    path: str | None = None,
+    path: str,
     additional_folders: Annotated[list[str] | None, Field(
         description="The other folders of your window, in their order, as you see them: "
                     "every working directory after the first. Duet finds the window's "
@@ -707,14 +707,11 @@ async def orientation(
         description='Optional. A ticket number, e.g. "DUE054": the answer adds where the '
                     "ticket is, its additional workspaces, its branch, and the paths of its "
                     "worktrees. Without it, the window's ticket is used.")] = None,
-    focus_tab: Annotated[str | None, Field(
-        description="Focus ticket number. Pass it alone, without window arguments.")] = None,
 ) -> str | CallToolResult:
-    """Orient a session by focus ticket or by window. Choose exactly one.
+    """Orient a session in the window it was opened in. Call once, before any work.
 
-    With `focus_tab` alone, return the ticket context tree, paths, repositories,
-    diagnostics, and entry points in reading order, independent of the agent.
-    With `path`, describe the window as follows.
+    An agent whose instructions already end with an "Intent Tab" section doesn't
+    need this call: that section is its orientation.
 
     Args:
         path: Absolute path of the window's first folder, the session's
@@ -748,17 +745,10 @@ async def orientation(
     system prompt calls for that.
     """
     window = (path, additional_folders, key, interpretation, ticket)
-    if focus_tab is not None:
-        if any(arg is not None for arg in window):
-            return _error_result("Error: pass a focus ticket number alone or use path.")
-        try:
-            focus_tab = parse_number(focus_tab)
-        except TicketError:
-            return _error_result("Error: invalid focus ticket number.")
-    elif not path or not Path(path).is_absolute():
-        return _error_result("Error: pass an absolute path or a focus ticket number.")
+    if not Path(path).is_absolute():
+        return _error_result("Error: pass the absolute path of the window's first folder.")
     try:
-        work = functools.partial(_get_orientation_service().get_orientation, *window, focus_tab)
+        work = functools.partial(_get_orientation_service().get_orientation, *window)
         with anyio.fail_after(_READ_TIMEOUT_SECONDS):
             return await anyio.to_thread.run_sync(work, abandon_on_cancel=True)
     except TimeoutError:

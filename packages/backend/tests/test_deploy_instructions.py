@@ -30,6 +30,7 @@ import yaml
 
 import services.deploy_instructions as deploy_module
 from services.deploy_instructions import (
+    CLAUDE_DISALLOWED_TOOL,
     GENERATED_BANNER,
     PRUNED_DIR,
     _mirror_key,
@@ -601,7 +602,8 @@ def test_system_prompt_claude_agent(ws, sources):
     report = _deploy_sp(ws, sources)
     assert set(report["deployed"]["system_prompt_written"]) == set(PROMPT_RELS)
     assert (ws / AGENT_REL).read_text(encoding="utf-8") == (
-        '---\nname: "game-master"\ndescription: "Ведущий семейной игры"\n---\n'
+        '---\nname: "game-master"\ndescription: "Ведущий семейной игры"\n'
+        f"disallowedTools: {CLAUDE_DISALLOWED_TOOL}\n---\n"
         f"{BANNER_LINE}\nТы ведёшь игру.\n"
     )
     assert _mode(ws / AGENT_REL) == 0o444
@@ -620,10 +622,41 @@ def test_system_prompt_keeps_the_authors_fields_and_drops_service_ones(ws, sourc
     assert _frontmatter(ws / AGENT_REL) == {
         "name": "game-master",
         "description": "Ведущий семейной игры",
+        "disallowedTools": CLAUDE_DISALLOWED_TOOL,
         "model": "opus",
         "tools": ["Read", "Bash"],
         "icon": "🎲",
     }
+
+
+def test_system_prompt_merges_claude_disallowed_tools(ws, sources):
+    _prompt_source(
+        sources,
+        PROMPT_SOURCE.replace("description:", "disallowedTools: Read, Write\ndescription:"),
+    )
+    assert _deploy_sp(ws, sources)["warnings"] == []
+    assert _frontmatter(ws / AGENT_REL)["disallowedTools"] == (
+        f"Read, Write, {CLAUDE_DISALLOWED_TOOL}"
+    )
+
+    _prompt_source(
+        sources,
+        PROMPT_SOURCE.replace("description:", "disallowedTools:\n  - Read\ndescription:"),
+    )
+    assert _deploy_sp(ws, sources)["warnings"] == []
+    assert _frontmatter(ws / AGENT_REL)["disallowedTools"] == [
+        "Read",
+        CLAUDE_DISALLOWED_TOOL,
+    ]
+
+    already = f"disallowedTools: Read, {CLAUDE_DISALLOWED_TOOL}\n"
+    _prompt_source(sources, PROMPT_SOURCE.replace("description:", f"{already}description:"))
+    assert _deploy_sp(ws, sources)["warnings"] == []
+    assert already in (ws / AGENT_REL).read_text(encoding="utf-8")
+
+    _prompt_source(sources, PROMPT_SOURCE.replace("description:", "disallowedTools: 42\ndescription:"))
+    report = _deploy_sp(ws, sources)
+    assert any("frontmatter layout" in w for w in report["warnings"])
 
 
 # Values YAML 1.1 (PyYAML) and YAML 1.2 (Claude Code) read differently, or that
@@ -657,6 +690,7 @@ def test_system_prompt_keeps_the_authors_fields_as_written(ws, sources, source):
     assert _deploy_sp(ws, sources)["warnings"] == []
     assert (ws / AGENT_REL).read_text(encoding="utf-8") == (
         '---\nname: "game-master"\ndescription: "Ведущий семейной игры"\n'
+        f"disallowedTools: {CLAUDE_DISALLOWED_TOOL}\n"
         f"{AUTHOR_FIELDS}---\n{BANNER_LINE}\nТы ведёшь игру.\n"
     )
 
@@ -672,7 +706,8 @@ def test_system_prompt_keeps_a_block_value_at_the_end(ws, sources, last):
     _prompt_source(sources, f"---\nname: game-master\ndescription: d\n{last}---\nBody.\n")
     assert _deploy_sp(ws, sources)["warnings"] == []
     assert (ws / AGENT_REL).read_text(encoding="utf-8") == (
-        f'---\nname: "game-master"\ndescription: "d"\n{last}---\n{BANNER_LINE}Body.\n'
+        f'---\nname: "game-master"\ndescription: "d"\n'
+        f"disallowedTools: {CLAUDE_DISALLOWED_TOOL}\n{last}---\n{BANNER_LINE}Body.\n"
     )
 
 
@@ -711,7 +746,8 @@ def test_system_prompt_always_has_the_fields_claude_requires(ws, sources, source
     assert _deploy_sp(ws, sources)["warnings"] == []
     path = ws / f".claude/agents/{name}.md"
     assert path.read_text(encoding="utf-8").startswith(
-        f'---\nname: "{name}"\ndescription: "{description}"\n---\n{BANNER_LINE}'
+        f'---\nname: "{name}"\ndescription: "{description}"\n'
+        f"disallowedTools: {CLAUDE_DISALLOWED_TOOL}\n---\n{BANNER_LINE}"
     )
     assert _settings(ws)["agent"] == name
 
@@ -1078,7 +1114,8 @@ NOTICE = (
     "suggest moving the work to a new chat.\n"
 )
 RETIRED_AGENT = (
-    '---\nname: "game-master"\ndescription: "Ведущий семейной игры"\nduet-retired: 2026-11-30\n---\n'
+    '---\nname: "game-master"\ndescription: "Ведущий семейной игры"\n'
+    f"disallowedTools: {CLAUDE_DISALLOWED_TOOL}\nduet-retired: 2026-11-30\n---\n"
     f"{BANNER_LINE}\n{NOTICE}\nТы ведёшь игру.\n"
 )
 
@@ -1234,7 +1271,11 @@ def test_names_that_are_one_file_on_this_disk(ws, sources, on_day, old, new):
     _deploy_sp(ws, sources)
     current = ws / f".claude/agents/{new}.md"
     assert _settings(ws) == {"agent": new}
-    assert _frontmatter(current) == {"name": new, "description": "Ведущий семейной игры"}
+    assert _frontmatter(current) == {
+        "name": new,
+        "description": "Ведущий семейной игры",
+        "disallowedTools": CLAUDE_DISALLOWED_TOOL,
+    }
     assert len(list((ws / ".claude/agents").iterdir())) == (1 if one_file else 2)
 
 

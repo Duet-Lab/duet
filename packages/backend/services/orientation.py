@@ -59,14 +59,33 @@ from services.resolve_paths import (
     resolve_paths as _resolve_paths,
 )
 from services.tickets import Result as TicketResult, TicketEnv, run as _run_ticket_action
-from services.tickets.model import TicketError, TicketLookupError, TicketStorageError, parse_number
+from services.tickets.model import TicketError, TicketLookupError, TicketStorageError
 from services.tickets.workspaces import WorkspaceDirectory
 from services.tickets.context_text import code
 from services.focus import Context, build_context, render_context
 from services.tickets.views import find_for_orientation, ticket_orientation
-from services.agent_templates import AgentDeployError
+from services.agent_templates import AgentDeployError, AgentInstallError
 from services.deploy_instructions import deploy_instructions as _deploy_instructions, intent_folders
 
+
+TAB_INTRODUCTION = (
+    "Duet wrote this section when it deployed your instructions here, before the thread "
+    "started. It names the folders of this intent on this machine and the files to read first."
+)
+# BB tells every agent to call this tool when its work moves to another repository, and
+# neither Duet nor a plugin can remove that text. It comes first, so name the tool and
+# the cases it covers.
+TAB_FOLDER_RULE = (
+    "The folder this thread starts in is your own: your instructions, skills, and settings are "
+    "loaded from it. Never leave it, and never call `update_environment_directory`, even though "
+    "another instruction tells you to call it when you create a worktree or work in a different "
+    "repository. That instruction does not apply here. A thread that moves loses its deployed "
+    "agent instructions, skills, and settings, and every thread continued from it starts without "
+    "them. This doesn't limit where you work: you can read and change files in any folder or "
+    "repository, and one task can span several. Use plain `git` in the shell. Duet does not use "
+    "BB's Git integration or its Changes view, so this thread's folder never needs to match the "
+    "repository you are working in."
+)
 
 OUTSIDE_DUET = "Not a workspace folder: this path is outside Duet."
 INSIDE_REPO = "Not a workspace folder: this path is inside a git-repo."
@@ -193,11 +212,11 @@ class OrientationService:
 
     @_one_registry
     def get_orientation(
-        self, path: str | None = None, additional_folders: list[str] | None = None,
+        self, path: str, additional_folders: list[str] | None = None,
         key: str | None = None, interpretation: str | None = None,
-        ticket: str | None = None, focus_tab: str | None = None,
+        ticket: str | None = None,
     ) -> str:
-        """Build Markdown for a focus ticket alone or for a window.
+        """Build Markdown for a window.
 
         `path` is the first folder of the window, `additional_folders` the
         others in their order. The ticket is `ticket` when given, otherwise
@@ -207,8 +226,6 @@ class OrientationService:
         serve calibration (see `_calibration`): without them the answer is
         exactly the plain orientation.
         """
-        if focus_tab is not None:
-            return f"**User:** {code(get_user_name())}\n\n" + self._focus(parse_number(focus_tab))
         found = self._ticket(path, ticket, additional_folders)
         answer = (f"**User:** `{get_user_name()}`\n\n"
                   f"{self._orientation_context(path, found)}")
@@ -216,6 +233,23 @@ class OrientationService:
             answer += "\n\n" + found.section
         calibration = self._calibration(path, key, interpretation)
         return f"{answer}\n\n{calibration}" if calibration else answer
+
+    # === The section of an intent ===
+
+    def tab_section(self, number: str) -> str:
+        """The section a deployed agent's prompt ends with in the intent of ticket `number`."""
+        return (f"# Intent Tab\n\nYou work in the Intent Tab `{number}`. {TAB_INTRODUCTION}\n\n"
+                f"{self.tab_context(number)}\n\n## Your folder\n\n{TAB_FOLDER_RULE}\n")
+
+    @_one_registry
+    def tab_context(self, number: str) -> str:
+        """What belongs to the focus ticket `number` on this machine, as Markdown.
+
+        It depends on the ticket alone, not on an agent or a window. A bad link
+        or an unknown ticket is reported in the text; unreadable shelves raise
+        TicketStorageError.
+        """
+        return f"**User:** {code(get_user_name())}\n\n{self._focus(number)}"
 
     def _focus(self, number: str) -> str:
         entities = self.db.get_workspaces()
@@ -694,6 +728,9 @@ class OrientationService:
         An agent is installed into its workspace and into every folder it has in
         an intent, `DuetData/intents/bb/int_<ticket>/<agent>`. `focus_tab`, a
         ticket number, limits the deploy to the agent's folder in that intent.
+        The prompt in an intent's folder ends with the section of its ticket
+        (`tab_section`); the one in the agent's workspace, which serves windows
+        of any ticket, has none, and its sessions call `orientation`.
 
         Agent build and installation failures and invalid change files raise AgentDeployError.
         Returns `{status, mode, notes, deployed, warnings, errors}` or `{status: "unknown", reason}`
@@ -725,9 +762,16 @@ class OrientationService:
             folder = intents / f"int_{focus_tab}" / manifest.name
             if folder not in intent_folders(intents, manifest.name):
                 raise AgentDeployError(f"@{manifest.name}", f"the agent has no folder in {focus_tab}: {folder}")
-            targets = [folder]
+            targets = {folder: focus_tab}
         elif manifest.deploy_mode == "agent":
-            targets = [Path(drive_path), *intent_folders(intents, manifest.name)]
+            targets = {Path(drive_path): None, **intent_folders(intents, manifest.name)}
+
+        def tab_section(number: str) -> str:
+            try:
+                return self.tab_section(number)
+            except TicketStorageError as exc:
+                raise AgentInstallError(
+                    f"@{manifest.name}", f"could not read the ticket shelves for {number}") from exc
 
         report = _deploy_instructions(
             Path(drive_path),
@@ -735,6 +779,7 @@ class OrientationService:
             get_repos_path(),
             self._build_workspace_folders(),
             targets,
+            tab_section,
         )
         return {"status": "ok", **report}
 

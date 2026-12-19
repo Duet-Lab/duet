@@ -227,8 +227,11 @@ class TestIntentFolders:
         init_services(lab["service"], EntitiesService(lab["service"].db), time.time())
 
         def prompt(folder: Path) -> str | None:
+            """The agent's own text, without the section of the intent."""
             file = folder / ".claude" / "agents" / "Proj.md"
-            return file.read_text().rstrip().rsplit("\n", 1)[-1] if file.is_file() else None
+            if not file.is_file():
+                return None
+            return file.read_text().split("\n# Intent Tab\n")[0].rstrip().rsplit("\n", 1)[-1]
         return ws, intents, prompt
 
     async def test_agent_deploy_reaches_every_folder(self, agent, client):
@@ -249,6 +252,61 @@ class TestIntentFolders:
         assert response.status_code == 200
         assert prompt(intents / "int_ABCX02/Proj") == "version one"
         assert prompt(ws) is None and prompt(intents / "int_ABCX01/Proj") is None
+
+    CLIENT_FILES = (".claude/agents/Proj.md", ".codex/duet-instructions.md", ".agents/agents/Proj/agent.md")
+
+    async def test_each_intent_gets_the_section_of_its_ticket(self, agent, lab, client):
+        ws, intents, _ = agent
+        tabs = {ticket: intents / f"int_{ticket}/Proj" for ticket in ("ABCX01", "ABCX02")}
+        (intents / "int_notes/Proj").mkdir(parents=True)
+
+        def texts(folder: Path) -> list[str]:
+            return [(folder / name).read_text() for name in self.CLIENT_FILES]
+
+        for body in ({}, {"focus_tab": "ABCX01"}):
+            response = await client.post("/deploy-instructions", json={"workspace_path": "@Proj", **body})
+            assert response.status_code == 200
+            for ticket, folder in tabs.items():
+                section = lab["service"].tab_section(ticket)
+                assert f"Intent Tab `{ticket}`" in section and "update_environment_directory" in section
+                for text in texts(folder):
+                    assert text.endswith(f"version one\n\n{section}")
+            assert all(text.endswith("version one\n") for text in texts(ws))
+        assert list((intents / "int_notes/Proj").iterdir()) == []
+
+    async def test_the_section_follows_the_ticket_and_unchanged_files_stay(self, agent, client, monkeypatch):
+        _, intents, _ = agent
+        body = {"workspace_path": "@Proj", "focus_tab": "ABCX01"}
+        files = [intents / "int_ABCX01/Proj" / name for name in self.CLIENT_FILES]
+        monkeypatch.setattr(OrientationService, "tab_context", lambda self, number: f"context of {number}")
+        await client.post("/deploy-instructions", json=body)
+        before = [f.stat().st_mtime_ns for f in files]
+        await client.post("/deploy-instructions", json=body)
+        assert [f.stat().st_mtime_ns for f in files] == before
+        monkeypatch.setattr(OrientationService, "tab_context", lambda self, number: "another workspace")
+        await client.post("/deploy-instructions", json=body)
+        assert all("another workspace" in f.read_text() and "context of" not in f.read_text() for f in files)
+
+    async def test_an_unknown_ticket_is_reported_in_the_section(self, agent, client):
+        _, intents, _ = agent
+        await client.post("/deploy-instructions", json={"workspace_path": "@Proj", "focus_tab": "ABCX01"})
+        text = (intents / "int_ABCX01/Proj/.claude/agents/Proj.md").read_text()
+        assert "**Errors:**" in text and "ABCX01" in text
+
+    async def test_unreadable_shelves_stop_only_the_intents(self, agent, client, monkeypatch):
+        from services.tickets.model import TicketStorageError
+        ws, intents, prompt = agent
+
+        def unavailable(self, number):
+            raise TicketStorageError("private data")
+
+        monkeypatch.setattr(OrientationService, "tab_context", unavailable)
+        for body in ({"focus_tab": "ABCX01"}, {}):
+            response = await client.post("/deploy-instructions", json={"workspace_path": "@Proj", **body})
+            assert response.status_code == 500
+            assert "ticket shelves" in response.json()["error"] and "private data" not in response.json()["error"]
+            assert prompt(intents / "int_ABCX01/Proj") is None
+        assert prompt(ws) == "version one"
 
     async def test_focus_tab_refusals(self, agent, lab, client):
         ws, intents, _ = agent

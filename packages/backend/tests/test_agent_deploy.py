@@ -6,7 +6,7 @@ import stat
 import pytest
 
 from services.agent_templates import AgentDeployError, AgentInstallError
-from services.deploy_instructions import deploy_instructions
+from services.deploy_instructions import CLAUDE_DISALLOWED_TOOL, deploy_instructions
 from services.manifest import read_manifest
 
 
@@ -165,7 +165,10 @@ def test_agent_mode_keeps_the_authors_fields_as_written(agent_lab):
     put(home / "style.md", f"---\nname: Role\n{fields}---\nPrompt\n")
     run()
     text = (ws / ".claude/agents/Role.md").read_text()
-    assert text.startswith(f'---\nname: "Role"\ndescription: "Role"\n{fields}---\n<!-- ')
+    assert text.startswith(
+        f'---\nname: "Role"\ndescription: "Role"\n'
+        f"disallowedTools: {CLAUDE_DISALLOWED_TOOL}\n{fields}---\n<!-- "
+    )
 
     put(home / "style.md", "---\n{name: Role, model: opus}\n---\nPrompt\n")
     with pytest.raises(AgentDeployError, match="frontmatter layout"):
