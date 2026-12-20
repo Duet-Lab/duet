@@ -279,7 +279,7 @@ DuetData/
 │       │   └── {key}-{pid}.json       # window marker: a window Duet opened — key is a ticket number or @{workspace} (Extension writes)
 │       └── active.json            # order of active intents, set by dragging (Extension writes)
 │   └── bb/                        # focus tabs of the BB shell (Backend writes)
-│       ├── tabs.yaml              # `pinned` and `active`: the tabs on the bar, in order; every other tab is in the Basket
+│       ├── tabs.yaml              # `pinned` and `active`: the tabs on the bar, in order; every other tab is in the Basket. `new-1` in `active` is a New intent tab, without a ticket yet; `newIntents` has the colors of those
 │       ├── tabs.yaml.bad          # an unreadable `tabs.yaml`, set aside for the person to look at
 │       └── {code}/{ticket}/       # one tab; the folder never moves, because BB environments and sessions refer to it
 │           ├── tab.yaml           # `sectionId` (the BB section), `color`, `paused`

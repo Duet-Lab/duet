@@ -6,6 +6,11 @@ DUE/DUE102/tab.yaml       one tab: sectionId, color, paused
 DUE/DUE102/<Agent>/       an agent's folder in this tab
 ```
 
+A New intent tab has no ticket yet, so it has no folder either. It is a line
+`new-1` in the active row of `tabs.yaml`, and its color is under `newIntents` in
+the same file. One that isn't in the row doesn't exist. The tab of the ticket
+chosen in it takes its place and its color.
+
 - A tab's folder never moves: BB environments and client session history refer to
   its path. So where the tab is shown is recorded in `tabs.yaml`, not in the path.
 - A tab that `tabs.yaml` doesn't list is in the Basket. Nothing else says so, and
@@ -24,7 +29,7 @@ import logging
 import os
 import re
 import threading
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time
 from pathlib import Path
 
@@ -41,6 +46,9 @@ BAD_LAYOUT_FILE = "tabs.yaml.bad"
 TAB_FILE = "tab.yaml"
 
 PINNED, ACTIVE, BASKET = "pinned", "active", "basket"
+NEW_INTENTS = "newIntents"
+NEW_INTENT_RE = re.compile(r"new-([1-9][0-9]{0,5})")
+COLOR_RE = re.compile(r"#[0-9a-fA-F]{6}")
 EMPTY_LAYOUT = "pinned: []\nactive: []\n"
 
 # Distinguishes "no preference" from `before=None`, the end of the row.
@@ -55,11 +63,13 @@ class TabError(Exception):
 
 @dataclass(frozen=True)
 class Layout:
-    """The tabs on the bar. A tab in neither list is in the Basket."""
+    """The tabs on the bar. A tab in neither list is in the Basket, and a New intent tab is gone."""
 
     pinned: tuple[str, ...] = ()
     active: tuple[str, ...] = ()
     errors: tuple[str, ...] = ()
+    # The colors of the New intent tabs in the active row.
+    new_colors: dict[str, str] = field(default_factory=dict)
 
     def place(self, number: str) -> str:
         return PINNED if number in self.pinned else ACTIVE if number in self.active else BASKET
@@ -120,10 +130,11 @@ class TabStore:
             _, layout = self._layout()
             tabs = [self.tab(number) for number in self.numbers()]
         known = {tab.number for tab in tabs}
+        known.update(n for n in layout.active if is_new_intent(n))
         missing = [n for n in (*layout.pinned, *layout.active) if n not in known]
         errors = [*layout.errors, *(f"{LAYOUT_FILE} lists {n}, but it has no tab folder" for n in missing)]
-        return (Layout(tuple(n for n in layout.pinned if n in known),
-                       tuple(n for n in layout.active if n in known), tuple(errors)), tabs)
+        return (replace(layout, pinned=tuple(n for n in layout.pinned if n in known),
+                        active=tuple(n for n in layout.active if n in known), errors=tuple(errors)), tabs)
 
     def layout(self) -> Layout:
         with _lock:
@@ -139,7 +150,7 @@ class TabStore:
         section, color, paused, error = data.get("sectionId"), data.get("color"), None, None
         if not isinstance(section, str) or not section.strip():
             section, error = None, "`sectionId` is missing"
-        if not isinstance(color, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+        if not isinstance(color, str) or not COLOR_RE.fullmatch(color):
             color = None  # The tab opens without one and gets a new one when it joins the row.
         try:
             paused = _moment(data.get("paused"))
@@ -153,7 +164,7 @@ class TabStore:
         A failed read is not such a file: it raises, and the layout stays where it is.
         """
         path, bad = self.root / LAYOUT_FILE, self.root / BAD_LAYOUT_FILE
-        text, lists = EMPTY_LAYOUT, {PINNED: [], ACTIVE: []}
+        text, lists, colors = EMPTY_LAYOUT, {PINNED: [], ACTIVE: []}, {}
         errors = []
         try:
             raw = path.read_bytes()
@@ -164,7 +175,8 @@ class TabStore:
         if raw is not None:
             try:
                 text = raw.decode("utf-8")
-                lists = _lists(load_mapping(text))
+                data = load_mapping(text)
+                lists, colors = _lists(data), data.get(NEW_INTENTS)
             except ValueError as error:
                 logger.warning("Set aside an unreadable %s: %s", path, error)
                 text = EMPTY_LAYOUT
@@ -176,15 +188,18 @@ class TabStore:
             errors.append(f"{LAYOUT_FILE} was unreadable, so its tabs went to the Basket. The old file "
                           f"is {bad}; delete it once you don't need it")
         pinned, active = [], []
-        for number in lists[PINNED] + lists[ACTIVE]:
-            if not isinstance(number, str) or not TICKET_NUMBER_RE.fullmatch(number):
-                errors.append(f"{LAYOUT_FILE}: `{number}` is not a ticket number")
         for target, source in ((pinned, lists[PINNED]), (active, lists[ACTIVE])):
             for number in source:
-                if (isinstance(number, str) and TICKET_NUMBER_RE.fullmatch(number)
-                        and number not in pinned and number not in active):
+                if not isinstance(number, str) or not (
+                        TICKET_NUMBER_RE.fullmatch(number) or target is active and is_new_intent(number)):
+                    errors.append(f"{LAYOUT_FILE}: `{number}` is not a ticket number")
+                elif number not in pinned and number not in active:
                     target.append(number)
-        return text, Layout(tuple(pinned), tuple(active), tuple(errors))
+        colors = colors if isinstance(colors, dict) else {}
+        # A color that makes no sense costs the tab only its color.
+        colors = {number: color for number in active if is_new_intent(number)
+                  and isinstance(color := colors.get(number), str) and COLOR_RE.fullmatch(color)}
+        return text, Layout(tuple(pinned), tuple(active), tuple(errors), colors)
 
     # === Changes ===
 
@@ -195,12 +210,17 @@ class TabStore:
         back: only `show` does. A pin can't be paused either. `before` is the
         neighbor to stand in front of, or None for the end of the row. Without
         it a tab that is already in the row keeps its position.
+
+        A New intent tab has nothing to pause: off the bar it is gone. It can't
+        be pinned.
         """
         with _lock:
             text, layout = self._layout()
             source = layout.place(number)
-            if source == BASKET or (source == PINNED and to == BASKET):
+            if source == BASKET or (source == PINNED and to == BASKET) or (to == PINNED and is_new_intent(number)):
                 return layout
+            if to == BASKET and is_new_intent(number):
+                return self._write(text, layout, _without(layout, number))
             if to == BASKET:
                 try:
                     self._edit(number, "paused", datetime.now().astimezone().isoformat(timespec="seconds"))
@@ -216,13 +236,34 @@ class TabStore:
             row.insert(row.index(before) if before in row else len(row), number)
             return self._write(text, layout, replace(rest, **{to: tuple(row)}))
 
-    def show(self, number: str) -> Layout:
-        """Bring a tab back from the Basket to the end of the active row."""
+    def add_new_intent(self) -> str:
+        """Add a New intent tab at the end of the active row and return its ID."""
+        with _lock:
+            text, layout = self._layout()
+            try:
+                self.root.mkdir(parents=True, exist_ok=True)  # It can be the very first tab.
+            except OSError as error:
+                raise TabError(f"couldn't create {self.root}: {error}") from error
+            number = f"new-{max((_new_number(n) for n in layout.active), default=0) + 1}"
+            self._write(text, layout, replace(
+                layout, active=(*layout.active, number),
+                new_colors={**layout.new_colors, number: choose_color(self._colors(layout))}))
+            return number
+
+    def show(self, number: str, instead: str | None = None) -> Layout:
+        """Bring a tab back from the Basket to the active row: in place of `instead`, a New intent tab, or at the end.
+
+        A tab that is already on the bar stays where it is, and `instead` goes: it has done its work.
+        """
         with _lock:
             text, layout = self._layout()
             if layout.place(number) == BASKET:
-                self._refresh_color(number, layout)
-                layout = self._write(text, layout, replace(layout, active=(*layout.active, number)))
+                self._refresh_color(number, layout, instead)
+                row = [number if n == instead else n for n in layout.active]
+                layout = self._write(text, layout, replace(
+                    layout, active=tuple(row if number in row else [*row, number])))
+            elif instead in layout.active:
+                layout = self._write(text, layout, _without(layout, instead))
             try:
                 self._edit(number, "paused", None)
             except OSError as error:
@@ -230,33 +271,40 @@ class TabStore:
                 logger.warning("Couldn't clear `paused` of %s: %s", number, error)
             return layout
 
-    def create(self, number: str, section_id: str) -> bool:
-        """Create a tab at the end of the active row. An existing one is left as it is: False."""
+    def create(self, number: str, section_id: str, instead: str | None = None) -> bool:
+        """Create a tab in the active row: in place of `instead`, a New intent tab, with its color, or at the end.
+
+        An existing one is left as it is: False.
+        """
         with _lock:
             if self.exists(number):
                 return False
             _, layout = self._layout()
             folder = self.folder(number)
-            color = choose_color(self._colors(layout))
+            color = layout.new_colors.get(instead) or choose_color(self._colors(layout))
             try:
                 folder.mkdir(parents=True, exist_ok=True)
                 replace_file(folder / TAB_FILE, f'sectionId: {section_id}\ncolor: "{color}"\n')
             except OSError as error:
                 raise TabError(f"couldn't create the tab of {number}: {error}") from error
-            self.show(number)
+            self.show(number, instead)
             return True
 
-    def _colors(self, layout: Layout, but: str | None = None) -> list[str | None]:
+    def _colors(self, layout: Layout, *but: str | None) -> list[str | None]:
         """The colors on the bar. A pin shows its own when it is selected, so it counts too."""
-        return [self.tab(number).color for number in (*layout.pinned, *layout.active) if number != but]
+        return [layout.new_colors.get(number) if is_new_intent(number) else self.tab(number).color
+                for number in (*layout.pinned, *layout.active) if number not in but]
 
-    def _refresh_color(self, number: str, layout: Layout) -> None:
-        """Give a tab that joins the row a new color if its own is taken or missing."""
-        taken = [color.lower() for color in self._colors(layout, but=number) if color]
+    def _refresh_color(self, number: str, layout: Layout, instead: str | None = None) -> None:
+        """Give a tab that joins the row a new color if its own is taken or missing.
+
+        The new one is that of the New intent tab it replaces, if any.
+        """
+        taken = [color.lower() for color in self._colors(layout, number, instead) if color]
         color = self.tab(number).color
         if color is None or color.lower() in taken:
             try:
-                self._edit(number, "color", choose_color(taken))
+                self._edit(number, "color", layout.new_colors.get(instead) or choose_color(taken))
             except OSError as error:
                 logger.warning("Couldn't give %s a color: %s", number, error)
 
@@ -279,10 +327,22 @@ class TabStore:
             for key in (PINNED, ACTIVE):
                 if getattr(old, key) != getattr(new, key):
                     text = set_key(text, key, list(getattr(new, key)), notes)
+            new = replace(new, new_colors={n: new.new_colors[n] for n in new.active if n in new.new_colors})
+            if old.new_colors != new.new_colors:
+                text = set_key(text, NEW_INTENTS, new.new_colors or None)
             replace_file(path, text)
         except (OSError, YamlFileError) as error:
             raise TabError(f"couldn't change {path}: {error}. The tab stays where it was") from error
         return new
+
+
+def is_new_intent(number: object) -> bool:
+    return isinstance(number, str) and NEW_INTENT_RE.fullmatch(number) is not None
+
+
+def _new_number(number: str) -> int:
+    found = NEW_INTENT_RE.fullmatch(number)
+    return int(found[1]) if found else 0
 
 
 def _without(layout: Layout, number: str) -> Layout:

@@ -56,6 +56,14 @@ class TestYamlEdit:
         assert edited == "pinned:\n  - ABC003\n# the row\nactive:\n  - ABC002\n\n# the end\nnote: kept\n"
         assert set_key(edited, "active", []).endswith("active: []\n\n# the end\nnote: kept\n")
 
+    def test_a_mapping_comes_and_goes_without_touching_its_neighbors(self):
+        text = "active:\n  - new-1 # mine\n# the end\n"
+        one = set_key(text, "newIntents", {"new-1": "#1f7a7a"})
+        assert one == text + 'newIntents:\n  new-1: "#1f7a7a"\n'
+        two = set_key(one + "# after\nnote: kept\n", "newIntents", {"new-1": "#1f7a7a", "new-2": "#6b3fa0"})
+        assert two == one + '  new-2: "#6b3fa0"\n# after\nnote: kept\n'
+        assert set_key(one, "newIntents", None) == text
+
     @pytest.mark.parametrize("text", ["", "- a\n", "a: 1\na: 2\n", "a: [\n", "a: \x00\n", "!!set {test: null}\n"])
     def test_refuses_what_is_not_a_mapping(self, text):
         with pytest.raises(YamlFileError):
@@ -277,6 +285,71 @@ class TestStore:
         [w.join() for w in workers]
         pinned, active = row(tabs)
         assert sorted(pinned + active) == ["ABC001", "ABC002", "ABCX01"]
+
+
+class TestNewIntents:
+    """Tabs without a ticket: lines of `tabs.yaml` and nothing else."""
+
+    def test_they_join_the_row_with_colors_of_their_own_and_move_like_the_others(self, tabs):
+        assert [tabs.add_new_intent(), tabs.add_new_intent()] == ["new-1", "new-2"]
+        before = tabs.layout()
+        assert before.active[-2:] == ("new-1", "new-2")
+        shown = [tabs.tab(n).color for n in (*before.pinned, *before.active) if not n.startswith("new")]
+        assert len({*shown, *before.new_colors.values()}) == len(shown) + 2
+        tabs.place("new-2", "active", before.active[0])
+        tabs.place(before.active[0], "active", "new-1")
+        after = tabs.layout()
+        assert after.active == ("new-2", *before.active[1:-2], before.active[0], "new-1")
+        assert after.new_colors == before.new_colors and not after.errors
+
+    def test_one_can_be_the_very_first_tab(self, tmp_path):
+        store = TabStore(tmp_path / "intents" / "bb")
+        assert store.add_new_intent() == "new-1" and store.layout().active == ("new-1",)
+
+    def test_off_the_bar_they_are_gone(self, tabs):
+        text = (tabs.root / "tabs.yaml").read_bytes()
+        tabs.add_new_intent()
+        tabs.place("new-1", "pinned")
+        assert "new-1" in tabs.layout().active, "can't be pinned"
+        tabs.place("new-1", "basket")
+        assert (tabs.root / "tabs.yaml").read_bytes() == text
+        tabs.place("new-1", "active", None)
+        assert (tabs.root / "tabs.yaml").read_bytes() == text, "a late drag doesn't bring it back"
+
+    def test_a_new_tab_takes_the_place_and_the_color(self, tabs):
+        tabs.add_new_intent(), tabs.add_new_intent()
+        before = tabs.layout()
+        assert tabs.create("ABC050", "sec_new", "new-1")
+        after = tabs.layout()
+        assert after.active == tuple("ABC050" if n == "new-1" else n for n in before.active)
+        assert tabs.tab("ABC050").color == before.new_colors["new-1"]
+        assert after.new_colors == {"new-2": before.new_colors["new-2"]}
+
+    def test_a_tab_from_the_basket_takes_the_place(self, tabs):
+        tabs.place("ABC001", "basket")
+        color = tabs.tab("ABC001").color
+        tabs.add_new_intent()
+        tabs.place("new-1", "active", "ABC002")
+        row = tabs.layout().active
+        tabs.show("ABC001", "new-1")
+        assert tabs.layout().active == tuple("ABC001" if n == "new-1" else n for n in row)
+        assert tabs.tab("ABC001").color == color
+
+    def test_a_tab_on_the_bar_stays_and_the_new_intent_goes(self, tabs):
+        before = tabs.layout()
+        tabs.add_new_intent()
+        tabs.show("ABC002", "new-1")
+        assert tabs.layout() == before
+
+    def test_one_closed_meanwhile_leaves_the_end_of_the_row(self, tabs):
+        tabs.create("ABC050", "sec_new", "new-7")
+        assert tabs.layout().active[-1] == "ABC050"
+
+    def test_odd_lines(self, tabs):
+        (tabs.root / "tabs.yaml").write_text("pinned: [new-3]\nactive: [new-1, new-2, new-0]\nnewIntents:\n  new-1: red\n  new-9: '#1f7a7a'\n")
+        layout, _ = tabs.read()
+        assert (layout.pinned, layout.active, layout.new_colors) == ((), ("new-1", "new-2"), {})
+        assert [error.split("`")[1] for error in layout.errors] == ["new-3", "new-0"]
 
 
 class TestPages:
@@ -530,6 +603,24 @@ class TestRoutes:
         await local.post("/tabs/place", json={"tab": "ABC001", "to": "pinned"})
         assert (await open_ticket(existing="ABC001"))["tab"]["place"] == "pinned", "a tab on the bar keeps its place"
 
+    async def test_a_new_intent_becomes_a_ticket(self, lab, local):
+        row = [tab["ticket"] for tab in (await local.get("/tabs")).json()["tabs"] if tab["place"] == "active"]
+        answer = (await local.post("/tabs/new-intent", json={})).json()["tab"]
+        assert (answer["ticket"], answer["new"], answer["place"], answer["errors"]) == (None, "new-1", "active", [])
+        assert answer in (await local.get("/tabs")).json()["tabs"]
+        await local.post("/tabs/place", json={"tab": "new-1", "to": "active", "before": row[0]})
+        number = (await local.post("/navigator/open", json={"workspace": "Lab", "new": "idea", "instead": "new-1"})).json()["ticket"]["number"]
+        assert lab["store"].layout().active == ("new-1", *row), "nothing is replaced before the tab is there"
+        made = (await local.post("/tabs/create", json={"ticket": number, "sectionId": "sec_idea", "instead": "new-1"})).json()
+        assert made["created"] and made["tab"]["color"] == answer["color"]
+        assert lab["store"].layout().active == (number, *row)
+        # Chosen from another New intent: the ticket is on the bar already, so only that one goes.
+        await local.post("/tabs/new-intent", json={})
+        await local.post("/navigator/open", json={"existing": number, "instead": "new-1"})
+        assert lab["store"].layout().active == (number, *row)
+        refused = await local.post("/navigator/open", json={"existing": number, "instead": "ABC001"})
+        assert refused.status_code == 409
+
     async def test_after_a_ticket_is_created_no_answer_invites_to_create_it_again(self, lab, local, monkeypatch):
         """The drive stalls between the creation and the reading for the answer."""
         real = service_module.navigator.create
@@ -582,7 +673,7 @@ class TestRoutes:
 
         await local.post("/tabs/place", json={"tab": "ABC001", "to": "basket"})
         monkeypatch.setattr(TabStore, "show",
-                            lambda self, number: (real_show(self, number), settings.write_bytes(content))[0])
+                            lambda self, number, instead=None: (real_show(self, number, instead), settings.write_bytes(content))[0])
         back = await local.post("/navigator/open", json={"existing": "ABC001"})
         settings.write_bytes(whole)
         assert back.status_code == 200 and back.json()["tab"]["place"] == "active"
@@ -701,7 +792,7 @@ class TestBringBack:
         assert "version one" in prompt.read_text(), "the Basket is skipped"
         seen = []
         real = TabStore.show
-        monkeypatch.setattr(TabStore, "show", lambda self, number: (seen.append(prompt.read_text()), real(self, number))[1])
+        monkeypatch.setattr(TabStore, "show", lambda self, number, instead=None: (seen.append(prompt.read_text()), real(self, number, instead))[1])
         assert get_tabs_service().bring_back("ABC001") == []
         assert "version two" in seen[0] and lab["store"].layout().active[-1] == "ABC001"
 

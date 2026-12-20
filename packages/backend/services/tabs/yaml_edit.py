@@ -46,9 +46,9 @@ def load_mapping(text: str) -> dict:
         loader.dispose()
 
 
-def set_key(text: str, key: str, value: str | list[str] | None,
+def set_key(text: str, key: str, value: str | list[str] | dict[str, str] | None,
             notes: dict[str, ListNote] | None = None) -> str:
-    """Return `text` with a top-level key set to a string or a list, or removed for None.
+    """Return `text` with a top-level key set to a string, a list, or a mapping, or removed for None.
 
     Other keys, comments, and line endings stay. Inside a list, comments go with
     their items: those in `notes`, by default the ones the file has now. The result is parsed again, so
@@ -105,9 +105,11 @@ def list_notes(text: str) -> dict[str, ListNote]:
     return notes
 
 
-def _render(value: str | list[str], newline: str, notes: dict[str, ListNote]) -> str:
+def _render(value: str | list[str] | dict[str, str], newline: str, notes: dict[str, ListNote]) -> str:
     if isinstance(value, str):
         return f" {format_scalar(value)}"
+    if isinstance(value, dict):
+        return "".join(f"{newline}  {key}: {format_scalar(item)}" for key, item in value.items()) or " {}"
     lines = []
     for item in value:
         note = notes.get(item, ListNote())
@@ -116,12 +118,13 @@ def _render(value: str | list[str], newline: str, notes: dict[str, ListNote]) ->
 
 
 def _end(node: yaml.Node, text: str) -> int:
-    """Where a value ends. A block list's own mark lies after the comments that follow it.
+    """Where a value ends. The own mark of a block list or mapping lies after the comments that follow it.
 
     The comment beside the last item belongs to that item, not to what follows the list.
     """
-    if isinstance(node, yaml.SequenceNode) and not node.flow_style and node.value:
-        end = _end(node.value[-1], text)
+    if isinstance(node, yaml.CollectionNode) and not node.flow_style and node.value:
+        last = node.value[-1]
+        end = _end(last[1] if isinstance(node, yaml.MappingNode) else last, text)
         beside = re.compile(r"[ \t]+#[^\r\n]*").match(text, end)
         return beside.end() if beside else end
     return node.end_mark.index

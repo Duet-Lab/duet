@@ -13,7 +13,7 @@ from services.agent_templates import AgentDeployError
 from services.resolve_paths import list_ticket_folders
 from services.tabs.locks import DeployBusy, deploy_lock
 from services.tabs.pages import PageError, PageWriter, check_page
-from services.tabs.store import ACTIVE, BASKET, PINNED, UNSET, Layout, Tab, TabError
+from services.tabs.store import ACTIVE, BASKET, PINNED, UNSET, Layout, Tab, TabError, is_new_intent
 from services.tabs.tickets import TicketFacts, read_tickets
 from services.tickets.model import TicketError, TicketLookupError, owner_for_code, owners_with_codes, parse_number
 from services.tickets.naming import humanize_name
@@ -40,27 +40,36 @@ class TabsService:
         facts = self._read([tab.number for tab in tabs])
         shared = _shared_sections(tabs)
         by_number = {tab.number: self._describe(tab, layout, facts[tab.number], shared) for tab in tabs}
+        by_number.update({number: _describe_new(number, layout) for number in layout.active if is_new_intent(number)})
         basket = sorted((tab for tab in tabs if layout.place(tab.number) == BASKET),
                         key=lambda tab: tab.paused.timestamp() if tab.paused else 0, reverse=True)
         order = [*layout.pinned, *layout.active, *(tab.number for tab in basket)]
         return {"tabs": [by_number[number] for number in order], "errors": list(layout.errors)}
 
-    def create(self, ticket: object, section_id: object) -> dict:
-        """Create the tab of a ticket, or return the one it already has with `created: false`."""
-        number = _number(ticket)
+    def new_intent(self) -> dict:
+        """Add a New intent tab: a tab without a ticket, for choosing one."""
+        number = self.store.add_new_intent()
+        return {"tab": _describe_new(number, self.store.layout())}
+
+    def create(self, ticket: object, section_id: object, instead: object = None) -> dict:
+        """Create the tab of a ticket, or return the one it already has with `created: false`.
+
+        `instead` is the New intent tab where the ticket was chosen: the new tab takes its place.
+        """
+        number, instead = _number(ticket), _new_intent(instead)
         if not isinstance(section_id, str) or not _SECTION_RE.fullmatch(section_id):
             raise TabError("`sectionId` must be a BB section ID")
         facts = self._read([number], live=True)[number]
         if not facts.folder:
             raise TabError(facts.errors[0])
-        return {"created": self.store.create(number, section_id), "tab": self.tab(number, facts)}
+        return {"created": self.store.create(number, section_id, instead), "tab": self.tab(number, facts)}
 
     def place(self, tab: object, to: object, before: object = UNSET) -> dict:
         """Move a tab on the bar or pause it. Reads no tickets, so a stalled drive can't delay it."""
         if to not in (PINNED, ACTIVE, BASKET):
             raise TabError("`to` must be `active`, `pinned`, or `basket`")
-        neighbor = before if before is UNSET or before is None else _number(before)
-        layout = self.store.place(_number(tab), to, neighbor)
+        neighbor = before if before is UNSET or before is None else _on_the_bar(before)
+        layout = self.store.place(_on_the_bar(tab), to, neighbor)
         return {"pinned": list(layout.pinned), "active": list(layout.active)}
 
     def save_page(self, ticket: object, page: object) -> dict:
@@ -75,14 +84,18 @@ class TabsService:
         return {"ok": True}
 
     def open_ticket(self, existing: object = None, workspace: object = None, new: object = None,
-                    home: object = False) -> dict:
+                    home: object = False, instead: object = None) -> dict:
         """Find or create a ticket for the navigator and bring its tab back if it has one.
 
         Exactly one of: `existing`, a ticket number; `workspace` with `new`, the
         name of a ticket to create; `workspace` with `home`, for its Curator. A
         ticket without a tab is returned with `tab: null`: the shell makes the
         BB section first and then calls `create`.
+
+        `instead` is the New intent tab where the ticket was chosen. The ticket's
+        tab takes its place, or just replaces it when it is on the bar already.
         """
+        instead = _new_intent(instead)
         texts = [value for value in (existing, workspace, new) if value is not None]
         ways = [existing is not None, new is not None, home is True]
         if (not all(isinstance(value, str) for value in texts) or ways.count(True) != 1
@@ -90,11 +103,11 @@ class TabsService:
             raise TabError("pass `existing`, or `workspace` with either `new` or `home: true`")
         env = self._orientation.ticket_env()
         if new is not None:
-            return self._opened(navigator.create(env, workspace, new), created=True)
+            return self._opened(navigator.create(env, workspace, new), instead, created=True)
         return self._opened(navigator.take(env, existing) if existing is not None
-                            else navigator.open_home(env, workspace))
+                            else navigator.open_home(env, workspace), instead)
 
-    def _opened(self, ticket: dict, created: bool = False) -> dict:
+    def _opened(self, ticket: dict, instead: str | None = None, created: bool = False) -> dict:
         """The answer for a ticket that has been found, taken into work, or created.
 
         From here on nothing may say that nothing was changed. A person who then
@@ -107,7 +120,7 @@ class TabsService:
             # Without a tab the bar isn't read at all: a layout that can't be read would hide the number.
             known = self.store.exists(number)
             if known:
-                errors = self.bring_back(number)
+                errors = self.bring_back(number, instead)
             # After the deploys, which take a while: another window may have sent its last page meanwhile.
             facts = self._facts_again(ticket)
             if known:
@@ -138,7 +151,7 @@ class TabsService:
                                errors=("the ticket is open, but couldn't be read again; its icon, files, "
                                        "and last page are unknown for now",))
 
-    def bring_back(self, number: str) -> list[str]:
+    def bring_back(self, number: str, instead: str | None = None) -> list[str]:
         """Put a tab from the Basket on the bar, with its agents' instructions up to date.
 
         Forks, side chats, and handoffs start in an agent's folder without asking
@@ -148,13 +161,15 @@ class TabsService:
         """
         # A tab that is on the bar has nothing to wait for, whatever is being deployed into it.
         if self.store.layout().place(number) != BASKET:
+            self.store.show(number, instead)
             return []
         try:
             with deploy_lock(number):
                 if self.store.layout().place(number) != BASKET:
+                    self.store.show(number, instead)
                     return []
                 errors = [error for agent in self.store.agents(number) if (error := self._deploy(agent, number))]
-                self.store.show(number)
+                self.store.show(number, instead)
                 return errors
         except DeployBusy as error:
             raise TabError(str(error)) from error
@@ -234,6 +249,25 @@ def _shared_sections(tabs: list[Tab]) -> dict[str, list[str]]:
         if tab.section_id:
             owners.setdefault(tab.section_id, []).append(tab.number)
     return {section: numbers for section, numbers in owners.items() if len(numbers) > 1}
+
+
+def _describe_new(number: str, layout: Layout) -> dict:
+    """A New intent tab in the shape of the others. The shell gives it its constant name and icon."""
+    return {
+        "ticket": None, "new": number, "place": ACTIVE, "sectionId": None, "name": None, "icon": None,
+        "color": layout.new_colors.get(number), "filesRoot": None, "shelf": None, "paused": None, "page": None,
+        "errors": [],
+    }
+
+
+def _on_the_bar(raw: object) -> str:
+    return raw if is_new_intent(raw) else _number(raw)
+
+
+def _new_intent(raw: object) -> str | None:
+    if raw is None or is_new_intent(raw):
+        return raw
+    raise TabError("`instead` must be a New intent tab, such as `new-1`")
 
 
 def _number(raw: object) -> str:

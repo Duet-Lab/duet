@@ -376,8 +376,11 @@ def _tab_routes() -> list[Route]:
     def list_tabs() -> dict:
         return get_tabs_service().tabs()
 
-    def create(ticket, sectionId) -> dict:
-        return get_tabs_service().create(ticket, sectionId)
+    def new_intent() -> dict:
+        return get_tabs_service().new_intent()
+
+    def create(ticket, sectionId, instead=None) -> dict:
+        return get_tabs_service().create(ticket, sectionId, instead)
 
     def place(**fields) -> dict:
         return get_tabs_service().place(**fields)
@@ -399,10 +402,11 @@ def _tab_routes() -> list[Route]:
         Route("/navigator/board", _local_json(board, ("workspace",)), methods=["POST"]),
         Route("/navigator/assign-code", _local_json(assign_code, ("workspace",), ("own", "inherit")),
               methods=["POST"]),
-        Route("/navigator/open", _local_json(open_ticket, (), ("existing", "workspace", "new", "home")),
+        Route("/navigator/open", _local_json(open_ticket, (), ("existing", "workspace", "new", "home", "instead")),
               methods=["POST"]),
         Route("/tabs", _local_json(list_tabs, threads=4), methods=["GET"]),
-        Route("/tabs/create", _local_json(create, ("ticket", "sectionId")), methods=["POST"]),
+        Route("/tabs/new-intent", _local_json(new_intent, threads=4), methods=["POST"]),
+        Route("/tabs/create", _local_json(create, ("ticket", "sectionId"), ("instead",)), methods=["POST"]),
         Route("/tabs/place", _local_json(place, ("tab", "to"), ("before",), threads=4), methods=["POST"]),
         Route("/tabs/save-page", _local_json(save_page, ("ticket", "page"), threads=4), methods=["POST"]),
     ]
