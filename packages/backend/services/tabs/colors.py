@@ -1,54 +1,52 @@
-"""The color of a tab: a hue from the palette that VS Code windows use."""
+"""Named hues of BB tabs. A window can change its mood without moving a hue."""
 
 from __future__ import annotations
 
 import math
 import random
-import re
 from collections.abc import Callable, Sequence
 
-# The same list as `INTENT_PALETTE` in the extension (`src/core/intents/colors.ts`);
-# `tests/test_tabs.py` compares the two.
-PALETTE = ("#1f6f43", "#1f4f8f", "#6b3fa0", "#1f7a7a",
-           "#5a6a1f", "#8f4a1f", "#8f1f3f", "#8f1f7a")
-
-
-def choose_color(on_the_bar: Sequence[str | None],
-                 pick: Callable[[Sequence[str]], str] = random.choice) -> str:
-    """Choose a color for a tab that joins the active row.
-
-    It's the free color whose hue is farthest from the hues already on the bar,
-    so tabs are easy to tell apart. The first tab gets a random one, and
-    when every color is taken, the one used least.
-    """
-    taken = [color.lower() for color in on_the_bar if color]
-    hues = [angle for color in taken if (angle := hue(color)) is not None]
-    free = [color for color in PALETTE if color not in taken]
-    if not free:
-        return min(PALETTE, key=taken.count)
-    if not hues:
-        return pick(free)
-    return max(free, key=lambda color: min(_distance(hue(color), other) for other in hues))
-
-
-def hue(color: str) -> float | None:
-    """The OKLCH hue of `#rrggbb` in degrees: the frame of a window keeps this hue."""
-    if not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
-        return None
-    r, g, b = (_linear(int(color[i:i + 2], 16) / 255) for i in (1, 3, 5))
-    # `math.cbrt` needs Python 3.11; nothing here is negative.
-    l = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b) ** (1 / 3)
-    m = (0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b) ** (1 / 3)
-    s = (0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b) ** (1 / 3)
-    a = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s
-    b = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s
-    return math.degrees(math.atan2(b, a)) % 360
+# Measure separation in Joy, even if the requesting window is wearing Ink.
+# Two clients can share the bar while using different appearances.
+JOY = {
+    "red": "#8d232c", "orange": "#ca6e30", "yellow": "#fac62e", "green": "#22814b",
+    "teal": "#105458", "blue": "#316ab8", "purple": "#502572", "pink": "#b2447b",
+    "lilac": "#b397db", "navy": "#0c1371", "forest": "#003c0d",
+}
+PALETTE = tuple(JOY)
+PRIMARY = PALETTE[:8]
 
 
 def _linear(channel: float) -> float:
     return channel / 12.92 if channel <= 0.04045 else ((channel + 0.055) / 1.055) ** 2.4
 
 
-def _distance(one: float, other: float) -> float:
-    gap = abs(one - other) % 360
-    return min(gap, 360 - gap)
+def _oklab(color: str) -> tuple[float, float, float]:
+    r, g, b = (_linear(int(color[i:i + 2], 16) / 255) for i in (1, 3, 5))
+    l = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b) ** (1 / 3)
+    m = (0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b) ** (1 / 3)
+    s = (0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b) ** (1 / 3)
+    return (
+        0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+        1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+        0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
+    )
+
+
+_LAB = {name: _oklab(code) for name, code in JOY.items()}
+
+
+def choose_color(on_the_bar: Sequence[str | None],
+                 pick: Callable[[Sequence[str]], str] = random.choice) -> str:
+    """Maximize distance to the nearest occupied color, including pins.
+
+    Exhaust the primary colors first, then the reserve. Only repeat after
+    all eleven have been used, preferring the least frequent color.
+    """
+    taken = [name for name in on_the_bar if name in _LAB]
+    if not taken:
+        return pick(PRIMARY)
+    free = [name for name in PRIMARY if name not in taken] or [name for name in PALETTE if name not in taken]
+    if not free:
+        return min(PALETTE, key=taken.count)
+    return max(free, key=lambda name: min(math.dist(_LAB[name], _LAB[other]) for other in taken))

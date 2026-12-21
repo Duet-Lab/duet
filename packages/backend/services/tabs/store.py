@@ -35,7 +35,7 @@ from pathlib import Path
 
 from fileio import replace_file
 from services.resolve_paths import TICKET_NUMBER_RE
-from services.tabs.colors import choose_color
+from services.tabs.colors import PALETTE, choose_color
 from services.tabs.yaml_edit import YamlFileError, list_notes, load_mapping, set_key
 
 logger = logging.getLogger(__name__)
@@ -48,7 +48,6 @@ TAB_FILE = "tab.yaml"
 PINNED, ACTIVE, BASKET = "pinned", "active", "basket"
 NEW_INTENTS = "newIntents"
 NEW_INTENT_RE = re.compile(r"new-([1-9][0-9]{0,5})")
-COLOR_RE = re.compile(r"#[0-9a-fA-F]{6}")
 EMPTY_LAYOUT = "pinned: []\nactive: []\n"
 
 # Distinguishes "no preference" from `before=None`, the end of the row.
@@ -150,7 +149,7 @@ class TabStore:
         section, color, paused, error = data.get("sectionId"), data.get("color"), None, None
         if not isinstance(section, str) or not section.strip():
             section, error = None, "`sectionId` is missing"
-        if not isinstance(color, str) or not COLOR_RE.fullmatch(color):
+        if not isinstance(color, str) or color not in PALETTE:
             color = None  # The tab opens without one and gets a new one when it joins the row.
         try:
             paused = _moment(data.get("paused"))
@@ -198,7 +197,7 @@ class TabStore:
         colors = colors if isinstance(colors, dict) else {}
         # A color that makes no sense costs the tab only its color.
         colors = {number: color for number in active if is_new_intent(number)
-                  and isinstance(color := colors.get(number), str) and COLOR_RE.fullmatch(color)}
+                  and isinstance(color := colors.get(number), str) and color in PALETTE}
         return text, Layout(tuple(pinned), tuple(active), tuple(errors), colors)
 
     # === Changes ===
@@ -300,9 +299,9 @@ class TabStore:
 
         The new one is that of the New intent tab it replaces, if any.
         """
-        taken = [color.lower() for color in self._colors(layout, number, instead) if color]
+        taken = [color for color in self._colors(layout, number, instead) if color]
         color = self.tab(number).color
-        if color is None or color.lower() in taken:
+        if color is None or color in taken:
             try:
                 self._edit(number, "color", layout.new_colors.get(instead) or choose_color(taken))
             except OSError as error:

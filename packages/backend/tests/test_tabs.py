@@ -30,8 +30,6 @@ from services.tabs.yaml_edit import YamlFileError, list_notes, load_mapping, set
 from services.tickets import model
 from tests.fixtures import ManifestBuilder
 
-EXTENSION_COLORS = Path(__file__).parents[2] / "extension/src/core/intents/colors.ts"
-
 
 def wait_until(check, timeout: float = 5) -> None:
     deadline = time.monotonic() + timeout
@@ -91,21 +89,36 @@ class TestYamlEdit:
 
 
 class TestColors:
-    def test_the_palette_is_the_one_of_the_extension(self):
-        block = re.search(r"INTENT_PALETTE[^=]*= \[(.*?)\]", EXTENSION_COLORS.read_text(), re.S).group(1)
-        assert tuple(re.findall(r"#[0-9a-f]{6}", block)) == colors.PALETTE
+    def test_first_color_comes_from_the_eight_primary_hues(self):
+        assert colors.choose_color([], pick=lambda options: options[-1]) == "pink"
+        assert colors.PRIMARY == ("red", "orange", "yellow", "green", "teal", "blue", "purple", "pink")
 
-    def test_a_new_color_is_free_and_far_from_the_active_ones(self):
-        assert colors.choose_color([], pick=lambda free: free[3]) == colors.PALETTE[3]
-        row = [colors.PALETTE[0]]
-        while len(row) < len(colors.PALETTE):
-            chosen = colors.choose_color(row)
-            gaps = {c: min(colors._distance(colors.hue(c), colors.hue(t)) for t in row)
-                    for c in colors.PALETTE if c not in row}
-            assert gaps[chosen] == max(gaps.values())
-            row.append(chosen)
-        assert sorted(row) == sorted(colors.PALETTE)
-        assert colors.choose_color([*row, *row[1:]]) == row[0], "with all taken, the rarest"
+    def test_separation_uses_the_full_color_not_just_the_angle(self):
+        assert colors.choose_color(["blue"]) == "yellow"
+        assert colors.choose_color(["red", "blue"]) == "yellow"
+        assert colors.choose_color(["red", "yellow"]) == "blue"
+
+    def test_the_reserve_only_follows_the_eight_primaries(self):
+        for start in colors.PRIMARY:
+            row = [start]
+            while len(row) < 11:
+                choice = colors.choose_color(row)
+                assert choice not in row
+                assert (choice in colors.PRIMARY) == (len(row) < 8)
+                row.append(choice)
+            assert set(row[8:]) == {"lilac", "navy", "forest"}
+            assert colors.choose_color([*row, *row[1:]]) == start
+
+    def test_only_names_are_accepted_on_disk(self, tmp_path):
+        store = TabStore(tmp_path / "bb")
+        folder = store.folder("ABC001")
+        folder.mkdir(parents=True)
+        path = folder / "tab.yaml"
+        for raw in ['"#8d232c"', '"crimson"', '4', '[red]']:
+            path.write_text(f"sectionId: sec_a\ncolor: {raw}\n")
+            assert store.tab("ABC001").color is None
+        path.write_text("sectionId: sec_a\ncolor: orange\n")
+        assert store.tab("ABC001").color == "orange"
 
 
 @pytest.fixture
@@ -171,7 +184,7 @@ class TestStore:
         assert tabs.tab("ABCX01").color == pinned, "nobody took it, so it stays"
 
     def test_no_tab_gets_the_color_of_a_pin(self, tabs):
-        for n in range(10, 15):
+        for n in range(10, 18):
             tabs.create(f"ABC0{n}", f"sec_{n}")
         on_bar = [tabs.tab(n).color for n in (*row(tabs)[0], *row(tabs)[1])]
         assert len(on_bar) == len(set(on_bar)) == len(colors.PALETTE)
@@ -348,7 +361,7 @@ class TestNewIntents:
     def test_odd_lines(self, tabs):
         (tabs.root / "tabs.yaml").write_text("pinned: [new-3]\nactive: [new-1, new-2, new-0]\nnewIntents:\n  new-1: red\n  new-9: '#1f7a7a'\n")
         layout, _ = tabs.read()
-        assert (layout.pinned, layout.active, layout.new_colors) == ((), ("new-1", "new-2"), {})
+        assert (layout.pinned, layout.active, layout.new_colors) == ((), ("new-1", "new-2"), {"new-1": "red"})
         assert [error.split("`")[1] for error in layout.errors] == ["new-3", "new-0"]
 
 
