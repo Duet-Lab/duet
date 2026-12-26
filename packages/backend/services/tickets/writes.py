@@ -707,13 +707,14 @@ def prepare_ticket(env: TicketEnv, ticket: str) -> str:
         try:
             # Exclusive: never over a file that is there, whatever the case of its name on this disk.
             file = open(path, "x", encoding="utf-8", newline="")
-        except FileExistsError:
+        except OSError as error:
+            # Windows refuses to open a folder with "access denied" rather than "file exists".
+            if not isinstance(error, FileExistsError) and not path.is_dir():
+                raise TicketError(f"couldn't create `{path}`: {error}. Nothing was changed.") from error
             if not path.is_file():
                 raise TicketError(f"`{path}` is not a file, so {item.title} has no notepad. Nothing was "
                                   f"changed. Ask the user what it is before moving it.") from None
             outcome = "No changes."
-        except OSError as error:
-            raise TicketError(f"couldn't create `{path}`: {error}. Nothing was changed.") from error
         else:
             try:
                 with file:
