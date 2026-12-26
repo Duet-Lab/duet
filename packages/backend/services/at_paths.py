@@ -4,9 +4,10 @@ Two callers resolve alpha paths and both stand on this module:
 
 - deployment declarations in `context.json` (`skills`, `system_prompt`)
   through `resolve_at_path` below, which returns a path or ``None``;
-- the `resolve_paths` MCP tool (`services/resolve_paths.py`), which adds ticket
-  heads and explains every refusal. Ticket heads are not here: deploy
-  declarations never accept them, and looking one up scans manifests and disk.
+- the `resolve_paths` MCP tool (`services/resolve_paths.py`), which adds the
+  ``DuetData`` head and ticket heads and explains every refusal. Neither is
+  here: deploy declarations never accept them. The data folder is local to a
+  machine, and looking a ticket up scans manifests and disk.
 
 What an alpha path is, decided once:
 

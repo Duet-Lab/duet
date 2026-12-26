@@ -73,10 +73,11 @@ MONTHS = ("January", "February", "March", "April", "May", "June", "July", "Augus
 # `render_markdown` puts `Error:` in front.
 _FORM_REFUSALS = {
     "not_alpha_path": "not an alpha path. An alpha path starts with `@` and a workspace "
-                      "name, a repo, or a ticket number, e.g. `@DuetLab/INDEX.md`, "
-                      "`@Duet.git/README.md`, or `@DUE009`.",
+                      "name, a repo, a ticket number, or `DuetData`, e.g. "
+                      "`@DuetLab/INDEX.md`, `@Duet.git/README.md`, `@DUE009`, or "
+                      "`@DuetData/repos`.",
     "dot_segment": "an alpha path can't contain `.` or `..` segments. Write the full "
-                   "path from the workspace, repo, or ticket.",
+                   "path from the workspace, repo, ticket, or `@DuetData`.",
 }
 
 

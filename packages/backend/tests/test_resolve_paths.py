@@ -309,7 +309,7 @@ class TestDataFolder:
 
 class TestSameGrammarAsDeploy:
     """Deploy declarations and the tool share `services/at_paths.py`; on every
-    address that is not a ticket they must give the same answer."""
+    address with a repo or workspace head they must give the same answer."""
 
     ADDRESSES = (
         "@Duet.git", "@Duet.git/spec/PRODUCT.md", "@Duet.git/нет/файла.md",
