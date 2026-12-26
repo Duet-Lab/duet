@@ -10,58 +10,63 @@ from watcher import ManifestWatcher, ManifestFilter, WATCHED_NAMES, needs_rescan
 from watchfiles import Change
 
 
+def native(path: str) -> str:
+    """The path as this system writes it: watchfiles hands the filter native paths."""
+    return str(Path(path))
+
+
 class TestManifestFilter:
     """Tests for ManifestFilter."""
 
     def test_passes_context_json(self):
         f = ManifestFilter()
-        assert f(Change.modified, "/some/path/context.json") is True
+        assert f(Change.modified, native("/some/path/context.json")) is True
 
     def test_passes_nested_context_json(self):
         f = ManifestFilter()
-        assert f(Change.modified, "/root/sub/deep/context.json") is True
+        assert f(Change.modified, native("/root/sub/deep/context.json")) is True
 
     def test_rejects_legacy_business_json(self):
         """Legacy v1 manifest filenames are not watched in v2."""
         f = ManifestFilter()
-        assert f(Change.modified, "/some/path/business.json") is False
-        assert f(Change.modified, "/some/path/stream.json") is False
-        assert f(Change.modified, "/some/path/product.json") is False
+        assert f(Change.modified, native("/some/path/business.json")) is False
+        assert f(Change.modified, native("/some/path/stream.json")) is False
+        assert f(Change.modified, native("/some/path/product.json")) is False
 
     def test_rejects_other_json(self):
         f = ManifestFilter()
-        assert f(Change.modified, "/some/path/settings.json") is False
+        assert f(Change.modified, native("/some/path/settings.json")) is False
 
     def test_rejects_other_files(self):
         f = ManifestFilter()
-        assert f(Change.modified, "/some/path/README.md") is False
-        assert f(Change.modified, "/some/path/notes.md") is False
+        assert f(Change.modified, native("/some/path/README.md")) is False
+        assert f(Change.modified, native("/some/path/notes.md")) is False
 
     def test_passes_index_md(self):
         """INDEX.md passes the filter; `needs_rescan` decides whether it matters."""
         f = ManifestFilter()
-        assert f(Change.modified, "/some/path/INDEX.md") is True
+        assert f(Change.modified, native("/some/path/INDEX.md")) is True
 
     def test_rejects_manifest_name_in_directory(self):
         """context.json in dir name but file is something else."""
         f = ManifestFilter()
-        assert f(Change.modified, "/context.json/other.txt") is False
+        assert f(Change.modified, native("/context.json/other.txt")) is False
 
     def test_passes_created_manifest(self):
         f = ManifestFilter()
-        assert f(Change.added, "/some/path/context.json") is True
+        assert f(Change.added, native("/some/path/context.json")) is True
 
     def test_passes_deleted_manifest(self):
         f = ManifestFilter()
-        assert f(Change.deleted, "/some/path/context.json") is True
+        assert f(Change.deleted, native("/some/path/context.json")) is True
 
     def test_rejects_manifest_in_git_dir(self):
         f = ManifestFilter()
-        assert f(Change.modified, "/some/.git/context.json") is False
+        assert f(Change.modified, native("/some/.git/context.json")) is False
 
     def test_rejects_manifest_in_pycache(self):
         f = ManifestFilter()
-        assert f(Change.modified, "/some/__pycache__/context.json") is False
+        assert f(Change.modified, native("/some/__pycache__/context.json")) is False
 
 
 class TestManifestWatcher:

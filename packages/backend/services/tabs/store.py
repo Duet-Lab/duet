@@ -153,7 +153,8 @@ class TabStore:
             color = None  # The tab opens without one and gets a new one when it joins the row.
         try:
             paused = _moment(data.get("paused"))
-        except (ValueError, OverflowError):
+        except (ValueError, OverflowError, OSError):
+            # `OSError` is Windows: it can't place a moment before 1970 in local time.
             error = error or "`paused` must be a date and time"
         return Tab(number, section and section.strip(), color, paused, error and f"{path}: {error}")
 

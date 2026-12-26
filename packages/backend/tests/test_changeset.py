@@ -238,7 +238,7 @@ def banner(ws: Path, rel: str) -> str:
 
 def snapshot(ws: Path) -> dict:
     return {
-        str(p.relative_to(ws)): (stat.S_IMODE(p.stat().st_mode), p.stat().st_mtime_ns, p.stat().st_ino,
+        p.relative_to(ws).as_posix(): (stat.S_IMODE(p.stat().st_mode), p.stat().st_mtime_ns, p.stat().st_ino,
                                  p.read_bytes() if p.is_file() else None)
         for root in (".claude", ".codex", ".agents") for p in (ws / root).rglob("*")
     }

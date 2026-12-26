@@ -74,7 +74,7 @@ class TestAliasResolver:
 
         assert result == [
             "/Users/starship/Drive/!БАЗА",
-            "/Users/starship/Drive/!МетаЛаб/sub",
+            os.path.join("/Users/starship/Drive/!МетаЛаб", "sub"),
             "/absolute",
         ]
 

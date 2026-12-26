@@ -235,11 +235,21 @@ class TestStore:
 
     def test_one_bad_value_is_the_error_of_one_tab(self, tabs):
         path = tabs.folder("ABC001") / "tab.yaml"
-        for value in ("0001-01-01T00:00:00+00:00", "oops", "[1]"):
+        # The first is out of range in every time zone: it lies before year 1 in UTC.
+        for value in ("0001-01-01T00:00:00+23:59", "oops", "[1]"):
             path.write_text(f"sectionId: sec_ABC002\npaused: {value}\n", encoding="utf-8")
             tab = tabs.tab("ABC001")
             assert "`paused`" in tab.error and tab.section_id == "sec_ABC002", "still counts as a claim to the section"
         assert len(tabs.read()[1]) == 4
+
+    def test_a_moment_the_system_can_not_place_does_not_break_the_tab(self, tabs):
+        # Year 1 in UTC: valid east of Greenwich, out of range west of it, and
+        # refused by Windows, which knows no local time before 1970.
+        path = tabs.folder("ABC001") / "tab.yaml"
+        path.write_text("sectionId: sec_ABC002\npaused: 0001-01-01T00:00:00+00:00\n", encoding="utf-8")
+        tab = tabs.tab("ABC001")
+        assert tab.section_id == "sec_ABC002"
+        assert tab.paused is not None or "`paused`" in tab.error
 
     def test_a_full_disk_leaves_the_tab_where_it_was(self, tabs, monkeypatch):
         def full(path, content):

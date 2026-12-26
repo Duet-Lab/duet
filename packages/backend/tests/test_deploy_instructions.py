@@ -1986,7 +1986,7 @@ def test_skills_prune_keeps_a_skill_holding_a_relative_symlink_in_place(ws, sour
     _make_skill(sources, "alpha")
     deploy_instructions(ws, _manifest(skills=["@Src/alpha"]), None, _ws_folders(sources))
     link = ws / ".claude/skills/alpha/link"
-    link.symlink_to("../../../../outside.txt")
+    link.symlink_to(Path("../../../../outside.txt"))  # a `Path`: Windows keeps a relative target as written
     assert link.read_text(encoding="utf-8") == "theirs"
 
     report = deploy_instructions(ws, _manifest(skills=[]), None, _ws_folders(sources))
