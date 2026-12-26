@@ -24,11 +24,19 @@ from services.entities import EntitiesService
 from services.orientation import OrientationService
 from services.tabs import colors, locks as locks_module, pages, service as service_module, store as store_module
 from services.tabs.locks import deploy_lock
-from services.tabs.pages import PAGES_FILE, PageError, PageWriter, check_page, read_page
+from services.tabs.pages import (
+    PAGES_FILE, PageError, Pages, PageWriter, check_open_page, check_page, read_pages, render_pages,
+)
 from services.tabs.store import TabError, TabStore
 from services.tabs.yaml_edit import YamlFileError, list_notes, load_mapping, set_key
 from services.tickets import model
 from tests.fixtures import ManifestBuilder
+
+
+def read_page(folder: Path) -> tuple[dict | None, str | None]:
+    """The front page of the ticket in `folder`, and why its file can't be used."""
+    found, error = read_pages(folder, "ABC001")
+    return (found.front if found else None), error
 
 
 def wait_until(check, timeout: float = 5) -> None:
@@ -379,8 +387,93 @@ class TestPages:
     @pytest.mark.parametrize("page", [
         {"file": "@Lab/notes/a b.md"}, {"url": "https://example.com/path?q=1", "scroll": 300}, {"thread": "thr_example"}])
     def test_round_trip(self, tmp_path, page):
-        (tmp_path / PAGES_FILE).write_text(pages.render_pages(check_page(page)), encoding="utf-8")
+        (tmp_path / PAGES_FILE).write_text(render_pages(Pages(front=check_page(page))), encoding="utf-8")
         assert read_page(tmp_path) == (page, None)
+
+    def test_open_pages_round_trip_beside_the_front_page(self, tmp_path):
+        kept = ({"file": "@Lab/notes/a b.md"}, {"file": "@Repo.git"}, {"url": "https://example.com/", "scroll": 12})
+        for front in (None, {"thread": "thr_a"}, {"file": "@Lab/notes/a b.md"}):
+            (tmp_path / PAGES_FILE).write_text(render_pages(Pages(front, kept)), encoding="utf-8")
+            assert read_pages(tmp_path, "ABC001") == (Pages(front, kept), None)
+        (tmp_path / PAGES_FILE).write_text(render_pages(Pages()), encoding="utf-8")
+        assert read_pages(tmp_path, "ABC001") == (Pages(), None)
+
+    def test_the_earlier_form_is_the_front_page(self, tmp_path):
+        (tmp_path / PAGES_FILE).write_text("- thread: thr_a\n", encoding="utf-8")
+        assert read_pages(tmp_path, "ABC001") == (Pages(front={"thread": "thr_a"}), None)
+
+    def test_an_address_has_one_spelling(self):
+        assert check_page({"file": " @Lab\\notes//a.md/ "}) == {"file": "@Lab/notes/a.md"}
+        assert check_page({"file": "@Lab/"}) == {"file": "@Lab"}
+        assert check_page({"file": "@Lab/и\u0306.md"}) == {"file": "@Lab/й.md"}, "NFC: macOS hands out NFD"
+
+    def test_a_thread_is_not_kept_open(self):
+        with pytest.raises(PageError):
+            check_open_page({"thread": "thr_a"})
+
+    def test_a_file_written_by_hand(self, tmp_path):
+        (tmp_path / PAGES_FILE).write_text(
+            'open:\n  - file: "@Lab/a.md"\n  - file: "@ABC001/notepad.md"\n  - file: "@Lab/a.md/"\n', encoding="utf-8")
+        assert read_pages(tmp_path, "ABC001") == (Pages(open=({"file": "@Lab/a.md"},)), None), "no notepad, no repeats"
+        twice = 'open:\n  - file: "@Lab/a.md"\nopen:\n  - file: "@Lab/b.md"\n'
+        for text in ("pinned: []\n", "open: no\n", "open:\n  - thread: thr_a\n", twice,
+                     'open:\n  - file: "@Lab/a.md"\n    file: "@Lab/b.md"\n'):
+            (tmp_path / PAGES_FILE).write_text(text, encoding="utf-8")
+            found, error = read_pages(tmp_path, "ABC001")
+            assert found is None and PAGES_FILE in error, text
+
+    def test_opening_and_closing(self, tmp_path):
+        writer, a, b = PageWriter(lambda number: tmp_path), {"file": "@Lab/a.md"}, {"file": "@Lab/b"}
+        assert writer.set_open("ABC001", {"file": "@ABC001/Notepad.md"}, True) == ()
+        assert writer.set_open("ABC001", a, False) == () and os.listdir(tmp_path) == [], "nothing to write"
+        assert writer.set_open("ABC001", a, True) == (a,)
+        assert writer.set_open("ABC001", b, True) == (a, b)
+        assert writer.set_open("ABC001", a, True) == (a, b), "again changes nothing, the order included"
+        assert writer.set_open("ABC001", a, False) == (b,)
+        assert read_pages(tmp_path, "ABC001") == (Pages(open=(b,)), None) and os.listdir(tmp_path) == [PAGES_FILE]
+
+    def test_the_front_page_and_the_open_pages_keep_each_other(self, tmp_path):
+        writer, a = PageWriter(lambda number: tmp_path), {"file": "@Lab/a.md"}
+        writer.save("ABC001", {"thread": "thr_a"})
+        writer.set_open("ABC001", a, True)
+        wait_until(lambda: writer.pending("ABC001") is None)
+        writer.save("ABC001", {"thread": "thr_b"})
+        wait_until(lambda: writer.pending("ABC001") is None)
+        assert read_pages(tmp_path, "ABC001") == (Pages({"thread": "thr_b"}, (a,)), None)
+
+    def test_a_file_that_cannot_be_read_is_never_replaced(self, tmp_path):
+        broken = b"open: [\n"
+        (tmp_path / PAGES_FILE).write_bytes(broken)
+        writer = PageWriter(lambda number: tmp_path)
+        with pytest.raises(PageError, match="invalid YAML"):
+            writer.set_open("ABC001", {"file": "@Lab/a.md"}, True)
+        writer.save("ABC001", {"thread": "thr_a"})
+        wait_until(lambda: writer.pending("ABC001") is None)
+        assert (tmp_path / PAGES_FILE).read_bytes() == broken, "and the writer doesn't try forever"
+
+    def test_a_key_set_twice_is_not_resolved_by_a_guess(self, tmp_path):
+        twice = b'open:\n  - file: "@Lab/a.md"\nopen:\n  - file: "@Lab/b.md"\n'
+        (tmp_path / PAGES_FILE).write_bytes(twice)
+        writer = PageWriter(lambda number: tmp_path)
+        writer.save("ABC001", {"thread": "thr_a"})
+        wait_until(lambda: writer.pending("ABC001") is None)
+        assert (tmp_path / PAGES_FILE).read_bytes() == twice
+
+    def test_the_front_page_is_saved_under_its_one_address(self, tmp_path):
+        writer = PageWriter(lambda number: tmp_path, lambda page: {"file": "@ABC001/INDEX.md"} if "file" in page else page)
+        writer.save("ABC001", {"file": "@Lab/work/ABC001_PlainThing/INDEX.md"})
+        wait_until(lambda: writer.pending("ABC001") is None)
+        assert read_page(tmp_path) == ({"file": "@ABC001/INDEX.md"}, None)
+
+    def test_a_folder_that_moved_is_not_a_ticket_without_pages(self, tmp_path):
+        old, new, a = tmp_path / "work", tmp_path / "archive", {"file": "@Lab/a.md"}
+        new.mkdir()
+        (new / PAGES_FILE).write_text(render_pages(Pages(open=(a,))), encoding="utf-8")
+        places = iter([old, new])
+        writer = PageWriter(lambda number: next(places))
+        writer.save("ABC001", {"thread": "thr_a"})
+        wait_until(lambda: writer.pending("ABC001") is None)
+        assert read_pages(new, "ABC001") == (Pages({"thread": "thr_a"}, (a,)), None) and not old.exists()
 
     @pytest.mark.parametrize("page", [
         None, {}, {"file": "notes.md"}, {"file": "@Lab/../x"}, {"thread": "x"}, {"url": "ftp://a"}, {"url": "javascript:1"},
@@ -488,12 +581,11 @@ class TestRoutes:
     async def test_a_tab_shows_its_ticket(self, lab, local):
         found = await listed(local)
         program, plain, done = (found[n] for n in ("ABCX01", "ABC001", "ABC002"))
-        desk = {"address": "@Desk", "path": str(lab["root"] / "Desk")}
-        assert (program["name"], program["icon"], program["filesRoot"]) == ("The Program: part 2", "🐚", desk)
-        assert (plain["name"], plain["icon"], plain["filesRoot"]) == ("Plain Thing", "🐚", desk), "inherited from the parent"
+        assert (program["name"], program["icon"]) == ("The Program: part 2", "🐚")
+        assert (plain["name"], plain["icon"]) == ("Plain Thing", "🐚"), "inherited from the parent"
         assert (done["name"], done["icon"], done["shelf"]) == ("Done", "✅", "archive")
-        assert done["filesRoot"] == {"address": "@Lab", "path": str(lab["root"])}
-        assert program["sectionId"] == "sec_ABCX01" and program["errors"] == [] and program["page"] is None
+        assert program["sectionId"] == "sec_ABCX01" and program["errors"] == []
+        assert program["page"] is None and program["open"] == [] and "filesRoot" not in program
 
     async def test_order_and_basket(self, lab, local):
         for number, day in (("ABC001", 18), ("ABCX01", 11)):
@@ -594,8 +686,8 @@ class TestRoutes:
 
     async def test_the_ticket_and_its_page_are_read_under_one_lock(self, lab, local, monkeypatch):
         held = []
-        monkeypatch.setattr("services.tabs.tickets.read_page",
-                            lambda folder: (held.append(model._disk_lock._is_owned()), (None, None))[1])
+        monkeypatch.setattr("services.tabs.tickets.read_pages",
+                            lambda folder, number: (held.append(model._disk_lock._is_owned()), (Pages(), None))[1])
         await listed(local)
         assert held and all(held)
 
@@ -722,13 +814,117 @@ class TestRoutes:
         created = await local.post("/tabs/create", json={"ticket": "OTH001", "sectionId": "sec_oth"})
         assert created.status_code == 200 and created.json()["tab"]["name"] == "Fresh"
 
-    async def test_a_waiting_page_hides_the_old_file(self, lab, local, monkeypatch):
-        (lab["root"] / "work/ABC001_PlainThing" / PAGES_FILE).write_text("- file: [\n", encoding="utf-8")
-        assert "invalid YAML" in (await listed(local))["ABC001"]["errors"][0]
-        monkeypatch.setattr(PageWriter, "_write", lambda *args: threading.Event().wait(1))
+    async def test_a_waiting_page_hides_only_the_front_page(self, lab, local, monkeypatch):
+        file, a = lab["root"] / "work/ABC001_PlainThing" / PAGES_FILE, {"file": "@Lab/a.md"}
+        file.write_text(render_pages(Pages({"thread": "thr_old"}, (a,))), encoding="utf-8")
+        release = threading.Event()
+        monkeypatch.setattr(PageWriter, "_update", lambda *args, **kwargs: release.wait(5) and Pages())
         await local.post("/tabs/save-page", json={"ticket": "ABC001", "page": {"thread": "thr_new"}})
         tab = (await listed(local))["ABC001"]
-        assert tab["page"] == {"thread": "thr_new"} and tab["errors"] == []
+        assert (tab["page"], tab["open"], tab["errors"]) == ({"thread": "thr_new"}, [a], [])
+        file.write_text("open: [\n", encoding="utf-8")
+        tab = (await listed(local))["ABC001"]
+        assert tab["page"] == {"thread": "thr_new"} and tab["open"] == [] and "invalid YAML" in tab["errors"][0]
+        release.set()
+
+    async def test_a_page_is_kept_open_and_closed(self, lab, local):
+        a, b = {"file": "@Lab/a.md"}, {"file": "@Desk"}
+        assert (await local.post("/tabs/open-page", json={"ticket": "ABC001", "page": a})).json() == {"open": [a]}
+        await local.post("/tabs/save-page", json={"ticket": "ABC001", "page": {"thread": "thr_new"}})
+        assert (await local.post("/tabs/open-page", json={"ticket": "ABC001", "page": b})).json() == {"open": [a, b]}
+        wait_until(lambda: get_tabs_service()._pages.pending("ABC001") is None)
+        tab = (await listed(local))["ABC001"]
+        assert (tab["page"], tab["open"]) == ({"thread": "thr_new"}, [a, b])
+        assert (await local.post("/tabs/close-page", json={"ticket": "ABC001", "page": a})).json() == {"open": [b]}
+        refused = await local.post("/tabs/open-page", json={"ticket": "ABC001", "page": {"thread": "thr_a"}})
+        assert refused.status_code == 409 and "thread" in refused.json()["error"]
+        assert (await local.post("/tabs/open-page", json={"ticket": "ABC003", "page": a})).status_code == 409, "no tab"
+
+    async def test_the_folders_of_a_focus_ticket(self, lab, local):
+        answer = (await local.post("/focus/folders", json={"ticket": "ABC001"})).json()
+        assert answer["errors"] == []
+        assert [(row["kind"], row["address"]) for row in answer["folders"]] == [
+            ("ticket", "@ABC001"), ("workspace", "@Lab"), ("workspace", "@Desk")]
+        assert answer["folders"][0]["path"] == str(lab["root"] / "work/ABC001_PlainThing")
+        assert all(row["exists"] for row in answer["folders"])
+        assert (await local.post("/focus/folders", json={"ticket": "ABC999"})).status_code == 409
+
+    async def test_a_file_has_one_address(self, lab, local):
+        (lab["root"] / "Desk" / "й.md").write_text("", encoding="utf-8")
+        asked = ["@Lab/work/ABC001_PlainThing/INDEX.md", "@ABC001/INDEX.md", "@Lab/archive/202612/ABC002_Done",
+                 "@Lab/Desk/и\u0306.md", "@Lab/work", "@Lab", "@Lab/work/ABC001_PlainThing/new/file.md", "@Nowhere/x"]
+        found = (await local.post("/paths/resolve", json={"addresses": asked})).json()["paths"]
+        assert [row.get("canonical") for row in found] == [
+            "@ABC001/INDEX.md", "@ABC001/INDEX.md", "@ABC002", "@Desk/й.md", "@Lab/work", "@Lab",
+            "@ABC001/new/file.md", None]
+        assert found[0]["path"] == str(lab["root"] / "work/ABC001_PlainThing/INDEX.md")
+        assert found[0]["root"] == str(lab["root"]) and found[1]["root"] == str(lab["root"] / "work/ABC001_PlainThing")
+        assert (found[0]["exists"], found[6]["exists"], found[7]["code"]) == (True, False, "unknown_head")
+        again = (await local.post("/paths/resolve", json={"addresses": [row["canonical"] for row in found[:7]]})).json()
+        assert [Path(row["path"]).resolve() for row in again["paths"]] == [Path(row["path"]).resolve() for row in found[:7]]
+        assert (await local.post("/paths/resolve", json={"addresses": "@Lab"})).status_code == 409
+
+    async def test_only_a_folder_is_the_head_of_an_address(self, lab, local):
+        (lab["root"] / "work" / "ABC009_notes.md").write_text("", encoding="utf-8")
+        found = (await local.post("/paths/resolve", json={"addresses": ["@Lab/work/ABC009_notes.md"]})).json()["paths"]
+        assert found[0]["canonical"] == "@Lab/work/ABC009_notes.md", "a file that only looks like a ticket"
+
+    async def test_a_code_the_scan_does_not_have_gives_the_same_address_both_ways(self, lab, local):
+        index = lab["root"] / "INDEX.md"
+        index.write_text(index.read_text(encoding="utf-8").replace("ABC", "OTH"), encoding="utf-8")
+        (lab["root"] / "work/ABC001_PlainThing").rename(lab["root"] / "work/OTH001_Fresh")
+        for asked in (["@OTH001/Notepad.md", "@Lab/work/OTH001_Fresh/Notepad.md"],
+                      ["@Lab/work/OTH001_Fresh/Notepad.md", "@OTH001/Notepad.md"]):
+            found = (await local.post("/paths/resolve", json={"addresses": asked})).json()["paths"]
+            assert [row["canonical"] for row in found] == ["@OTH001/Notepad.md", "@OTH001/Notepad.md"], asked
+
+    async def test_the_one_address_leads_back_to_the_same_place(self, lab, local):
+        hidden = lab["root"] / "archive/.backup/ABC001_Old"
+        twin = lab["root"] / "backlog/ABC002_Again"
+        for folder in (hidden, twin):
+            folder.mkdir(parents=True)
+            (folder / "INDEX.md").write_text("", encoding="utf-8")
+        asked = ["@Lab/archive/.backup/ABC001_Old/INDEX.md", "@Lab/backlog/ABC002_Again/INDEX.md",
+                 "@Lab/archive/202612/ABC002_Done/INDEX.md"]
+        found = (await local.post("/paths/resolve", json={"addresses": asked})).json()["paths"]
+        assert [row["canonical"] for row in found] == asked, "a copy the shelves skip, and a number two folders carry"
+
+    async def test_a_page_is_kept_under_its_one_address(self, lab, local):
+        walked = {"file": "@Lab/work/ABC001_PlainThing/INDEX.md"}
+        kept = (await local.post("/tabs/open-page", json={"ticket": "ABC001", "page": walked})).json()
+        assert kept == {"open": [{"file": "@ABC001/INDEX.md"}]}
+        notepad = {"file": "@Lab/work/ABC001_PlainThing/Notepad.md"}
+        assert (await local.post("/tabs/open-page", json={"ticket": "ABC001", "page": notepad})).json() == kept, \
+            "the notepad is always open, whichever way it was reached"
+        await local.post("/tabs/save-page", json={"ticket": "ABC001", "page": walked})
+        wait_until(lambda: get_tabs_service()._pages.pending("ABC001") is None)
+        (lab["root"] / "work/ABC001_PlainThing").rename(lab["root"] / "backlog/ABC001_PlainThing")
+        tab = (await listed(local))["ABC001"]
+        assert tab["page"] == {"file": "@ABC001/INDEX.md"} == tab["open"][0], "both outlive a move of the ticket"
+        gone = {"file": "@Lab/work/ABC001_PlainThing/INDEX.md"}
+        assert (await local.post("/tabs/close-page", json={"ticket": "ABC001", "page": gone})).status_code == 200
+        # A row kept before its address had a shorter form closes under the address it has.
+        stale = {"file": "@Lab/backlog/ABC001_PlainThing/a.md"}
+        file = lab["root"] / "backlog/ABC001_PlainThing" / PAGES_FILE
+        file.write_text(render_pages(Pages(open=(kept["open"][0], stale))), encoding="utf-8")
+        assert (await local.post("/tabs/close-page", json={"ticket": "ABC001", "page": stale})).json() == kept
+        assert (await local.post("/tabs/close-page", json={"ticket": "ABC001", "page": kept["open"][0]})).json() == {"open": []}
+
+    async def test_a_ticket_is_prepared_once(self, lab, local):
+        folder = lab["root"] / "work/ABC001_PlainThing"
+        first = (await local.post("/tickets/prepare_ticket", json={"ticket": "ABC001"})).json()
+        assert not first["is_error"] and "Created `@ABC001/Notepad.md`" in first["text"]
+        assert (folder / "Notepad.md").read_text(encoding="utf-8") == "# ABC001 · Plain Thing · Notepad\n\n"
+        (folder / "Notepad.md").write_text("mine\n", encoding="utf-8")
+        again = (await local.post("/tickets/prepare_ticket", json={"ticket": "abc001"})).json()
+        assert not again["is_error"] and "No changes." in again["text"]
+        assert (folder / "Notepad.md").read_text(encoding="utf-8") == "mine\n", "the person's file is never touched"
+        missing = (await local.post("/tickets/prepare_ticket", json={"ticket": "ABC999"})).json()
+        assert missing["is_error"] and not (lab["root"] / "work/ABC999").exists()
+        taken = lab["root"] / "archive/202612/ABC002_Done/Notepad.md"
+        taken.mkdir()
+        refused = (await local.post("/tickets/prepare_ticket", json={"ticket": "ABC002"})).json()
+        assert refused["is_error"] and "is not a file" in refused["text"] and taken.is_dir()
 
     async def test_half_a_surrogate_pair_breaks_nothing(self, lab, local):
         (lab["store"].folder("ABC001") / "tab.yaml").write_text('sectionId: sec_ABC001\ncolor: "\\uD800"\n', encoding="utf-8")

@@ -30,8 +30,9 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePath
 
 from normalization import normalize_path
 from services.at_paths import (
@@ -112,6 +113,8 @@ class Resolution:
 
     path: str
     absolute: Path | None = None
+    # The folder the head stands for; `absolute` never leaves it.
+    base: Path | None = None
     exists: bool = False
     nearest: tuple[str, Path] | None = None
     ticket: TicketInfo | None = None
@@ -140,14 +143,145 @@ def resolve_paths(
     return [resolver.resolve(p) for p in paths]
 
 
+def locate_paths(
+    paths: list[str],
+    repos_path: Path | None,
+    workspaces: list[WorkspaceRef],
+    data_path: Path | None,
+    codes: Mapping[str, str],
+) -> list[dict]:
+    """Resolve alpha paths for a shell that shows files: where each is, and its one address.
+
+    Args:
+        paths: Alpha paths as the person reached them, e.g. through a parent workspace.
+        codes: Workspace name → its own ticket code, as the last scan read them.
+            A shell asks on every folder it opens; reading every `INDEX.md` each
+            time would depend on every cloud drive. A code the scan doesn't have
+            yet is read from disk.
+
+    Returns one record per input, in input order: `address` as asked, then
+    either `path`, `root` (the folder it must stay inside), `exists`, and
+    `canonical`, or `error` with its stable `code`. `canonical` is the address
+    to copy, keep, and compare: the same file reached two ways has one.
+    """
+    resolvers = [_Resolver(repos_path, workspaces, data_path, codes, for_shell=True)]
+
+    def resolve(raw: str) -> Resolution:
+        res = resolvers[-1].resolve(raw)
+        if res.error_code == "ticket_code_unregistered" and resolvers[-1].scanned:
+            # From here on the codes come from disk, for the same reason as in `_Addresses`.
+            resolvers.append(_Resolver(repos_path, workspaces, data_path, for_shell=True))
+            res = resolvers[-1].resolve(raw)
+        return res
+
+    addresses = _Addresses(repos_path, workspaces, data_path, codes)
+    records = []
+    for raw in paths:
+        res = resolve(raw)
+        if res.error:
+            records.append({"address": res.path, "error": res.error, "code": res.error_code})
+            continue
+        place = addresses.place(res)
+        canonical = addresses.of(place)
+        # The one address must lead to the same place, or it is no address of this file:
+        # a ticket number that two folders carry, a folder the shelves' walk skips.
+        if canonical and canonical != res.path:
+            back = resolve(canonical)
+            if back.error or addresses.place(back) != place:
+                canonical = None
+        records.append({"address": res.path, "path": str(res.absolute), "root": str(res.base),
+                        "exists": res.exists, "canonical": canonical or res.path})
+    return records
+
+
+class _Addresses:
+    """The one alpha path of a folder or file, the rule the extension's Copy @-Path follows.
+
+    Inside a ticket folder it is `@<number>/…`, which survives a move between
+    shelves. Otherwise it starts at the deepest registered workspace that holds
+    the path, then at a repo dir, then at `@DuetData`. Only a folder is a head:
+    a file `work/DUE009_notes.md` is a file of its workspace, and a file right
+    in `repos` is a file of `@DuetData`. Folders are compared
+    with symlinks resolved: a root may be configured through one
+    (`~/Google Drive`) and reached through another.
+    """
+
+    def __init__(self, repos_path: Path | None, workspaces: list[WorkspaceRef],
+                 data_path: Path | None, codes: Mapping[str, str]):
+        self._repos = repos_path.resolve() if repos_path else None
+        self._data = data_path.resolve() if data_path else None
+        roots = [(Path(w.folder).resolve(), w.name) for w in workspaces]
+        self._roots = sorted(roots, key=lambda root: len(root[0].parts), reverse=True)
+        self._folders = {w.name: Path(w.folder) for w in workspaces}
+        self._codes = dict(codes)
+        self._read: set[str] = set()
+        self._resolved: dict[Path, Path] = {}
+
+    def place(self, res: Resolution) -> Path:
+        """Where a resolution leads. Symlinks below its base are not followed: the name is the address."""
+        if res.base not in self._resolved:
+            self._resolved[res.base] = res.base.resolve()
+        return self._resolved[res.base].joinpath(*res.absolute.relative_to(res.base).parts)
+
+    def _code(self, workspace: str, folder: str) -> str | None:
+        """The workspace's own ticket code. The scan may not have it yet, or have the one before:
+        when a folder looks like a ticket of another code, the workspace's `INDEX.md` is read, once."""
+        code = self._codes.get(workspace)
+        if (not code or not folder.startswith(code)) and workspace not in self._read:
+            self._read.add(workspace)
+            manifest = read_manifest(self._folders[workspace])
+            code = self._codes[workspace] = manifest.own_ticket_code if manifest else None
+        return code
+
+    def of(self, path: Path) -> str | None:
+        """The address of a place from `place`."""
+        if self._repos and self._repos in path.parents:
+            inside = path.relative_to(self._repos).parts
+            if len(inside) > 1 or path.is_dir():
+                return _join(*inside)
+        for root, name in self._roots:
+            if path == root or root in path.parents:
+                inside = path.relative_to(root).parts
+                return _join(*(self._in_ticket(root, name, inside) or (name, *inside)))
+        if self._data and (path == self._data or self._data in path.parents):
+            return _join(DATA_HEAD, *path.relative_to(self._data).parts)
+        return None
+
+    def _in_ticket(self, root: Path, workspace: str, inside: tuple[str, ...]) -> tuple[str, ...] | None:
+        """The same folders `_walk` finds: on a shelf, under grouping folders that aren't hidden."""
+        if not inside or inside[0] not in STATUS_DIRS:
+            return None
+        for at in range(1, min(len(inside), MAX_GROUPING_DEPTH + 2)):
+            folder = normalize_path(inside[at])
+            if folder.startswith("."):
+                return None
+            if TICKET_FOLDER_RE.match(folder):
+                # What has something inside is a folder; the last name may be a file that only looks like a ticket.
+                is_folder = at < len(inside) - 1 or root.joinpath(*inside[:at + 1]).is_dir()
+                code = self._code(workspace, folder) if is_folder else None
+                return (folder[:6], *inside[at + 1:]) if code and folder.startswith(code) else None
+        return None
+
+
+def _join(head: str, *rest: str) -> str:
+    return normalize_path("@" + PurePath(head, *rest).as_posix())
+
+
 class _Resolver:
     def __init__(self, repos_path: Path | None, workspaces: list[WorkspaceRef],
-                 data_path: Path | None):
+                 data_path: Path | None, codes: Mapping[str, str | None] | None = None,
+                 for_shell: bool = False):
         self.repos_path = repos_path
         self.data_path = data_path
         self.workspaces = workspaces
         self.workspace_folders = {w.name: w.folder for w in workspaces}
-        self._codes: dict[str, str | None] | None = None  # name → `ticket-code` as written
+        # name → its own `ticket-code`; read from every `INDEX.md` unless given.
+        self._codes: Mapping[str, str | None] | None = codes
+        self.scanned = codes is not None
+        # A shell asks about every row of a folder at once and shows no branches:
+        # the shelves are walked once per ticket, and no `INDEX.md` is read.
+        self._for_shell = for_shell
+        self._folders: dict[str, list[tuple[Path, list[str]]]] = {}
 
     # --- entry point ---
 
@@ -187,7 +321,9 @@ class _Resolver:
             return self._unregistered_code(res, number, code)
 
         owner = owners[0]
-        found = find_ticket_folders(Path(owner.folder), number)
+        if number not in self._folders:
+            self._folders[number] = find_ticket_folders(Path(owner.folder), number)
+        found = self._folders[number]
         if not found:
             return _fail(res, "ticket_not_found",
                          f"ticket {number} not found in {owner.name} "
@@ -201,7 +337,8 @@ class _Resolver:
 
         folder, parts = found[0]
         res.ticket = _ticket_info(number, owner.name, parts)
-        res.branch_lines = self._branch_lines(number, folder)
+        if not self._for_shell:
+            res.branch_lines = self._branch_lines(number, folder)
         return self._finish(res, number, folder, rest)
 
     def _branch_lines(self, number: str, folder: Path) -> list[str]:
@@ -266,7 +403,7 @@ class _Resolver:
             target = join_under(base, rest)
         except AtPathError as e:
             return _fail(res, e.code, f"the path escapes `@{head}`.")
-        res.absolute = target
+        res.absolute, res.base = target, base
         res.exists = target.exists()
         if not res.exists:
             nearest = target.parent

@@ -301,7 +301,8 @@ def resolve_paths(paths: list[str]) -> str:
 #   a read can stall, and a stalled read on the event loop would freeze the
 #   server for every client.
 
-_TICKET_TOOLS = ("tickets", "new_ticket", "move_ticket", "edit_ticket", "add_worktree")
+_TICKET_TOOLS = ("tickets", "new_ticket", "move_ticket", "edit_ticket", "add_worktree",
+                 "prepare_ticket")
 
 
 def _one_of(*values: str) -> dict:
@@ -653,6 +654,28 @@ async def add_worktree(
     """
     return await _ticket_tool("add_worktree", ticket=ticket, repo=repo, branch=branch,
                               ignore_local_commits=ignore_local_commits)
+
+
+@mcp.tool(structured_output=False,
+          annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
+                                      idempotentHint=True, openWorldHint=False))
+async def prepare_ticket(
+    ticket: Annotated[str, Field(description='The ticket number, e.g. "DUE028".')],
+) -> str:
+    """Make the folder of an existing ticket ready to work in.
+
+    Ready means the folder has the user's notepad, `Notepad.md`. A missing
+    notepad is created with its heading. An existing one is never changed:
+    the notepad is the user's own file. The shells call this when the user
+    enters a ticket; call it yourself only if a ticket's notepad is missing.
+
+    Safe to retry: a ticket that is ready returns "No changes".
+
+    Returns:
+        Markdown with the ticket's folder and what was created. A failed call
+        returns a message starting with `Error:`; nothing was changed.
+    """
+    return await _ticket_tool("prepare_ticket", ticket=ticket)
 
 
 def _reject_unknown_arguments(names: tuple[str, ...]) -> None:

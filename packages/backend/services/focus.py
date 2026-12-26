@@ -145,6 +145,32 @@ def _tree(roots: list[Node]) -> tuple[str, list[Node]]:
     return f"{fence}text\n{text}\n{fence}", ordered
 
 
+def _repositories(context: Context, products: bool) -> list[str]:
+    """The repos to name, product or reference ones. A repo with conflicting addresses is named nowhere."""
+    return [alias for alias in (context.product_order if products else context.repositories)
+            if not context.repositories[alias].conflict
+            and bool(context.repositories[alias].products) == products]
+
+
+def focus_folders(context: Context, data: Path) -> list[dict]:
+    """The folders of a focus ticket for a shell to show: what `render_context` names for agents.
+
+    Each is `{address, path, kind, exists}`; `kind` is `ticket`, `worktree`,
+    `workspace`, `product`, or `reference`. `@DuetData` is for agents only and
+    is left out.
+    """
+    ticket = context.ticket
+    repos = data / "repos"
+    rows = [("ticket", ticket.number, ticket.folder)]
+    rows += [("worktree", f"{alias}.wt-{ticket.number}", repos / f"{alias}.wt-{ticket.number}")
+             for alias in ticket.branches.repos]
+    rows += [("workspace", node.name, node.folder) for node in _tree(context.roots)[1]]
+    for products, kind in [(True, "product"), (False, "reference")]:
+        rows += [(kind, f"{alias}.git", repos / f"{alias}.git") for alias in _repositories(context, products)]
+    return [{"address": f"@{name}", "path": str(folder), "kind": kind, "exists": Path(folder).is_dir()}
+            for kind, name, folder in rows]
+
+
 def render_context(context: Context, data: Path) -> str:
     ticket, owner = context.ticket, context.owner
     tree, nodes = _tree(context.roots)
@@ -155,10 +181,8 @@ def render_context(context: Context, data: Path) -> str:
 
     for products, title in [(True, "Product"), (False, "Reference")]:
         rows = []
-        for alias in (context.product_order if products else context.repositories):
+        for alias in _repositories(context, products):
             repo = context.repositories[alias]
-            if repo.conflict or bool(repo.products) != products:
-                continue
             clone = alias + ".git"
             row = f"* {code('@' + clone)}: {code(str(data / 'repos' / clone))}"
             if products and repo.references:

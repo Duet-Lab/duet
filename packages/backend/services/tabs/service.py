@@ -12,7 +12,7 @@ from services import navigator
 from services.agent_templates import AgentDeployError
 from services.resolve_paths import list_ticket_folders
 from services.tabs.locks import DeployBusy, deploy_lock
-from services.tabs.pages import PageError, PageWriter, check_page
+from services.tabs.pages import PageError, PageWriter, check_open_page, check_page
 from services.tabs.store import ACTIVE, BASKET, PINNED, UNSET, Layout, Tab, TabError, is_new_intent
 from services.tabs.tickets import TicketFacts, read_tickets
 from services.tickets.model import TicketError, TicketLookupError, owner_for_code, owners_with_codes, parse_number
@@ -28,7 +28,7 @@ class TabsService:
 
     def __init__(self, orientation):
         self._orientation = orientation
-        self._pages = PageWriter(self._locate)
+        self._pages = PageWriter(self._locate, self._canonical)
 
     @property
     def store(self):
@@ -82,6 +82,24 @@ class TabsService:
         except PageError as error:
             raise TabError(str(error)) from error
         return {"ok": True}
+
+    def open_page(self, ticket: object, page: object) -> dict:
+        """Keep a page open in the tab's sidebar. Returns the open pages once they are on disk."""
+        return self._set_open(ticket, page, True)
+
+    def close_page(self, ticket: object, page: object) -> dict:
+        """Close a page of the tab's sidebar. The page need not exist any more."""
+        return self._set_open(ticket, page, False)
+
+    def _set_open(self, ticket: object, page: object, opened: bool) -> dict:
+        number = _number(ticket)
+        if not self.store.exists(number):
+            raise TabError(f"{number} has no tab")
+        try:
+            asked = check_open_page(page)
+            return {"open": list(self._pages.set_open(number, self._canonical(asked), opened, asked))}
+        except PageError as error:
+            raise TabError(str(error)) from error
 
     def open_ticket(self, existing: object = None, workspace: object = None, new: object = None,
                     home: object = False, instead: object = None) -> dict:
@@ -184,7 +202,10 @@ class TabsService:
         return self._describe(tab, layout, facts, _shared_sections(tabs))
 
     def _read(self, numbers: list[str], live: bool = False) -> dict[str, TicketFacts]:
-        """Read tickets, with the last page from memory while it waits to be written.
+        """Read tickets, with the front page from memory while it waits to be written.
+
+        Only the front page comes from memory. What is open, and a file that can't
+        be read, are always as the disk has them.
 
         `live` reads the ticket codes from disk, not from the last scan: what has
         just been opened may have a code the registry doesn't know yet. The poll
@@ -194,7 +215,7 @@ class TabsService:
         waiting = {number: page for number in numbers if (page := self._pages.pending(number))}
         env = self._orientation.ticket_env()
         codes = owners_with_codes(env.workspaces) if live else self._orientation.ticket_codes()
-        facts = read_tickets(env, codes, numbers, without_page=waiting)
+        facts = read_tickets(env, codes, numbers)
         for number, (page, error) in waiting.items():
             late = (f"the last page isn't saved yet: {error}",) if error else ()
             facts[number] = replace(facts[number], page=page, errors=(*facts[number].errors, *late))
@@ -209,10 +230,26 @@ class TabsService:
         place = layout.place(tab.number)
         return {
             "ticket": tab.number, "place": place, "sectionId": section, "name": facts.name, "icon": facts.icon,
-            "color": tab.color, "filesRoot": facts.files_root, "shelf": facts.shelf,
+            "color": tab.color, "shelf": facts.shelf,
             "paused": tab.paused.isoformat() if tab.paused and place == BASKET else None,
-            "page": facts.page, "errors": errors,
+            "page": facts.page, "open": list(facts.open), "errors": errors,
         }
+
+    def _canonical(self, page: dict) -> dict:
+        """A page of a document or a folder under its one address, however the shell reached it.
+
+        The same file must not be open twice, and the address must outlive a move of
+        its ticket. An address that leads nowhere any more is kept as it is, so it can
+        still be closed.
+        """
+        if "file" not in page:
+            return page
+        try:
+            found = self._orientation.locate_paths([page["file"]])[0]
+        except Exception:  # A drive that doesn't answer must not lose the page.
+            logger.exception("Couldn't find the one address of %s", page["file"])
+            return page
+        return {**page, "file": found["canonical"]} if "canonical" in found else page
 
     def _deploy(self, agent: str, number: str) -> str | None:
         try:
@@ -255,7 +292,7 @@ def _describe_new(number: str, layout: Layout) -> dict:
     """A New intent tab in the shape of the others. The shell gives it its constant name and icon."""
     return {
         "ticket": None, "new": number, "place": ACTIVE, "sectionId": None, "name": None, "icon": None,
-        "color": layout.new_colors.get(number), "filesRoot": None, "shelf": None, "paused": None, "page": None,
+        "color": layout.new_colors.get(number), "shelf": None, "paused": None, "page": None, "open": [],
         "errors": [],
     }
 

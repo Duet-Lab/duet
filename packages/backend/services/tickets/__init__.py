@@ -4,7 +4,7 @@ A ticket is a folder named `<number>_<Name>` under a workspace's `work/`,
 `backlog/`, or `archive/` directory. Its metadata (ticket type, parent, dates) lives
 in the YAML frontmatter of its `INDEX.md`.
 
-Five operations are exposed, each a single call:
+Six operations are exposed, each a single call:
 
 - `tickets`: list a workspace's tickets.
 - `new_ticket`: allocate a number, create the folder, write the frontmatter.
@@ -13,6 +13,7 @@ Five operations are exposed, each a single call:
 - `edit_ticket`: change a ticket's name, parent, icon, description, routine type,
   or additional workspaces.
 - `add_worktree`: give a ticket in work its branch and worktree in one repo.
+- `prepare_ticket`: make a ticket's folder ready to work in: create its notepad if missing.
 
 These operations own the ticket's name and its frontmatter. The name lives
 in the folder name and in the title heading of `INDEX.md`, and a rename
@@ -48,14 +49,14 @@ from services.resolve_paths import WorkspaceRef
 from services.tickets.branches import add_worktree, move_ticket
 from services.tickets.model import TicketEnv, TicketError, collect_affected
 from services.tickets.views import tickets
-from services.tickets.writes import edit_ticket, new_ticket
+from services.tickets.writes import edit_ticket, new_ticket, prepare_ticket
 
 __all__ = ["ACTIONS", "Result", "TicketEnv", "TicketError", "argument_names",
            "check_arguments", "run"]
 
 ACTIONS = {"tickets": tickets, "new_ticket": new_ticket,
            "move_ticket": move_ticket, "edit_ticket": edit_ticket,
-           "add_worktree": add_worktree}
+           "add_worktree": add_worktree, "prepare_ticket": prepare_ticket}
 
 # Arguments callers reach for that belong to a different tool.
 _MISPLACED_ARGUMENTS = {

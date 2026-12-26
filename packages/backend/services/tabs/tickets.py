@@ -1,4 +1,4 @@
-"""What a tab shows of its ticket: the name, the icon, the shelf, and the folder for Project Files.
+"""What a tab shows of its ticket: the name, the icon, the shelf, and the pages it keeps open.
 
 None of it is stored with the tab. Only the tickets that have tabs, and their
 parents, are read: the bar asks every couple of seconds, and a workspace can
@@ -8,12 +8,12 @@ hold hundreds of tickets.
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Iterable
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
 from services.resolve_paths import WorkspaceRef, list_ticket_folders
-from services.tabs.pages import read_page
+from services.tabs.pages import read_pages
 from services.tickets.model import (
     Ticket, TicketEnv, TicketLookupError, TicketOwner, _read_ticket, disk_lock, find_ticket,
     owner_for_code,
@@ -31,10 +31,10 @@ class TicketFacts:
     icon: str = DEFAULT_ICON
     shelf: str | None = None
     folder: Path | None = None
-    # The workspace whose files the tab shows: its address and its folder.
-    files_root: dict | None = None
-    # The last page saved with the ticket.
+    # The page that stood in front last, as saved with the ticket.
     page: dict | None = None
+    # The pages kept open in the sidebar, in its order. Empty when the file can't be read: `errors` says so.
+    open: tuple[dict, ...] = ()
     errors: tuple[str, ...] = ()
 
 
@@ -56,16 +56,14 @@ class _Shelves(TicketOwner):
         return self._read[number]
 
 
-def read_tickets(env: TicketEnv, codes: list[tuple[WorkspaceRef, str]], numbers: Iterable[str],
-                 without_page: Collection[str] = ()) -> dict[str, TicketFacts]:
+def read_tickets(env: TicketEnv, codes: list[tuple[WorkspaceRef, str]],
+                 numbers: Iterable[str]) -> dict[str, TicketFacts]:
     """Read the tickets of tabs. A ticket that can't be found or read comes with the reason.
 
     `codes` says which workspace owns which tickets. Besides those, only the
     manifests of the workspaces the tickets name are read. Everything from the
     ticket's folder is read under one hold of the lock, or a move in between
     would leave a path that no longer has the file.
-
-    The saved page of the tickets in `without_page` is not read: a newer one waits in memory.
 
     Raises `TicketStorageError` if another ticket operation holds the lock too long.
     """
@@ -79,7 +77,7 @@ def read_tickets(env: TicketEnv, codes: list[tuple[WorkspaceRef, str]], numbers:
                 shelves[code] = _shelves(codes, code)
             owner = shelves[code]
             facts[number] = (TicketFacts(number, errors=(owner,)) if isinstance(owner, str)
-                             else _facts(owner, number, directory, number not in without_page))
+                             else _facts(owner, number, directory))
     return facts
 
 
@@ -93,7 +91,7 @@ def _shelves(codes, code: str) -> _Shelves | str:
         return f"couldn't read the tickets with code {code}: {error}"
 
 
-def _facts(owner: _Shelves, number: str, directory: WorkspaceDirectory, with_page: bool) -> TicketFacts:
+def _facts(owner: _Shelves, number: str, directory: WorkspaceDirectory) -> TicketFacts:
     try:
         ticket = find_ticket(owner, number)
     except TicketLookupError as error:
@@ -110,13 +108,12 @@ def _facts(owner: _Shelves, number: str, directory: WorkspaceDirectory, with_pag
         if problem:
             errors.append(f"{problem.rstrip('.')} {context.addresses[0]}")
             root = None
-    page, problem = read_page(ticket.folder) if with_page else (None, None)
+    pages, problem = read_pages(ticket.folder, number)
     if problem:
         errors.append(problem)
     return TicketFacts(number, _name(ticket), _icon(ticket, owner, root, directory), ticket.shelf,
-                       ticket.folder,
-                       {"address": f"@{root.name}", "path": str(root.folder)} if root else None,
-                       page, tuple(errors))
+                       ticket.folder, pages.front if pages else None, pages.open if pages else (),
+                       tuple(errors))
 
 
 def _name(ticket: Ticket) -> str | None:

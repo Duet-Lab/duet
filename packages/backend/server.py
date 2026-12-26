@@ -388,6 +388,20 @@ def _tab_routes() -> list[Route]:
     def save_page(ticket, page) -> dict:
         return get_tabs_service().save_page(ticket, page)
 
+    def open_page(ticket, page) -> dict:
+        return get_tabs_service().open_page(ticket, page)
+
+    def close_page(ticket, page) -> dict:
+        return get_tabs_service().close_page(ticket, page)
+
+    def folders(ticket) -> dict:
+        return get_orientation_service().focus_folders(_text(ticket))
+
+    def resolve(addresses) -> dict:
+        if not isinstance(addresses, list) or not all(isinstance(item, str) for item in addresses):
+            raise TabError("`addresses` must be a list of alpha paths")
+        return {"paths": get_orientation_service().locate_paths(addresses)}
+
     def board(workspace) -> dict:
         return navigator.board(get_orientation_service().ticket_env(), _text(workspace))
 
@@ -409,6 +423,11 @@ def _tab_routes() -> list[Route]:
         Route("/tabs/create", _local_json(create, ("ticket", "sectionId"), ("instead",)), methods=["POST"]),
         Route("/tabs/place", _local_json(place, ("tab", "to"), ("before",), threads=4), methods=["POST"]),
         Route("/tabs/save-page", _local_json(save_page, ("ticket", "page"), threads=4), methods=["POST"]),
+        # These read and write on drives that may stall, so they share no threads with the routes above.
+        Route("/tabs/open-page", _local_json(open_page, ("ticket", "page"), threads=2), methods=["POST"]),
+        Route("/tabs/close-page", _local_json(close_page, ("ticket", "page"), threads=2), methods=["POST"]),
+        Route("/focus/folders", _local_json(folders, ("ticket",), threads=2), methods=["POST"]),
+        Route("/paths/resolve", _local_json(resolve, ("addresses",), threads=4), methods=["POST"]),
     ]
 
 

@@ -678,6 +678,55 @@ def edit_ticket(env: TicketEnv, ticket: str,
                      description_note, routine_type, additional_workspaces)
 
 
+# The person's own notebook of a ticket. Files written for the person start with a capital letter.
+NOTEPAD_FILENAME = "Notepad.md"
+
+
+def notepad_heading(number: str, name: str) -> str:
+    """The first line of a new notepad: `# DUE017 · Intent Switcher · Notepad`.
+
+    The same line the VS Code extension writes (`notepadHeading`), so a notepad
+    reads the same whichever shell made it.
+    """
+    words = humanize_name(name)
+    return f"# {number} · {words} · Notepad" if words else f"# {number} · Notepad"
+
+
+def prepare_ticket(env: TicketEnv, ticket: str) -> str:
+    """Make the folder of an existing ticket ready to work in.
+
+    Ready means the folder has the person's notepad, `Notepad.md`. A missing one
+    is created with its heading and an empty line. An existing one is never
+    touched, not even its heading: the file is the person's. Idempotent.
+    """
+    number = parse_number(ticket)
+    with disk_lock():
+        owner = resolve_owner(env.workspaces, code=number[:3])
+        item = find_ticket(owner, number)
+        path = item.folder / NOTEPAD_FILENAME
+        try:
+            # Exclusive: never over a file that is there, whatever the case of its name on this disk.
+            file = open(path, "x", encoding="utf-8", newline="")
+        except FileExistsError:
+            if not path.is_file():
+                raise TicketError(f"`{path}` is not a file, so {item.title} has no notepad. Nothing was "
+                                  f"changed. Ask the user what it is before moving it.") from None
+            outcome = "No changes."
+        except OSError as error:
+            raise TicketError(f"couldn't create `{path}`: {error}. Nothing was changed.") from error
+        else:
+            try:
+                with file:
+                    file.write(f"{notepad_heading(number, item.name)}\n\n")
+            except OSError as error:
+                raise TicketError(f"created `{path}`, but couldn't write its heading: {error}. The file is "
+                                  f"there and may be empty; it will not be written again.") from error
+            outcome = f"Created `@{number}/{NOTEPAD_FILENAME}`."
+        record(item, env.repos)
+        return "\n".join([f"### {item.title} is ready", "",
+                          *location_lines(item, env.repos), "", outcome])
+
+
 def _describe_change(label: str, old: str | None, new: str | None, quote: bool = False,
                      suffix: str = "") -> str:
     """One change line that names the previous value, so the change can be reported or undone."""

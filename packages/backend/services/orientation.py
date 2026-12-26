@@ -58,12 +58,13 @@ from services.resolve_paths import (
     Resolution,
     WorkspaceRef,
     resolve_paths as _resolve_paths,
+    locate_paths as _locate_paths,
 )
 from services.tickets import Result as TicketResult, TicketEnv, run as _run_ticket_action
-from services.tickets.model import TicketError, TicketLookupError, TicketStorageError
+from services.tickets.model import TicketError, TicketLookupError, TicketStorageError, parse_number
 from services.tickets.workspaces import WorkspaceDirectory
 from services.tickets.context_text import code
-from services.focus import Context, build_context, render_context
+from services.focus import Context, build_context, focus_folders, render_context
 from services.tickets.views import find_for_orientation, ticket_orientation
 from services.agent_templates import AgentDeployError, AgentInstallError
 from services.deploy_instructions import deploy_instructions as _deploy_instructions
@@ -272,6 +273,22 @@ class OrientationService:
             return f"**Focus ticket:** {code('@' + number)}\n\n**Errors:**\n\n* {reason}"
         context = build_context(owner, ticket, directory, refs, {e.id: e.parent_id for e in entities})
         return render_context(context, get_duet_data_path())
+
+    @_one_registry
+    def focus_folders(self, number: str) -> dict:
+        """The folders of the focus ticket `number` for a shell: `{folders, errors}`.
+
+        The same context the Intent Tab section is written from. Raises
+        `TicketLookupError` for a ticket that can't be found.
+        """
+        entities = self.db.get_workspaces()
+        refs = self._refs_by_id(entities)
+        env = TicketEnv(list(refs.values()), date.today(), get_repos_path())
+        directory = WorkspaceDirectory(env)
+        owner, ticket = find_for_orientation(env, parse_number(number), directory)
+        context = build_context(owner, ticket, directory, refs, {e.id: e.parent_id for e in entities})
+        return {"folders": focus_folders(context, get_duet_data_path()),
+                "errors": [line.removeprefix("* ") for line in context.errors]}
 
     # === The ticket ===
 
@@ -707,6 +724,17 @@ class OrientationService:
         """
         return _resolve_paths(paths, get_repos_path(), self._workspace_refs(),
                               data_path=get_duet_data_path())
+
+    @_one_registry
+    def locate_paths(self, paths: list[str]) -> list[dict]:
+        """Resolve alpha paths for a shell, each with its canonical address (`locate_paths`).
+
+        Ticket codes come from the last scan; see `ticket_codes`.
+        """
+        entities = self.db.get_workspaces()
+        codes = {e.name: e.ticket_code for e in entities if e.ticket_code and e.ticket_code != INHERIT}
+        return _locate_paths(paths, get_repos_path(), list(self._refs_by_id(entities).values()),
+                             get_duet_data_path(), codes)
 
     @_one_registry
     def ticket_action(self, action: str, **arguments) -> TicketResult:
