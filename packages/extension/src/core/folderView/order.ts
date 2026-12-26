@@ -14,10 +14,10 @@ import { Entry, ROOT, compareDefault, rebase } from './names';
  *
  * So nothing but the pins is kept, a list of names per folder and per kind:
  *
- *     { "version": 2, "folders": { ".": { "dirs": ["07_Код"], "files": ["INDEX.md", "notepad.md"] } } }
+ *     { "version": 2, "folders": { ".": { "dirs": ["07_Код"], "files": ["INDEX.md", "Notepad.md"] } } }
  *
  * The root of the view starts with pins of its own — the file names handed in
- * as `pinned` (`INDEX.md`, `AGENDA.md`, `notepad.md` for a ticket): while the
+ * as `pinned` (`INDEX.md`, `AGENDA.md`, `Notepad.md` for a ticket): while the
  * root has no list of files, these are its pins. No other folder starts with any.
  * A pin is a name in a folder: a name that is not on the disk is not shown
  * and stays pinned — the file lies on a cloud drive and may come back. It

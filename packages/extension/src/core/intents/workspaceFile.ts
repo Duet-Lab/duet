@@ -113,10 +113,10 @@ export function buildIntentWorkspaceText(
     const folders = ticketWindowFolders(spec);
     const settings = {
         'workbench.editor.customLabels.patterns': {
-            [`**/${spec.ticketFolder}/notepad.md`]: spec.tabLabel
+            [`**/${spec.ticketFolder}/Notepad.md`]: spec.tabLabel
         },
         'symbols.files.associations': {
-            'notepad.md': 'sanity',
+            'Notepad.md': 'sanity',
             'INDEX.md': 'text',
             'AGENDA.md': 'notebook'
         },

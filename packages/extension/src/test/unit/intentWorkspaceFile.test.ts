@@ -115,10 +115,10 @@ const SAMPLE = `{
   ],
   "settings": {
     "workbench.editor.customLabels.patterns": {
-      "**/DUE017_IntentSwitcher/notepad.md": "🚀 Intent Switcher"
+      "**/DUE017_IntentSwitcher/Notepad.md": "🚀 Intent Switcher"
     },
     "symbols.files.associations": {
-      "notepad.md": "sanity",
+      "Notepad.md": "sanity",
       "INDEX.md": "text",
       "AGENDA.md": "notebook"
     },

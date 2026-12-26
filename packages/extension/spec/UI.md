@@ -176,7 +176,7 @@ The third view of the Duet side bar, right under Корзина. It shows the fo
     Замысел.md
   INDEX.md
   AGENDA.md
-  notepad.md
+  Notepad.md
 ```
 
 What the view must do is set by the accepted model of behaviour of ticket DUE018 and its list of decisions; this section states the contracts the code holds. Wiring: [COMPONENT.md → Work view](COMPONENT.md#work-view).
@@ -222,7 +222,7 @@ Decided by Andrei, 2026-10-06, in place of the free arrangement of rows the view
 | Folders first, then files — always, and the two are never mixed. Each by the alphabet: by stem, then by extension; digits as numbers (`2_x` before `10_x`), of two equal numbers the shorter first (`2` before `02`); letters without case by Unicode code point, not by the dictionary of the interface language; the exact name settles a tie | One order in every window and program, whatever the language; nothing to remember and nothing that goes stale |
 | A folder or a file can be *pinned*: «Закрепить» in the menu of the row. Pinned folders stand before the other folders, pinned files before the other files. The pins of folders and of files are separate lists. «Открепить» returns the row to its place by the alphabet | — |
 | Only pinned rows have an order of their own: a pinned row is dragged next to another pinned row of its kind. Everything else stands by the alphabet and cannot be put anywhere | The order a person sets is small and deliberate; a file an agent makes always lands where the alphabet puts it |
-| The root of a ticket starts with three pinned files: `INDEX.md`, `AGENDA.md`, `notepad.md`, in that sequence. No other folder starts with pins. The three can be unpinned and reordered like any pin | The files a ticket is entered through stand first |
+| The root of a ticket starts with three pinned files: `INDEX.md`, `AGENDA.md`, `Notepad.md`, in that sequence. No other folder starts with pins. The three can be unpinned and reordered like any pin | The files a ticket is entered through stand first |
 | A pin is a name in a folder. It follows a rename made through the view; a rename made past the view leaves the new name unpinned. A pinned name that is not on the disk is not shown and stays pinned: a file that comes back under it is pinned again | The view does not guess that two names are one file |
 | The pins belong to the ticket and lie in the folder of the workspace that owns it, so they are the same in every window, program and machine. A change written elsewhere moves the rows here and touches nothing expanded | — |
 | «Сбросить закрепления папки» — on a folder whose pins were changed — returns it to the pins it starts with and leaves the folders below alone; «Сбросить закрепления верхнего уровня» under «…» does the same for the root. No question asked | The root has no row to click |

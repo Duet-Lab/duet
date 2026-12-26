@@ -1,5 +1,5 @@
 /**
- * The notepad of an intent: `notepad.md` right in the ticket folder, with the
+ * The notepad of an intent: `Notepad.md` right in the ticket folder, with the
  * heading `# DUE017 · Intent Switcher · Notepad` as its first line.
  *
  * This module only decides what to change; the edit itself goes through the

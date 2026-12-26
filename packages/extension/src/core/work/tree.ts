@@ -10,7 +10,7 @@ import { Row, RowContext, admittedFolders, childRows, screenRows } from '../fold
 import { Snapshot, entryAt } from '../folderView/snapshot';
 
 /** The files the root of a ticket starts with as pinned — and no other folder; a person may unpin them and pin others. */
-export const PINNED_FILES: readonly string[] = ['INDEX.md', 'AGENDA.md', 'notepad.md'];
+export const PINNED_FILES: readonly string[] = ['INDEX.md', 'AGENDA.md', 'Notepad.md'];
 
 export type TreeAction = 'collapseAll' | 'expandAll' | 'expandLevel1' | 'expandLevel2' | 'collapseLevel';
 

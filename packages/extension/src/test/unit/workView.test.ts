@@ -17,7 +17,7 @@ const VIEW = '/data/views/work/tickets/Lab/DUE018.json';
 const WINDOW = '/data/views/work/windows/vscode/DUE018.json';
 
 const TICKET = {
-    [`${T}/INDEX.md`]: '', [`${T}/notepad.md`]: '', [`${T}/b.md`]: '', [`${T}/a.md`]: '',
+    [`${T}/INDEX.md`]: '', [`${T}/Notepad.md`]: '', [`${T}/b.md`]: '', [`${T}/a.md`]: '',
     [`${T}/01_Дизайн/x.md`]: '', [`${T}/01_Дизайн/y.md`]: '', [`${T}/01_Дизайн/Экспертиза/1.md`]: '',
     [`${T}/02_Модель/Модель.md`]: '',
     [`${OTHER}/INDEX.md`]: '', [`${OTHER}/drafts/plan.md`]: ''
@@ -90,7 +90,7 @@ describe('М1.1, М2.1: что показано при запуске', () => {
         expect(tree.title).toBe('Рабочая папка DUE018');
         expect(tree.description).toBe('');
         expect(tree.message).toBeUndefined();
-        expect(names(view)).toEqual(['d|01_Дизайн', 'd|02_Модель', 'f|INDEX.md', 'f|notepad.md', 'f|a.md', 'f|b.md']);
+        expect(names(view)).toEqual(['d|01_Дизайн', 'd|02_Модель', 'f|INDEX.md', 'f|Notepad.md', 'f|a.md', 'f|b.md']);
         expect(tree.options).toMatchObject({ canSelectMany: true, showCollapseAll: false });
     });
 
@@ -579,27 +579,27 @@ describe('Пины: порядок и перетаскивание', () => {
         expect([value(view, el('f', 'INDEX.md')), value(view, el('f', 'b.md')), value(view, el('d', '02_Модель'))]).toEqual(['file.pin', 'file', 'folder.closed']);
         await actions.pin(el('f', 'b.md'), undefined);
         await actions.pin(el('d', '02_Модель'), undefined);
-        expect(names(view)).toEqual(['d|02_Модель', 'd|01_Дизайн', 'f|INDEX.md', 'f|notepad.md', 'f|b.md', 'f|a.md']);
-        expect(pins(disk)).toEqual({ dirs: ['02_Модель'], files: ['INDEX.md', 'AGENDA.md', 'notepad.md', 'b.md'] });
+        expect(names(view)).toEqual(['d|02_Модель', 'd|01_Дизайн', 'f|INDEX.md', 'f|Notepad.md', 'f|b.md', 'f|a.md']);
+        expect(pins(disk)).toEqual({ dirs: ['02_Модель'], files: ['INDEX.md', 'AGENDA.md', 'Notepad.md', 'b.md'] });
         expect([value(view, el('f', 'b.md')), value(view, el('d', '02_Модель'))]).toEqual(['file.pin', 'folder.closed.pin']);
         expect(fake.contexts['duet.work.rootManual']).toBe(true);
         await actions.unpin(el('f', 'INDEX.md'), undefined);
-        expect(names(view)).toEqual(['d|02_Модель', 'd|01_Дизайн', 'f|notepad.md', 'f|b.md', 'f|a.md', 'f|INDEX.md']);
+        expect(names(view)).toEqual(['d|02_Модель', 'd|01_Дизайн', 'f|Notepad.md', 'f|b.md', 'f|a.md', 'f|INDEX.md']);
         // Back to the pins the folder starts with: nothing of it is kept
         await actions.pin(el('f', 'INDEX.md'), undefined);
         await actions.unpin(el('f', 'b.md'), undefined);
         await actions.unpin(el('d', '02_Модель'), undefined);
         await actions.unpin(el('f', 'INDEX.md'), undefined);
-        expect(pins(disk)).toEqual({ files: ['AGENDA.md', 'notepad.md'] });
+        expect(pins(disk)).toEqual({ files: ['AGENDA.md', 'Notepad.md'] });
     });
 
     it('закреплённые переставляются между собой: вниз — после цели, вверх — перед ней; файлов это не двигает', async () => {
         const { view, disk } = await open();
-        await dragDrop(view, [el('f', 'notepad.md')], el('f', 'INDEX.md'));
-        expect(pins(disk)).toEqual({ files: ['notepad.md', 'INDEX.md', 'AGENDA.md'] });
-        expect(names(view)).toEqual(['d|01_Дизайн', 'd|02_Модель', 'f|notepad.md', 'f|INDEX.md', 'f|a.md', 'f|b.md']);
-        await dragDrop(view, [el('f', 'notepad.md')], el('f', 'INDEX.md'));
-        expect(pins(disk).files).toEqual(['INDEX.md', 'notepad.md', 'AGENDA.md']);
+        await dragDrop(view, [el('f', 'Notepad.md')], el('f', 'INDEX.md'));
+        expect(pins(disk)).toEqual({ files: ['Notepad.md', 'INDEX.md', 'AGENDA.md'] });
+        expect(names(view)).toEqual(['d|01_Дизайн', 'd|02_Модель', 'f|Notepad.md', 'f|INDEX.md', 'f|a.md', 'f|b.md']);
+        await dragDrop(view, [el('f', 'Notepad.md')], el('f', 'INDEX.md'));
+        expect(pins(disk).files).toEqual(['INDEX.md', 'Notepad.md', 'AGENDA.md']);
         expect(disk.log).toEqual([]);
         expect(fake.infos).toEqual([]);
     });
@@ -615,14 +615,14 @@ describe('Пины: порядок и перетаскивание', () => {
             'Закреплённый файл ставят рядом с другим закреплённым файлом.'
         ]);
         expect(disk.files.has(ORDER)).toBe(false);
-        expect(names(view)).toEqual(['d|01_Дизайн', 'd|02_Модель', 'f|INDEX.md', 'f|notepad.md', 'f|a.md', 'f|b.md']);
+        expect(names(view)).toEqual(['d|01_Дизайн', 'd|02_Модель', 'f|INDEX.md', 'f|Notepad.md', 'f|a.md', 'f|b.md']);
     });
 
     it('незакреплённая строка, брошенная на закреплённую того же рода, закрепляется и встаёт рядом с ней', async () => {
         const { view, actions, disk } = await open();
-        await dragDrop(view, [el('f', 'b.md')], el('f', 'notepad.md'));
-        expect(pins(disk)).toEqual({ files: ['INDEX.md', 'AGENDA.md', 'b.md', 'notepad.md'] });
-        expect(names(view)).toEqual(['d|01_Дизайн', 'd|02_Модель', 'f|INDEX.md', 'f|b.md', 'f|notepad.md', 'f|a.md']);
+        await dragDrop(view, [el('f', 'b.md')], el('f', 'Notepad.md'));
+        expect(pins(disk)).toEqual({ files: ['INDEX.md', 'AGENDA.md', 'b.md', 'Notepad.md'] });
+        expect(names(view)).toEqual(['d|01_Дизайн', 'd|02_Модель', 'f|INDEX.md', 'f|b.md', 'f|Notepad.md', 'f|a.md']);
         expect(value(view, el('f', 'b.md'))).toBe('file.pin');
         // A folder has no pinned neighbour to be dropped on until one is pinned from the menu
         await dragDrop(view, [el('d', '02_Модель')], el('d', '01_Дизайн'));
@@ -664,7 +664,7 @@ describe('Пины: порядок и перетаскивание', () => {
     it('новый файл встаёт по алфавиту — и в папке, где пины меняли; пин имени, которого нет, ждёт файл', async () => {
         vi.useFakeTimers();
         const { view, disk } = await open({ ...TICKET, [ORDER]: '{"version":2,"folders":{".":{"files":["b.md","AGENDA.md"]}}}' });
-        expect(names(view)).toEqual(['d|01_Дизайн', 'd|02_Модель', 'f|b.md', 'f|a.md', 'f|INDEX.md', 'f|notepad.md']);
+        expect(names(view)).toEqual(['d|01_Дизайн', 'd|02_Модель', 'f|b.md', 'f|a.md', 'f|INDEX.md', 'f|Notepad.md']);
         disk.files.set(`${T}/0.md`, '');
         disk.files.set(`${T}/AGENDA.md`, '');
         disk.files.set(`${T}/01_Дизайн/INDEX.md`, '');
@@ -672,7 +672,7 @@ describe('Пины: порядок и перетаскивание', () => {
             fake.watchers[0].create.fire({ scheme: 'file', fsPath: `${T}/${created}`, path: '', toString: () => '' });
         }
         await vi.advanceTimersByTimeAsync(400);
-        expect(names(view)).toEqual(['d|01_Дизайн', 'd|02_Модель', 'f|b.md', 'f|AGENDA.md', 'f|0.md', 'f|a.md', 'f|INDEX.md', 'f|notepad.md']);
+        expect(names(view)).toEqual(['d|01_Дизайн', 'd|02_Модель', 'f|b.md', 'f|AGENDA.md', 'f|0.md', 'f|a.md', 'f|INDEX.md', 'f|Notepad.md']);
         // Below the root no folder starts with pins: an `INDEX.md` there stands by the alphabet
         expect(names(view, el('d', '01_Дизайн'))).toEqual(['d|01_Дизайн/Экспертиза', 'f|01_Дизайн/INDEX.md', 'f|01_Дизайн/x.md', 'f|01_Дизайн/y.md']);
         expect((view.getTreeItem(el('f', '01_Дизайн/INDEX.md')) as unknown as { contextValue: string }).contextValue).toBe('file');
@@ -680,7 +680,7 @@ describe('Пины: порядок и перетаскивание', () => {
 
     it('свободная расстановка прежней версии не действует: порядок по умолчанию', async () => {
         const { view } = await open({ ...TICKET, [ORDER]: '{"version":1,"folders":{".":["b.md","a.md"]}}' });
-        expect(names(view)).toEqual(['d|01_Дизайн', 'd|02_Модель', 'f|INDEX.md', 'f|notepad.md', 'f|a.md', 'f|b.md']);
+        expect(names(view)).toEqual(['d|01_Дизайн', 'd|02_Модель', 'f|INDEX.md', 'f|Notepad.md', 'f|a.md', 'f|b.md']);
         expect(fake.contexts['duet.work.rootManual']).toBe(false);
     });
 
@@ -718,7 +718,7 @@ describe('Пины: порядок и перетаскивание', () => {
         expect(fake.contexts['duet.work.orderLocked']).toBe(true);
         fake.warnings.length = 0;
         await actions.pin(el('f', 'b.md'), undefined);
-        await dragDrop(view, [el('f', 'notepad.md')], el('f', 'INDEX.md'));
+        await dragDrop(view, [el('f', 'Notepad.md')], el('f', 'INDEX.md'));
         expect(fake.warnings).toEqual(['Закрепление не изменено: файл порядка не разбирается.', 'Порядок не изменён: файл порядка не разбирается.']);
         expect(disk.files.get(ORDER)).toBe('{oops');
     });
@@ -731,7 +731,7 @@ describe('Пины: порядок и перетаскивание', () => {
         await actions.resetRootOrder();
         expect(Object.keys(JSON.parse(disk.files.get(ORDER)!).folders)).toEqual(['01_Дизайн/Экспертиза']);
         expect(fake.contexts['duet.work.rootManual']).toBe(false);
-        expect(names(view).slice(2)).toEqual(['f|INDEX.md', 'f|notepad.md', 'f|a.md', 'f|b.md']);
+        expect(names(view).slice(2)).toEqual(['f|INDEX.md', 'f|Notepad.md', 'f|a.md', 'f|b.md']);
     });
 
     it('М3.10/6: пины, записанные другим окном, переставляют строки; раскрытое не меняется', async () => {
@@ -766,7 +766,7 @@ describe('T61, T62: создание и переименование', () => {
         await typeName('план.md');
         await done;
         expect(disk.log).toEqual([`createFile ${T}/план.md`]);
-        expect(names(view)).toEqual(['d|01_Дизайн', 'd|02_Модель', 'f|INDEX.md', 'f|notepad.md', 'f|a.md', 'f|b.md', 'f|план.md']);
+        expect(names(view)).toEqual(['d|01_Дизайн', 'd|02_Модель', 'f|INDEX.md', 'f|Notepad.md', 'f|a.md', 'f|b.md', 'f|план.md']);
         expect(disk.files.has(ORDER)).toBe(false);
         expect(fake.opened).toEqual([{ path: `${T}/план.md`, options: { preview: false } }]);
         expect(tree.revealed.at(-1)).toEqual({ element: el('f', 'план.md'), options: { select: true, focus: false, expand: false } });
@@ -847,7 +847,7 @@ describe('T61, T62: создание и переименование', () => {
 
     it('изначально закреплённый файл переименован через вью — остаётся закреплённым; незакреплённый пинов не пишет', async () => {
         const { view, actions, disk } = await open();
-        const pinned = actions.rename(el('f', 'notepad.md'));
+        const pinned = actions.rename(el('f', 'Notepad.md'));
         await typeName('блокнот.md');
         await pinned;
         expect(names(view).slice(2)).toEqual(['f|INDEX.md', 'f|блокнот.md', 'f|a.md', 'f|b.md']);
@@ -861,9 +861,9 @@ describe('T61, T62: создание и переименование', () => {
     it('переименование мимо вью пин теряет: новое имя встаёт по алфавиту, а прежнее ждёт в перечне', async () => {
         vi.useFakeTimers();
         const { view, disk } = await open();
-        disk.files.delete(`${T}/notepad.md`);
+        disk.files.delete(`${T}/Notepad.md`);
         disk.files.set(`${T}/заметки.md`, '');
-        fake.watchers[0].remove.fire({ scheme: 'file', fsPath: `${T}/notepad.md`, path: '', toString: () => '' });
+        fake.watchers[0].remove.fire({ scheme: 'file', fsPath: `${T}/Notepad.md`, path: '', toString: () => '' });
         await vi.advanceTimersByTimeAsync(400);
         expect(names(view).slice(2)).toEqual(['f|INDEX.md', 'f|a.md', 'f|b.md', 'f|заметки.md']);
         expect(disk.files.has(ORDER)).toBe(false);
@@ -920,9 +920,9 @@ describe('T61, T62: создание и переименование', () => {
 describe('T61, T74, М4.15, М4.32: удаление', () => {
     it('одно подтверждение на набор; в корзину; рамка переходит к следующей оставшейся строке', async () => {
         const { view, actions, disk, tree } = await open();
-        await actions.remove(el('f', 'a.md'), [el('f', 'a.md'), el('f', 'notepad.md')]);
+        await actions.remove(el('f', 'a.md'), [el('f', 'a.md'), el('f', 'Notepad.md')]);
         expect(fake.warnings).toEqual(['Удалить в корзину объектов: 2?']);
-        expect(disk.trashed).toEqual([`${T}/notepad.md`, `${T}/a.md`]);
+        expect(disk.trashed).toEqual([`${T}/Notepad.md`, `${T}/a.md`]);
         expect(names(view)).toEqual(['d|01_Дизайн', 'd|02_Модель', 'f|INDEX.md', 'f|b.md']);
         expect(tree.revealed.at(-1)).toEqual({ element: el('f', 'b.md'), options: { select: true, focus: true, expand: false } });
         expect(fake.opened).toEqual([]);
@@ -980,7 +980,7 @@ describe('T63, T64, М4.9, М4.10: дублирование', () => {
         const { view, actions, disk } = await open({ ...TICKET, [ORDER]: seed });
         await actions.duplicate(el('f', 'a.md'), undefined);
         expect(disk.files.get(ORDER)).toBe(seed);
-        expect(names(view).slice(2)).toEqual(['f|a.md', 'f|a copy01.md', 'f|b.md', 'f|INDEX.md', 'f|notepad.md']);
+        expect(names(view).slice(2)).toEqual(['f|a.md', 'f|a copy01.md', 'f|b.md', 'f|INDEX.md', 'f|Notepad.md']);
     });
 
     it('М3.13/3: имя заняли между проверкой и копированием — копия берёт следующий номер', async () => {
@@ -1133,9 +1133,9 @@ describe('Ревью: операция действует по подтверж�
         await actions.pin(el('f', 'a.md'), undefined);
         await actions.pin(el('f', 'b.md'), undefined);
         await dragDrop(view, [el('f', 'a.md')], el('f', 'b.md'));
-        expect(JSON.parse(disk.files.get(ORDER)!).folders['.'].files).toEqual(['INDEX.md', 'AGENDA.md', 'notepad.md', 'b.md', 'a.md']);
+        expect(JSON.parse(disk.files.get(ORDER)!).folders['.'].files).toEqual(['INDEX.md', 'AGENDA.md', 'Notepad.md', 'b.md', 'a.md']);
         await dragDrop(view, [el('f', 'a.md')], el('f', 'INDEX.md'));
-        expect(JSON.parse(disk.files.get(ORDER)!).folders['.'].files).toEqual(['a.md', 'INDEX.md', 'AGENDA.md', 'notepad.md', 'b.md']);
+        expect(JSON.parse(disk.files.get(ORDER)!).folders['.'].files).toEqual(['a.md', 'INDEX.md', 'AGENDA.md', 'Notepad.md', 'b.md']);
     });
 
     it('R7, T31: тикет сменили, пока операция дочитывала папку, — порядок пишется в её тикет, чужой не тронут', async () => {
@@ -1291,15 +1291,15 @@ describe('Ревью: операция действует по подтверж�
         const { view, disk } = await open();
         const above = fake.watchers.find(watcher => watcher.pattern === '**/.gitignore')!;
         expect(above.base).toBe(B);
-        disk.files.set(`${B}/.gitignore`, 'notepad.md\n');
+        disk.files.set(`${B}/.gitignore`, 'Notepad.md\n');
         above.create.fire({ scheme: 'file', fsPath: `${B}/.gitignore`, path: '', toString: () => '' });
         await vi.advanceTimersByTimeAsync(400);
-        expect(names(view)).not.toContain('f|notepad.md');
+        expect(names(view)).not.toContain('f|Notepad.md');
         // An ignore file of a neighbouring ticket says nothing about this one
         disk.files.set(`${B}/.gitignore`, '');
         above.change.fire({ scheme: 'file', fsPath: `${OTHER}/.gitignore`, path: '', toString: () => '' });
         await vi.advanceTimersByTimeAsync(400);
-        expect(names(view)).not.toContain('f|notepad.md');
+        expect(names(view)).not.toContain('f|Notepad.md');
     });
 
     it('R10, T21: скрытый файл, показанный во вкладке сравнения, допущен в дерево', async () => {
@@ -1314,9 +1314,9 @@ describe('Ревью: операция действует по подтверж�
     it('R12, М4.22: удаление остановилось на втором объекте — названы удалённое и оставшееся', async () => {
         const { actions, disk } = await open();
         disk.before = (op, target) => { if (op === 'trash' && target.endsWith('/a.md')) { throw new Error('файл занят'); } };
-        await actions.remove(el('f', 'a.md'), [el('f', 'notepad.md'), el('f', 'a.md'), el('f', 'b.md')]);
-        expect(disk.trashed).toEqual([`${T}/notepad.md`]);
-        expect(fake.warnings.at(-1)).toBe('«a.md» не удалён: файл занят. Удалено: notepad.md. Не удалено также: b.md.');
+        await actions.remove(el('f', 'a.md'), [el('f', 'Notepad.md'), el('f', 'a.md'), el('f', 'b.md')]);
+        expect(disk.trashed).toEqual([`${T}/Notepad.md`]);
+        expect(fake.warnings.at(-1)).toBe('«a.md» не удалён: файл занят. Удалено: Notepad.md. Не удалено также: b.md.');
     });
 
     it('Облачное ревью 2: дублирование остановлено сменой тикета — нетронутая строка названа', async () => {

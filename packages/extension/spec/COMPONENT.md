@@ -549,8 +549,8 @@ A tab of the title bar is another view of the same rows: a click on a tab runs t
 
 ```json
 "settings": {
-  "workbench.editor.customLabels.patterns": { "**/DUE017_IntentSwitcher/notepad.md": "🧰 Intent Switcher" },
-  "symbols.files.associations": { "notepad.md": "sanity", "INDEX.md": "text", "AGENDA.md": "notebook" },
+  "workbench.editor.customLabels.patterns": { "**/DUE017_IntentSwitcher/Notepad.md": "🧰 Intent Switcher" },
+  "symbols.files.associations": { "Notepad.md": "sanity", "INDEX.md": "text", "AGENDA.md": "notebook" },
   "workbench.editor.pinnedTabsOnSeparateRow": true,
   "workbench.editor.showTabIndex": true,
   "workbench.colorCustomizations": {
@@ -659,7 +659,7 @@ In an intent window, and only there, at start (`vscode/intents/notepad.ts`, deci
 
 | Rule | Why |
 |------|-----|
-| No `notepad.md` right in the ticket folder → created with `# DUE017 · Intent Switcher · Notepad` and an empty line. The ticket folder itself is never created | The notepad is part of the intent's window |
+| No `Notepad.md` right in the ticket folder → created with `# DUE017 · Intent Switcher · Notepad` and an empty line. The ticket folder itself is never created | The notepad is part of the intent's window |
 | File present: no level-one heading as the first line → added; a wrong one → replaced, its text kept on the next line as a quote `> …`; a right one → the file is not touched | The heading names the intent in the tab; the user's own heading is not lost |
 | A wrong heading of the shape `# <number> · … · Notepad` — one Duet wrote — is replaced without a quote | Otherwise quotes pile up with every rename of the ticket |
 | The first line is looked for after the frontmatter, which counts only when line one is exactly `---` and a closing `---` follows; empty lines before the heading are skipped | A notepad may carry metadata |
@@ -699,7 +699,7 @@ The order of a folder is computed, never stored: folders by the alphabet, then f
 | Rule | Why |
 |------|-----|
 | A folder has two lists of pins, of folders and of files; a pin speaks of its own kind only (`mergeOrder`) | Folders and files are never mixed |
-| A list that is absent means the pins the folder starts with: for the files of the root — `PINNED_FILES` (`INDEX.md`, `AGENDA.md`, `notepad.md`), anywhere else none (`startingPins`). The list is written out when a person first changes it, and a folder whose pins are again the starting ones loses its key (`applyOrderOps`) | The file holds only what a person changed; «reset» is «delete the key» |
+| A list that is absent means the pins the folder starts with: for the files of the root — `PINNED_FILES` (`INDEX.md`, `AGENDA.md`, `Notepad.md`), anywhere else none (`startingPins`). The list is written out when a person first changes it, and a folder whose pins are again the starting ones loses its key (`applyOrderOps`) | The file holds only what a person changed; «reset» is «delete the key» |
 | A pin is a name: a name that is not on the disk is not shown and stays in the list; a deletion and a move to another folder do not touch it. Only «Открепить», a reset and a rename through the view change it (`pin`, `unpin`, `reset`, `rename`) | The file may arrive from another machine before the file it speaks of — the lesson already written into `binOrder.ts`; and a starting pin must survive the file being made anew |
 | A drop inside one folder becomes operations on pins (`workCommands.ts:reorder`): `pin` for the dropped rows that are not pinned, then `place` next to the pinned target. A drop into another folder is a move and writes no pins, except `moveFolder` that carries the keys of a moved folder | Moving and pinning are told apart by the folder, which a person sees before dropping — not by what happens to lie under the pointer |
 | Kept the way the order of the bin is: only the exact file name is read; before a write the file is read again and the operation is applied to what was read, touching only the keys it names; one write in place (`order.ts:changeOrder`). No lock and no journal | The neighbour's way, and Explorer's level of caution: two windows that change the pins of one ticket in the same instant leave one of the two changes |
@@ -755,7 +755,7 @@ A decoration can name a colour only by a theme colour id, never by its hex value
 
 «Все воркспейсы» does not use the colour decoration — its node labels carry their own emoji-based status (see UI.md).
 
-`NotepadDecorationProvider.ts` is a second `FileDecorationProvider`, for one real file: in an intent window the name of its own `notepad.md` — on the tab, and wherever else the editor lists the file — takes the colour of the window, from the same declared colours and by the same rule «the colour in force now»; a change of the window colour is told to the editor through `onDidChangeFileDecorations`. Only the notepad of the ticket the window is opened on, never its folder (`propagate: false`), and nothing in a workspace window. The editor gives a single file only the colour of its name; a tab's background can be set only per state of the tab, the same for every file of the window.
+`NotepadDecorationProvider.ts` is a second `FileDecorationProvider`, for one real file: in an intent window the name of its own `Notepad.md` — on the tab, and wherever else the editor lists the file — takes the colour of the window, from the same declared colours and by the same rule «the colour in force now»; a change of the window colour is told to the editor through `onDidChangeFileDecorations`. Only the notepad of the ticket the window is opened on, never its folder (`propagate: false`), and nothing in a workspace window. The editor gives a single file only the colour of its name; a tab's background can be set only per state of the tab, the same for every file of the window.
 
 ## Engineering
 

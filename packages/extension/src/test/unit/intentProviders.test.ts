@@ -570,7 +570,7 @@ describe('BinProvider', () => {
 });
 
 describe('NotepadDecorationProvider — the name of this window\'s notepad in the colour of the window', () => {
-    const NOTE = '/biz/work/DUE017_IntentSwitcher/notepad.md';
+    const NOTE = '/biz/work/DUE017_IntentSwitcher/Notepad.md';
     const ownIntent = { subject: 'intent', key: 'DUE017' };
 
     function setup(own: { subject: string; key: string } | null, rows: ActiveIntent[]) {
@@ -590,7 +590,7 @@ describe('NotepadDecorationProvider — the name of this window\'s notepad in th
         expect(fired).toEqual([NOTE]);
         expect(colour(NOTE)).toBe('duet.intent.color3');
         expect(provider.provideFileDecoration({ scheme: 'file', fsPath: NOTE } as unknown as vscode.Uri)?.propagate).toBe(false);
-        expect(colour('/biz/work/DUE008_CoreProtocols/notepad.md')).toBeUndefined();
+        expect(colour('/biz/work/DUE008_CoreProtocols/Notepad.md')).toBeUndefined();
         expect(colour('/biz/work/DUE017_IntentSwitcher/plan.md')).toBeUndefined();
         expect(colour(NOTE, 'duet-tree')).toBeUndefined();
     });

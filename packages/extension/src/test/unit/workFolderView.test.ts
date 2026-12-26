@@ -19,7 +19,7 @@ import { availability, ViewFacts } from '../../core/folderView/availability';
 import { createMemFs } from './helpers/memFs';
 import { createMemDisk } from './helpers/memDisk';
 
-const PINNED = ['INDEX.md', 'AGENDA.md', 'notepad.md'];
+const PINNED = ['INDEX.md', 'AGENDA.md', 'Notepad.md'];
 const file = (name: string): Entry => ({ name, kind: 'file' });
 const dir = (name: string): Entry => ({ name, kind: 'dir' });
 const sorted = (entries: Entry[]) => [...entries].sort((a, b) => compareDefault(a, b, PINNED)).map(e => e.name);
@@ -40,8 +40,8 @@ const NO_FILTER: FilterInput = { showHidden: false, prefix: '', exclude: compile
 
 describe('М2.5: порядок по умолчанию', () => {
     it('папки первыми, затем INDEX, AGENDA, notepad, затем остальное', () => {
-        expect(sorted([file('z.md'), file('notepad.md'), dir('b'), file('AGENDA.md'), file('a.md'), file('INDEX.md'), dir('a')]))
-            .toEqual(['a', 'b', 'INDEX.md', 'AGENDA.md', 'notepad.md', 'a.md', 'z.md']);
+        expect(sorted([file('z.md'), file('Notepad.md'), dir('b'), file('AGENDA.md'), file('a.md'), file('INDEX.md'), dir('a')]))
+            .toEqual(['a', 'b', 'INDEX.md', 'AGENDA.md', 'Notepad.md', 'a.md', 'z.md']);
     });
 
     it('закреплены только точные имена', () => {
@@ -249,32 +249,32 @@ describe('М2.6, М3.8: что скрыто', () => {
 });
 
 describe('Пины: порядок строк папки', () => {
-    const present = [file('b.md'), dir('y'), file('INDEX.md'), dir('x'), file('a.md'), file('notepad.md'), dir('10'), dir('2')];
+    const present = [file('b.md'), dir('y'), file('INDEX.md'), dir('x'), file('a.md'), file('Notepad.md'), dir('10'), dir('2')];
     const order = (folder: string, saved?: { dirs?: string[]; files?: string[] }) => (saved ? { version: 2, folders: { [folder]: saved } } : null);
     const names = (saved?: { dirs?: string[]; files?: string[] }, folder = '.') =>
         mergeOrder(present, pinsOf(order(folder, saved), folder, PINNED)).map(e => e.name);
 
     it('без записи: папки по алфавиту, затем три изначально закреплённых файла, затем файлы по алфавиту', () => {
-        expect(names()).toEqual(['2', '10', 'x', 'y', 'INDEX.md', 'notepad.md', 'a.md', 'b.md']);
+        expect(names()).toEqual(['2', '10', 'x', 'y', 'INDEX.md', 'Notepad.md', 'a.md', 'b.md']);
     });
 
     it('три изначальных пина действуют только в корне: в любой другой папке — чистый алфавит', () => {
-        expect(names(undefined, 'd')).toEqual(['2', '10', 'x', 'y', 'a.md', 'b.md', 'INDEX.md', 'notepad.md']);
-        expect(names({ dirs: ['y'] }, 'd')).toEqual(['y', '2', '10', 'x', 'a.md', 'b.md', 'INDEX.md', 'notepad.md']);
+        expect(names(undefined, 'd')).toEqual(['2', '10', 'x', 'y', 'a.md', 'b.md', 'INDEX.md', 'Notepad.md']);
+        expect(names({ dirs: ['y'] }, 'd')).toEqual(['y', '2', '10', 'x', 'a.md', 'b.md', 'INDEX.md', 'Notepad.md']);
         expect(isPinned(null, 'd', PINNED, 'INDEX.md', false)).toBe(false);
     });
 
     it('закреплённые папки стоят перед остальными папками, закреплённые файлы — перед остальными файлами, в заданной последовательности', () => {
-        expect(names({ dirs: ['y', '10'], files: ['b.md', 'INDEX.md'] })).toEqual(['y', '10', '2', 'x', 'b.md', 'INDEX.md', 'a.md', 'notepad.md']);
+        expect(names({ dirs: ['y', '10'], files: ['b.md', 'INDEX.md'] })).toEqual(['y', '10', '2', 'x', 'b.md', 'INDEX.md', 'a.md', 'Notepad.md']);
     });
 
     it('папки и файлы не смешиваются: пин говорит только о своём роде', () => {
-        expect(names({ dirs: ['a.md'], files: ['x'] })).toEqual(['2', '10', 'x', 'y', 'a.md', 'b.md', 'INDEX.md', 'notepad.md']);
+        expect(names({ dirs: ['a.md'], files: ['x'] })).toEqual(['2', '10', 'x', 'y', 'a.md', 'b.md', 'INDEX.md', 'Notepad.md']);
     });
 
     it('пустой перечень файлов — изначальные пины сняты; имени нет на диске — пин молчит и остаётся', () => {
-        expect(names({ files: [] })).toEqual(['2', '10', 'x', 'y', 'a.md', 'b.md', 'INDEX.md', 'notepad.md']);
-        expect(names({ files: ['gone.md', 'b.md'] }).slice(4)).toEqual(['b.md', 'a.md', 'INDEX.md', 'notepad.md']);
+        expect(names({ files: [] })).toEqual(['2', '10', 'x', 'y', 'a.md', 'b.md', 'INDEX.md', 'Notepad.md']);
+        expect(names({ files: ['gone.md', 'b.md'] }).slice(4)).toEqual(['b.md', 'a.md', 'INDEX.md', 'Notepad.md']);
     });
 
     it('имя в NFD находит свой пин, записанный в NFC', () => {
@@ -287,7 +287,7 @@ describe('Пины: порядок строк папки', () => {
     it('что закреплено: изначальные три у файлов, у папок — ничего', () => {
         expect(isPinned(null, '.', PINNED, 'INDEX.md', false)).toBe(true);
         expect(isPinned(null, '.', PINNED, 'INDEX.md', true)).toBe(false);
-        expect(isPinned(order('.', { dirs: ['d'] }), '.', PINNED, 'notepad.md', false)).toBe(true);
+        expect(isPinned(order('.', { dirs: ['d'] }), '.', PINNED, 'Notepad.md', false)).toBe(true);
         expect(isPinned(order('.', { files: ['a.md'] }), '.', PINNED, 'INDEX.md', false)).toBe(false);
     });
 });
@@ -297,23 +297,23 @@ describe('Пины: операции', () => {
         applyOrderOps({ version: 2, folders }, ops, PINNED).folders;
 
     it('закрепить: имя встаёт в конец пинов своего рода; перечень файлов выписывается из изначальных', () => {
-        expect(apply({}, { kind: 'pin', folder: '.', name: 'a.md', isDir: false })).toEqual({ '.': { files: ['INDEX.md', 'AGENDA.md', 'notepad.md', 'a.md'] } });
+        expect(apply({}, { kind: 'pin', folder: '.', name: 'a.md', isDir: false })).toEqual({ '.': { files: ['INDEX.md', 'AGENDA.md', 'Notepad.md', 'a.md'] } });
         expect(apply({}, { kind: 'pin', folder: '.', name: 'd', isDir: true })).toEqual({ '.': { dirs: ['d'] } });
         expect(apply({ '.': { dirs: ['d'] } }, { kind: 'pin', folder: '.', name: 'd', isDir: true })).toEqual({ '.': { dirs: ['d'] } });
     });
 
     it('открепить: имя уходит из перечня; папка, вернувшаяся к изначальным пинам, теряет ключ', () => {
-        expect(apply({}, { kind: 'unpin', folder: '.', name: 'AGENDA.md', isDir: false })).toEqual({ '.': { files: ['INDEX.md', 'notepad.md'] } });
+        expect(apply({}, { kind: 'unpin', folder: '.', name: 'AGENDA.md', isDir: false })).toEqual({ '.': { files: ['INDEX.md', 'Notepad.md'] } });
         expect(apply({ '.': { dirs: ['d'] } }, { kind: 'unpin', folder: '.', name: 'd', isDir: true })).toEqual({});
-        expect(apply({ '.': { files: ['INDEX.md', 'AGENDA.md', 'notepad.md', 'a.md'] } }, { kind: 'unpin', folder: '.', name: 'a.md', isDir: false })).toEqual({});
+        expect(apply({ '.': { files: ['INDEX.md', 'AGENDA.md', 'Notepad.md', 'a.md'] } }, { kind: 'unpin', folder: '.', name: 'a.md', isDir: false })).toEqual({});
     });
 
     it('переставить можно только закреплённое рядом с закреплённым того же рода', () => {
         const place = (block: string[], anchor: string, after: boolean) =>
             apply({}, { kind: 'place', folder: '.', isDir: false, block, anchor, after })['.']?.files;
-        expect(place(['notepad.md'], 'INDEX.md', false)).toEqual(['notepad.md', 'INDEX.md', 'AGENDA.md']);
-        expect(place(['INDEX.md'], 'notepad.md', true)).toEqual(['AGENDA.md', 'notepad.md', 'INDEX.md']);
-        expect(place(['INDEX.md', 'notepad.md'], 'AGENDA.md', true)).toEqual(['AGENDA.md', 'INDEX.md', 'notepad.md']);
+        expect(place(['Notepad.md'], 'INDEX.md', false)).toEqual(['Notepad.md', 'INDEX.md', 'AGENDA.md']);
+        expect(place(['INDEX.md'], 'Notepad.md', true)).toEqual(['AGENDA.md', 'Notepad.md', 'INDEX.md']);
+        expect(place(['INDEX.md', 'Notepad.md'], 'AGENDA.md', true)).toEqual(['AGENDA.md', 'INDEX.md', 'Notepad.md']);
         // Not pinned — no place: the list stays as it was, and nothing is written
         expect(place(['a.md'], 'INDEX.md', true)).toBeUndefined();
         expect(place(['INDEX.md'], 'a.md', true)).toBeUndefined();
@@ -322,7 +322,7 @@ describe('Пины: операции', () => {
     it('в подпапке изначальных пинов нет: закрепление пишет одно имя, пустой перечень ключа не оставляет', () => {
         expect(apply({}, { kind: 'pin', folder: 'd', name: 'a.md', isDir: false })).toEqual({ 'd': { files: ['a.md'] } });
         expect(apply({ 'd': { files: ['a.md'] } }, { kind: 'unpin', folder: 'd', name: 'a.md', isDir: false })).toEqual({});
-        expect(apply({}, { kind: 'rename', folder: 'd', from: 'notepad.md', to: 'n.md' })).toEqual({});
+        expect(apply({}, { kind: 'rename', folder: 'd', from: 'Notepad.md', to: 'n.md' })).toEqual({});
     });
 
     it('М4.7: сброс возвращает изначальные пины папки и не трогает вложенные', () => {
@@ -332,7 +332,7 @@ describe('Пины: операции', () => {
     it('переименование через вью: пин идёт за именем — и изначальный тоже; незакреплённое имя ничего не пишет', () => {
         expect(apply({ '.': { dirs: ['d'], files: ['a.md'] } }, { kind: 'rename', folder: '.', from: 'a.md', to: 'c.md' })).toEqual({ '.': { dirs: ['d'], files: ['c.md'] } });
         expect(apply({ '.': { dirs: ['d'] } }, { kind: 'rename', folder: '.', from: 'd', to: 'e' })).toEqual({ '.': { dirs: ['e'] } });
-        expect(apply({}, { kind: 'rename', folder: '.', from: 'notepad.md', to: 'n.md' })).toEqual({ '.': { files: ['INDEX.md', 'AGENDA.md', 'n.md'] } });
+        expect(apply({}, { kind: 'rename', folder: '.', from: 'Notepad.md', to: 'n.md' })).toEqual({ '.': { files: ['INDEX.md', 'AGENDA.md', 'n.md'] } });
         expect(apply({}, { kind: 'rename', folder: '.', from: 'a.md', to: 'c.md' })).toEqual({});
     });
 

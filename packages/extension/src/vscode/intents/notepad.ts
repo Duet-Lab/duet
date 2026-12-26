@@ -27,8 +27,8 @@ export async function ensureNotepad(
     if (!place || !identity) {
         return;
     }
-    // Only `notepad.md` right in the ticket folder is the intent's notepad
-    const file = path.join(place.path, 'notepad.md');
+    // Only `Notepad.md` right in the ticket folder is the intent's notepad
+    const file = path.join(place.path, 'Notepad.md');
     const heading = notepadHeading(identity);
 
     let created = false;
