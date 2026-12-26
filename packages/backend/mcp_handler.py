@@ -270,9 +270,9 @@ def turn_report(report: str) -> str:
 def resolve_paths(paths: list[str]) -> str:
     """Resolve alpha paths to absolute paths. Pass all addresses in one call.
 
-    An alpha path is `@<workspace>/...`, `@<repo>.git/...` or `@<ticket>/...`
-    (`@DUE009`, `@DUEX01/notes.md`): a ticket resolves wherever its folder now
-    lies, in work, backlog or archive.
+    An alpha path is `@<workspace>/...`, `@<repo>.git/...`, `@<ticket>/...`
+    (`@DUE009`, `@DUEX01/notes.md`) or `@DuetData/...`, the Duet data folder:
+    a ticket resolves wherever its folder now lies, in work, backlog or archive.
 
     Args:
         paths: Alpha paths, e.g. ["@DUE009/INDEX.md", "@DuetLab/INDEX.md"].

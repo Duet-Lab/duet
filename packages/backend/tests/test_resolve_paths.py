@@ -264,6 +264,49 @@ class TestRefusals:
         assert out.index("### @nope") < out.index("### @DuetLab")
 
 
+class TestDataFolder:
+    """`@DuetData/...` is the Duet data folder, the address orientation and the
+    Intent Tab section hand to agents."""
+
+    def _resolve(self, tree: dict, *paths: str, workspaces=None):
+        data = tree["repos"].parent
+        return resolve_paths(list(paths), tree["repos"],
+                             tree["workspaces"] if workspaces is None else workspaces,
+                             data_path=data)
+
+    def test_bare_head_and_inside(self, tree: dict) -> None:
+        data = tree["repos"].parent
+        bare, repo_file = self._resolve(tree, "@DuetData", "@DuetData/repos/Duet.git/spec/PRODUCT.md")
+        assert bare.absolute == data and bare.exists and bare.error is None
+        assert repo_file.absolute == data / "repos/Duet.git/spec/PRODUCT.md" and repo_file.exists
+
+    def test_missing_file_gives_nearest_folder(self, tree: dict) -> None:
+        (res,) = self._resolve(tree, "@DuetData/repos/new/notes.md")
+        assert not res.exists and res.error is None
+        assert res.nearest == ("@DuetData/repos", tree["repos"])
+
+    def test_dot_segments_refused(self, tree: dict) -> None:
+        (res,) = self._resolve(tree, "@DuetData/../x")
+        assert res.error_code == "dot_segment" and res.absolute is None
+
+    def test_wins_over_a_workspace_of_the_same_name(self, tree: dict, tmp_path: Path) -> None:
+        impostor = _dir(tmp_path / "Drive" / "DuetData")
+        (res,) = self._resolve(tree, "@DuetData",
+                               workspaces=[*tree["workspaces"], WorkspaceRef("DuetData", impostor)])
+        assert res.absolute == tree["repos"].parent
+
+    def test_case_mismatch_suggests_the_head(self, tree: dict) -> None:
+        (res,) = self._resolve(tree, "@duetdata")
+        assert res.error_code == "unknown_head" and "`@DuetData`" in res.error
+
+    def test_unknown_without_a_data_path(self, tree: dict) -> None:
+        assert _one(tree, "@DuetData").error_code == "unknown_head"
+
+    def test_not_a_deploy_head(self, tree: dict) -> None:
+        folders = {w.name: w.folder for w in tree["workspaces"]}
+        assert resolve_at_path("@DuetData/repos", tree["repos"], folders) is None
+
+
 class TestSameGrammarAsDeploy:
     """Deploy declarations and the tool share `services/at_paths.py`; on every
     address that is not a ticket they must give the same answer."""
@@ -325,12 +368,14 @@ class TestThroughOrientationService:
         _dir(lab / "archive" / "202609" / "DUE002_DuetChat")
         Scanner(db, repos_path=builder.get_repos_path()).scan()
 
-        results = OrientationService(db).resolve_paths(["@Root", "@DUE002/INDEX.md", "@Duet.git"])
+        results = OrientationService(db).resolve_paths(
+            ["@Root", "@DUE002/INDEX.md", "@Duet.git", "@DuetData/repos"])
 
         assert results[0].absolute == builder.get_root_workspace_path(0).resolve()
         assert results[1].absolute == (lab / "archive/202609/DUE002_DuetChat/INDEX.md").resolve()
         assert results[1].ticket.state == "closed" and not results[1].exists
         assert results[2].absolute == builder.get_repo_path("Duet").resolve()
+        assert results[3].absolute == builder.duet_data_path / "repos" and results[3].exists
 
 
 class TestRootBehindSymlink:

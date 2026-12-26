@@ -700,12 +700,13 @@ class OrientationService:
 
     @_one_registry
     def resolve_paths(self, paths: list[str]) -> list[Resolution]:
-        """Resolve agent-facing alpha paths (repos, workspaces, tickets).
+        """Resolve agent-facing alpha paths (`@DuetData`, repos, workspaces, tickets).
 
         See `services/resolve_paths.py`; workspaces come from the entities DB,
         ticket codes are read live from their `INDEX.md`.
         """
-        return _resolve_paths(paths, get_repos_path(), self._workspace_refs())
+        return _resolve_paths(paths, get_repos_path(), self._workspace_refs(),
+                              data_path=get_duet_data_path())
 
     @_one_registry
     def ticket_action(self, action: str, **arguments) -> TicketResult:

@@ -2,9 +2,11 @@
 
 An alpha path is `@<head>/<rest>`. `<head>` is, in this order:
 
-1. a repo dir under ``<DuetData>/repos`` (``@Duet.git``);
-2. a workspace name, canonical as in the entities DB (``@DuetLab``);
-3. a ticket number (``@DUE009``, ``@DUEX01``) — three letters of the
+1. ``DuetData``, the machine's Duet data folder (``@DuetData/intents``), the
+   same address orientation and the Intent Tab section give agents;
+2. a repo dir under ``<DuetData>/repos`` (``@Duet.git``);
+3. a workspace name, canonical as in the entities DB (``@DuetLab``);
+4. a ticket number (``@DUE009``, ``@DUEX01``) — three letters of the
    ticket code of its owner workspace, then three characters of the number.
    A leading letter in the number types the ticket: ``X`` program, ``A``
    routine, none a project.
@@ -19,7 +21,7 @@ has just added works on the next call, without waiting for a rescan.
 The form of an address, the repo and workspace heads and the containment check
 are not decided here: they are `services/at_paths.py`, the same code that
 resolves deploy declarations. This module adds what an agent needs on top —
-ticket heads, and an explanation for every failure, because its reader has to
+the ``DuetData`` and ticket heads, and an explanation for every failure, because its reader has to
 act on the answer. `render_markdown` turns the results into the tool's text;
 the structured results are the contract for any future JSON API.
 """
@@ -41,6 +43,10 @@ from services.at_paths import (
 )
 from services.manifest import INDEX_FILENAME, read_manifest
 
+
+# The head that names the Duet data folder. It is checked before repos and
+# workspaces, so a workspace registered under this name can't take it over.
+DATA_HEAD = "DuetData"
 
 # `DUE009`, `DUEX01`, `DUEA01`: code + (three digits | letter + two digits).
 TICKET_NUMBER_RE = re.compile(r"([A-Z]{3})(\d{3}|[A-Z]\d{2})")
@@ -118,15 +124,26 @@ def resolve_paths(
     paths: list[str],
     repos_path: Path | None,
     workspaces: list[WorkspaceRef],
+    data_path: Path | None = None,
 ) -> list[Resolution]:
-    """Resolve each alpha path; one `Resolution` per input, in input order."""
-    resolver = _Resolver(repos_path, workspaces)
+    """Resolve each alpha path; one `Resolution` per input, in input order.
+
+    Args:
+        paths: Alpha paths as the agent wrote them.
+        repos_path: ``<DuetData>/repos``, or None if it doesn't exist.
+        workspaces: The registered workspaces.
+        data_path: The DuetData folder, the base of ``@DuetData``; without it
+            that head is unknown.
+    """
+    resolver = _Resolver(repos_path, workspaces, data_path)
     return [resolver.resolve(p) for p in paths]
 
 
 class _Resolver:
-    def __init__(self, repos_path: Path | None, workspaces: list[WorkspaceRef]):
+    def __init__(self, repos_path: Path | None, workspaces: list[WorkspaceRef],
+                 data_path: Path | None):
         self.repos_path = repos_path
+        self.data_path = data_path
         self.workspaces = workspaces
         self.workspace_folders = {w.name: w.folder for w in workspaces}
         self._codes: dict[str, str | None] | None = None  # name → `ticket-code` as written
@@ -140,6 +157,9 @@ class _Resolver:
         except AtPathError as e:
             return _fail(res, e.code, _FORM_REFUSALS[e.code])
         head, rest = parsed.head, parsed.rest
+
+        if head == DATA_HEAD and self.data_path is not None:
+            return self._finish(res, head, self.data_path, rest)
 
         base = find_base(head, self.repos_path, self.workspace_folders)
         if base is not None:
@@ -258,12 +278,15 @@ class _Resolver:
 
     def _unknown_head_message(self, head: str) -> str:
         candidates = [w.name for w in self.workspaces]
+        if self.data_path is not None:
+            candidates.append(DATA_HEAD)
         if self.repos_path is not None and self.repos_path.is_dir():
             with os.scandir(self.repos_path) as entries:
                 candidates += [e.name for e in entries if e.is_dir()]
         lowered = head.casefold()
         close = sorted({normalize_path(n) for n in candidates if normalize_path(n).casefold() == lowered})
-        message = (f"`@{head}` is not a workspace, a repo, or a ticket number. A workspace "
+        message = (f"`@{head}` is not `@{DATA_HEAD}`, a workspace, a repo, or a ticket "
+                   f"number. A workspace "
                    f"name must match the name Duet registers exactly; a ticket number is "
                    f"the 3-letter ticket code followed by 3 characters, e.g. DUE009 "
                    f"or DUEX01.")
