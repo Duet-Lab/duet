@@ -35,7 +35,7 @@ async def test_mcp_keeps_tree_data_and_rest_contract(client, db, duet_data_build
     # Folders without a manifest are not registry nodes.
     area = root / "Lab" / "Research"
     area.mkdir()
-    (area / "INDEX.md").write_text("# Research\n\nA direction without its own workspace.\n")
+    (area / "INDEX.md").write_text("# Research\n\nA direction without its own workspace.\n", encoding="utf-8")
     Scanner(db, repos_path=builder.get_repos_path()).scan()
 
     response = await client.get("/workspaces")

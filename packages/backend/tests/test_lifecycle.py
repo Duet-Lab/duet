@@ -52,6 +52,7 @@ class TestStartupValidation:
             text=True,
             timeout=5,
             env=env,
+            encoding="utf-8",
         )
 
         assert result.returncode == 1
@@ -66,10 +67,10 @@ class TestStartupValidation:
 
         # Remove port from machine config
         machine_config_path = builder.duet_config_path / "test_machine.json"
-        with open(machine_config_path, "r") as f:
+        with open(machine_config_path, "r", encoding="utf-8") as f:
             machine_config = json.load(f)
         del machine_config["port"]
-        with open(machine_config_path, "w") as f:
+        with open(machine_config_path, "w", encoding="utf-8") as f:
             json.dump(machine_config, f)
 
         server_py = Path(__file__).parent.parent / "server.py"
@@ -80,6 +81,7 @@ class TestStartupValidation:
             text=True,
             timeout=5,
             env=env,
+            encoding="utf-8",
         )
 
         assert result.returncode == 1
@@ -92,10 +94,10 @@ class TestStartupValidation:
         builder.build()
 
         settings_path = builder.duet_config_path / "settings.json"
-        with open(settings_path, "r") as f:
+        with open(settings_path, "r", encoding="utf-8") as f:
             settings = json.load(f)
         del settings["root_workspace_folders"]
-        with open(settings_path, "w") as f:
+        with open(settings_path, "w", encoding="utf-8") as f:
             json.dump(settings, f)
 
         server_py = Path(__file__).parent.parent / "server.py"
@@ -106,6 +108,7 @@ class TestStartupValidation:
             text=True,
             timeout=5,
             env=env,
+            encoding="utf-8",
         )
 
         assert result.returncode == 1

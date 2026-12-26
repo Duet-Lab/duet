@@ -216,8 +216,8 @@ class TestScanCache:
         cache.mkdir()
         EntitiesService(db, cache_dir=cache).run_scan()
 
-        scan = json.loads((cache / "scan.json").read_text())
-        workspaces = json.loads((cache / "workspaces.json").read_text())["workspaces"]
+        scan = json.loads((cache / "scan.json").read_text(encoding="utf-8"))
+        workspaces = json.loads((cache / "workspaces.json").read_text(encoding="utf-8"))["workspaces"]
         assert scan["status"] == "completed" and scan["entities_count"] == len(EXPECTED)
         assert sorted(w["name"] for w in workspaces) == EXPECTED
 
@@ -231,7 +231,7 @@ class TestScanCache:
             asyncio.run(mcp_handler.scan())
         finally:
             reset_services()
-        assert json.loads((cache / "scan.json").read_text())["status"] == "completed"
+        assert json.loads((cache / "scan.json").read_text(encoding="utf-8"))["status"] == "completed"
 
 
 class TestConsistentReads:
@@ -312,7 +312,7 @@ class TestWorkspacesCachePublishing:
         service.publish_workspaces()
         scanner_thread[0].join()
 
-        cached = json.loads((cache / "workspaces.json").read_text())["workspaces"]
+        cached = json.loads((cache / "workspaces.json").read_text(encoding="utf-8"))["workspaces"]
         assert "Renamed" in {w["name"] for w in cached}
 
 

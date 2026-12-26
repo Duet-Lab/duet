@@ -133,7 +133,7 @@ class TestMissingFile:
     def test_rendered_with_both_paths(self, tree: dict) -> None:
         out = render_markdown([_one(tree, "@DuetLab/нет.md")])
         assert "Doesn't exist yet. Nearest existing folder: `@DuetLab`" in out
-        assert out.count("`/") == 2
+        assert f"`{tree['lab'] / 'нет.md'}`" in out and f"`{tree['lab']}`" in out
 
 
 class TestTickets:
@@ -192,7 +192,7 @@ class TestTickets:
         out = render_markdown([_one(tree, "@DUE002")])
         lines = out.split("\n")
         assert lines[0] == "### @DUE002"
-        assert lines[2].startswith("`/") and lines[2].endswith("DUE002_DuetChat`")
+        assert lines[2] == f"`{tree['lab'] / 'archive' / '202609' / 'DUE002_DuetChat'}`"
         assert lines[4] == "Project DUE002, closed (archived September 2026). Owner workspace: DuetLab."
 
 

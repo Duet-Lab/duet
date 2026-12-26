@@ -221,7 +221,7 @@ class DuetDataBuilder:
         if self._version is not None:
             version_path = self.duet_data_path / "backend" / "VERSION"
             version_path.parent.mkdir(parents=True, exist_ok=True)
-            version_path.write_text(self._version)
+            version_path.write_text(self._version, encoding="utf-8")
 
         for name, folder_name, extra in self._workspaces:
             workspace_path = self.root / folder_name

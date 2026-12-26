@@ -110,7 +110,7 @@ class World:
             stdin: str = "") -> Launch:
         process = subprocess.Popen(self.command(list(args)), cwd=cwd or self.workspace,
                                    env=env or self.env(), stdin=subprocess.PIPE,
-                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
         out, err = process.communicate(stdin, timeout=60)
         return Launch(process.returncode, out, err, process.pid)
 
@@ -293,7 +293,7 @@ def test_script_outside_a_release_folder_launches_unchanged_without_a_log(world:
     request_id = world.publish()
     command = [sys.executable, "-I", "-S", str(loose), str(world.claude), *CHAT]
     done = subprocess.run(command, cwd=world.workspace, env=world.env(), input="",
-                          capture_output=True, text=True, timeout=60)
+                          capture_output=True, text=True, timeout=60, encoding="utf-8")
     assert json.loads(done.stdout)["argv"] == CHAT
     assert not (world.launches() / "wrapper.log").exists()
     assert (world.launches() / f"{request_id}.txt").exists()
@@ -727,7 +727,7 @@ def test_log_block_escapes_values_that_are_not_unicode() -> None:
 
 
 @posix_only
-@pytest.mark.skipif(os.name != "nt" and os.geteuid() == 0, reason="root ignores permissions")
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root ignores permissions")
 @pytest.mark.parametrize("mode", [0o500, 0o000])
 def test_broken_launch_folder_launches_unchanged(world: World, mode: int) -> None:
     request_id = world.publish()
@@ -784,7 +784,7 @@ def test_log_that_cannot_be_opened_stops_before_any_claim(world: World) -> None:
 def test_missing_claude_is_reported_on_stderr(world: World) -> None:
     command = [sys.executable, "-I", "-S", str(world.script), str(world.root / "missing"), *CHAT]
     done = subprocess.run(command, cwd=world.workspace, env=world.env(), input="",
-                          capture_output=True, text=True, timeout=60)
+                          capture_output=True, text=True, timeout=60, encoding="utf-8")
     assert done.returncode == 127
     assert done.stdout == ""
     assert "cannot start" in done.stderr
@@ -804,7 +804,7 @@ def launch_directly(world: World, final: list[str], original: list[str], child: 
     """)
     return subprocess.run([sys.executable, "-I", "-S", "-c", driver, json.dumps([final, original])],
                           env=world.env(**env), input="line\n", capture_output=True,
-                          text=True, timeout=60)
+                          text=True, timeout=60, encoding="utf-8")
 
 
 @posix_only
@@ -906,7 +906,7 @@ def test_claude_gets_the_environment_the_launcher_got(world: World, locale: dict
     cwd = world.workspace if workspace else world.root
     command = [sys.executable, "-I", "-S", str(world.script), "/usr/bin/env"]
     done = subprocess.run(command, cwd=cwd, env={**env, "DUET_WRAPPER_LC_CTYPE": marker},
-                          input="", capture_output=True, text=True, timeout=60)
+                          input="", capture_output=True, text=True, timeout=60, encoding="utf-8")
     assert done.returncode == 0, done.stderr
     assert env_of(done.stdout) == env
     if workspace:
@@ -919,7 +919,7 @@ def test_without_the_launcher_marker_the_environment_is_left_as_python_has_it(
     env = world.env(LC_CTYPE="C.UTF-8")
     command = [sys.executable, "-I", "-S", str(world.script), "/usr/bin/env"]
     done = subprocess.run(command, cwd=world.workspace, env=env, input="",
-                          capture_output=True, text=True, timeout=60)
+                          capture_output=True, text=True, timeout=60, encoding="utf-8")
     assert env_of(done.stdout) == env
 
 

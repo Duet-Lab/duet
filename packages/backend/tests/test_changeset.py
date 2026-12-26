@@ -84,7 +84,10 @@ def test_names_match_in_any_unicode_form_and_case(ws):
 
 def test_service_files_are_skipped(ws):
     change(ws, "2026/11/30/0900_Change", "agents/Role")
-    for name in (".DS_Store", "2026/.DS_Store", ".tmp/draft.md", "desktop.ini", "Icon\r"):
+    names = [".DS_Store", "2026/.DS_Store", ".tmp/draft.md", "desktop.ini"]
+    if os.name != "nt":  # a macOS folder icon; Windows can't hold a name with `\r`
+        names.append("Icon\r")
+    for name in names:
         put(ws / CHANGESET_DIR / name, "service")
     assert read_versions(ws, "Ws").agent("Role") == "2026/11/30/0900_Change"
 
@@ -339,7 +342,7 @@ def test_versioned_agent_is_still_recognized_as_generated(lab):
     run()
     put(src / "role.md", "---\nname: NewRole\n---\n\nThe prompt.\n")
     if (ws / "context.json").is_file():
-        data = json.loads((ws / "context.json").read_text())
+        data = json.loads((ws / "context.json").read_text(encoding="utf-8"))
         data["agent"].update(name="NewRole", workspace="@NewRole")
         put(ws / "INDEX.md", "---\nname: NewRole\n---\n")
         put(ws / "context.json", json.dumps(data))

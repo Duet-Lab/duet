@@ -1,6 +1,7 @@
 """Agent-mode deployment: compile first, then use the existing client installers."""
 
 import json
+import os
 import stat
 
 import pytest
@@ -71,25 +72,26 @@ def test_complete_build_and_idempotent_reinstall(agent_lab):
     assert report["mode"] == "agent" and not report["warnings"] and not report["errors"]
     for base in (".claude", ".agents"):
         root = ws / base / "skills/onboarding"
-        text = (root / "SKILL.md").read_text()
+        text = (root / "SKILL.md").read_text(encoding="utf-8")
         assert text.index("references/a.md | use a & review") < text.index("references/b.md | use b & review")
         assert "@Library/onboarding.md" in text
         for name in ("a", "b"):
-            main = (root / f"references/{name}.md").read_text()
+            main = (root / f"references/{name}.md").read_text(encoding="utf-8")
             assert f"@Library/{name}/main.md" in main and f"{name} Сократ" in main and "read_when:" not in main
         assert (root / "references/a/group/data.bin").read_bytes() == bytes(range(256))
         script = root / "scripts/a/check"
-        assert script.read_bytes() == b"raw {{not_a_template}}" and script.stat().st_mode & stat.S_IXUSR
+        assert script.read_bytes() == b"raw {{not_a_template}}"
+        assert os.name == "nt" or script.stat().st_mode & stat.S_IXUSR  # Windows has no x-bit
         assert not (root / "scripts/b").exists() and not (root / "references/b").exists()
         assert not (root / "parts").exists() and not (root / "tests").exists()
-        assert "{{as_written}}" in (root.parent / "ordinary/SKILL.md").read_text()
+        assert "{{as_written}}" in (root.parent / "ordinary/SKILL.md").read_text(encoding="utf-8")
         assert not (root.parent / "ordinary/tests").exists()
     for rel in (".claude/agents/Role.md", ".codex/duet-instructions.md", ".agents/agents/Role/agent.md"):
-        text = (ws / rel).read_text()
+        text = (ws / rel).read_text(encoding="utf-8")
         assert "Сократ" in text and "@Library/style.md" in text
         assert "@Role\n---\nafter" in text and "unused: metadata" not in text
-    assert json.loads((ws / ".claude/settings.json").read_text()) == {"agent": "Role"}
-    assert '"duet-instructions.md"' in (ws / ".codex/config.toml").read_text()
+    assert json.loads((ws / ".claude/settings.json").read_text(encoding="utf-8")) == {"agent": "Role"}
+    assert '"duet-instructions.md"' in (ws / ".codex/config.toml").read_text(encoding="utf-8")
     before = snapshot(ws)
     run()
     assert before == snapshot(ws)
@@ -116,7 +118,7 @@ def test_switch_modes_and_prune_old_set(agent_lab):
     run(skills=["@Library/ordinary"])
     assert (ws / ".claude/skills/.pruned/onboarding/SKILL.md").is_file()
     assert not (ws / ".claude/settings.json").exists()
-    assert "\nduet-retired: " in (ws / ".claude/agents/Role.md").read_text()
+    assert "\nduet-retired: " in (ws / ".claude/agents/Role.md").read_text(encoding="utf-8")
 
 
 def test_switch_modes_with_a_new_prompt_name_retires_the_old_agent(agent_lab):
@@ -125,11 +127,11 @@ def test_switch_modes_with_a_new_prompt_name_retires_the_old_agent(agent_lab):
     put(home / "other.md", "Other prompt")
     report = run(system_prompt="@Library/other.md")
     assert report["mode"] == "legacy"
-    assert json.loads((ws / ".claude/settings.json").read_text()) == {"agent": "other"}
-    assert "\nduet-retired: " in (ws / ".claude/agents/Role.md").read_text()
+    assert json.loads((ws / ".claude/settings.json").read_text(encoding="utf-8")) == {"agent": "other"}
+    assert "\nduet-retired: " in (ws / ".claude/agents/Role.md").read_text(encoding="utf-8")
     run()
-    assert json.loads((ws / ".claude/settings.json").read_text()) == {"agent": "Role"}
-    assert "duet-retired" not in (ws / ".claude/agents/Role.md").read_text()
+    assert json.loads((ws / ".claude/settings.json").read_text(encoding="utf-8")) == {"agent": "Role"}
+    assert "duet-retired" not in (ws / ".claude/agents/Role.md").read_text(encoding="utf-8")
 
 
 def test_mcp_servers_in_agent_mode(agent_lab):
@@ -140,8 +142,8 @@ def test_mcp_servers_in_agent_mode(agent_lab):
     assert report["warnings"] == ["mcp_servers: bad: unknown fields: command; skipped"]
     assert report["deployed"]["mcp_servers_deployed"] == ["stardew"]
     claude = {"mcpServers": {"stardew": {"type": "http", "url": "http://localhost:24842"}}}
-    assert json.loads((ws / ".mcp.json").read_text()) == claude
-    assert "[mcp_servers.stardew]" in (ws / ".codex/config.toml").read_text()
+    assert json.loads((ws / ".mcp.json").read_text(encoding="utf-8")) == claude
+    assert "[mcp_servers.stardew]" in (ws / ".codex/config.toml").read_text(encoding="utf-8")
 
     # A failed build changes nothing, `.mcp.json` included.
     put(home / "head.md", "{{oops}}")
@@ -149,7 +151,7 @@ def test_mcp_servers_in_agent_mode(agent_lab):
     with pytest.raises(AgentDeployError):
         run(mcp_servers={})
     assert snapshot(ws) == before
-    assert json.loads((ws / ".mcp.json").read_text()) == claude
+    assert json.loads((ws / ".mcp.json").read_text(encoding="utf-8")) == claude
 
 
 def test_unsafe_config_toml_stops_the_agent_install(agent_lab):
@@ -164,7 +166,7 @@ def test_agent_mode_keeps_the_authors_fields_as_written(agent_lab):
     fields = 'initialPrompt: "1e3"\nplain: yes\ntools:\n  - "0o17"\ntext: |\n  last\n'
     put(home / "style.md", f"---\nname: Role\n{fields}---\nPrompt\n")
     run()
-    text = (ws / ".claude/agents/Role.md").read_text()
+    text = (ws / ".claude/agents/Role.md").read_text(encoding="utf-8")
     assert text.startswith(
         f'---\nname: "Role"\ndescription: "Role"\n'
         f"disallowedTools: {CLAUDE_DISALLOWED_TOOL}\n{fields}---\n<!-- "
@@ -173,7 +175,7 @@ def test_agent_mode_keeps_the_authors_fields_as_written(agent_lab):
     put(home / "style.md", "---\n{name: Role, model: opus}\n---\nPrompt\n")
     with pytest.raises(AgentDeployError, match="frontmatter layout"):
         run()
-    assert (ws / ".claude/agents/Role.md").read_text() == text
+    assert (ws / ".claude/agents/Role.md").read_text(encoding="utf-8") == text
 
 
 def test_agent_install_replaces_a_selected_symlinked_agent_of_the_user(agent_lab, tmp_path):
@@ -183,8 +185,8 @@ def test_agent_install_replaces_a_selected_symlinked_agent_of_the_user(agent_lab
     (ws / ".claude/agents").mkdir()
     (ws / ".claude/agents/Mine.md").symlink_to(mine)
     run()
-    assert json.loads((ws / ".claude/settings.json").read_text()) == {"agent": "Role"}
-    assert (ws / ".claude/agents/Mine.md").is_symlink() and mine.read_text().endswith("Mine")
+    assert json.loads((ws / ".claude/settings.json").read_text(encoding="utf-8")) == {"agent": "Role"}
+    assert (ws / ".claude/agents/Mine.md").is_symlink() and mine.read_text(encoding="utf-8").endswith("Mine")
     assert (ws / ".codex/duet-instructions.md").is_file()
 
 
@@ -230,7 +232,7 @@ def test_scoped_strict_json_lookup(agent_lab):
         "{{#agent.empty}}{{bogus}}{{/agent.empty}}{{^agent.dict}}empty{{/agent.dict}}/"
         "{{agent.zero}}/{{agent.nil}}/{{agent.rows.1.name}}/{{{agent.display}}}")
     run()
-    assert "[R&amp;D][R&amp;D]/empty/0//row2/R&D" in (ws / ".claude/agents/Role.md").read_text()
+    assert "[R&amp;D][R&amp;D]/empty/0//row2/R&D" in (ws / ".claude/agents/Role.md").read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("field,value", [("boot-skill", None), ("workspace", "@Nobody"), ("skills", 1)])
@@ -271,7 +273,7 @@ def test_case_only_rename_keeps_every_live_client_entry(agent_lab):
     agent_lab[2].update(name="role", workspace="@role")
     run()
     for rel in (".claude/agents/role.md", ".agents/agents/role/agent.md"):
-        assert "New prompt" in (ws / rel).read_text()
+        assert "New prompt" in (ws / rel).read_text(encoding="utf-8")
 
 
 def test_module_assets_can_include_test_examples_but_not_module_test_suite(agent_lab):
@@ -281,7 +283,7 @@ def test_module_assets_can_include_test_examples_but_not_module_test_suite(agent
     put(home / "a/references/tests/sample", "example")
     run()
     root = ws / ".agents/skills/onboarding"
-    assert (root / "references/a/tests/sample").read_text() == "example"
+    assert (root / "references/a/tests/sample").read_text(encoding="utf-8") == "example"
     assert not (root / "scripts/a/__pycache__").exists()
     assert not (root / "references/b").exists()
 

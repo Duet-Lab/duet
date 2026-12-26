@@ -180,7 +180,7 @@ class TestWorkspaceType:
         assert {r["manifest_error"] for r in records.values()} == {None}
 
         # One unreadable manifest costs its own record the type, never the whole list.
-        (root / "Lab" / "context.json").write_text("{")
+        (root / "Lab" / "context.json").write_text("{", encoding="utf-8")
         (root / "Binary" / "context.json").write_bytes(b"\xff\xfe")
         (root / "Gone" / "context.json").unlink()
         records = self._records(service)

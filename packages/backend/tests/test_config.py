@@ -7,6 +7,7 @@ New architecture:
 """
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -83,7 +84,7 @@ class TestReadSettings:
     ) -> None:
         """read_settings() raises ConfigError on invalid JSON."""
         settings_path = tmp_path / "DuetConfig" / "settings.json"
-        settings_path.write_text("{ invalid json }")
+        settings_path.write_text("{ invalid json }", encoding="utf-8")
         config.reset_cache()
 
         with pytest.raises(config.ConfigError, match="Invalid JSON"):
@@ -137,7 +138,7 @@ class TestGetPort:
         """get_port() raises ConfigError if port not set."""
         # Rewrite machine config without port
         machine_config_path = tmp_path / "DuetConfig" / "test_machine.json"
-        machine_config_path.write_text(json.dumps({}))
+        machine_config_path.write_text(json.dumps({}), encoding="utf-8")
         config.reset_cache()
 
         with pytest.raises(config.ConfigError, match="Port not set"):
@@ -148,7 +149,7 @@ class TestGetPort:
     ) -> None:
         """get_port() raises ConfigError if port is not integer."""
         machine_config_path = tmp_path / "DuetConfig" / "test_machine.json"
-        machine_config_path.write_text(json.dumps({"port": "19680"}))
+        machine_config_path.write_text(json.dumps({"port": "19680"}), encoding="utf-8")
         config.reset_cache()
 
         with pytest.raises(config.ConfigError, match="must be an integer"):
@@ -184,7 +185,7 @@ class TestGetRootContextFolders:
         settings_path = tmp_path / "DuetConfig" / "settings.json"
         settings_path.write_text(json.dumps({
             "version": 3
-        }))
+        }), encoding="utf-8")
         config.reset_cache()
 
         with pytest.raises(config.ConfigError, match="root_workspace_folders not set"):
@@ -197,7 +198,7 @@ class TestGetRootContextFolders:
         settings_path = tmp_path / "DuetConfig" / "settings.json"
         settings_path.write_text(json.dumps({
             "root_workspace_folders": "@БАЗА"  # Should be list
-        }))
+        }), encoding="utf-8")
         config.reset_cache()
 
         with pytest.raises(config.ConfigError, match="must be a list"):
@@ -210,7 +211,7 @@ class TestGetRootContextFolders:
         settings_path = tmp_path / "DuetConfig" / "settings.json"
         settings_path.write_text(json.dumps({
             "root_workspace_folders": ["@Unknown"]
-        }))
+        }), encoding="utf-8")
         config.reset_cache()
 
         with pytest.raises(config.ConfigError, match="Failed to resolve"):
@@ -233,14 +234,14 @@ class TestGetRootContextFolders:
         assert config.get_root_workspace_folders() == [str(tmp_path / "БАЗА")]
 
         machine_config_path = tmp_path / "DuetConfig" / "test_machine.json"
-        mc = json.loads(machine_config_path.read_text())
+        mc = json.loads(machine_config_path.read_text(encoding="utf-8"))
         mc["@Library"] = str(tmp_path / "Library")
-        machine_config_path.write_text(json.dumps(mc))
+        machine_config_path.write_text(json.dumps(mc), encoding="utf-8")
 
         settings_path = tmp_path / "DuetConfig" / "settings.json"
-        settings = json.loads(settings_path.read_text())
+        settings = json.loads(settings_path.read_text(encoding="utf-8"))
         settings["root_workspace_folders"] = ["@БАЗА", "@Library"]
-        settings_path.write_text(json.dumps(settings))
+        settings_path.write_text(json.dumps(settings), encoding="utf-8")
 
         assert config.get_root_workspace_folders() == [
             str(tmp_path / "БАЗА"),
@@ -316,7 +317,7 @@ class TestResolveAlias:
         config.reset_cache()
 
         assert config.resolve_alias("@БАЗА") == "/path/to/база"
-        assert config.resolve_alias("@БАЗА/sub") == "/path/to/база/sub"
+        assert config.resolve_alias("@БАЗА/sub") == os.path.join("/path/to/база", "sub")
 
     def test_returns_absolute_unchanged(self, duet_data: Path) -> None:
         """resolve_alias() returns absolute paths unchanged."""
@@ -378,10 +379,10 @@ class TestUserName:
     ])
     def test_accepts_names_from_the_shared_table_and_rereads(self, duet_data, value, expected):
         path = config.get_duet_config_path() / "settings.json"
-        settings = json.loads(path.read_text())
+        settings = json.loads(path.read_text(encoding="utf-8"))
         assert config.get_user_name() == "Human"
         settings["user_name"] = value
-        path.write_text(json.dumps(settings))
+        path.write_text(json.dumps(settings), encoding="utf-8")
         assert config.get_user_name() == expected
 
     @pytest.mark.parametrize("value", [
@@ -395,9 +396,9 @@ class TestUserName:
     ])
     def test_rejects_names_from_the_shared_table(self, duet_data, value):
         path = config.get_duet_config_path() / "settings.json"
-        settings = json.loads(path.read_text())
+        settings = json.loads(path.read_text(encoding="utf-8"))
         settings["user_name"] = value
-        path.write_text(json.dumps(settings))
+        path.write_text(json.dumps(settings), encoding="utf-8")
         with pytest.raises(config.ConfigError, match="user_name"):
             config.get_user_name()
 
@@ -405,7 +406,7 @@ class TestUserName:
 @pytest.mark.parametrize("contents", ["[]", "null", "3", '"text"'])
 def test_user_name_rejects_non_object_settings(duet_data, contents):
     path = config.get_duet_config_path() / "settings.json"
-    path.write_text(contents)
+    path.write_text(contents, encoding="utf-8")
     with pytest.raises(config.ConfigError, match="settings.json must be an object"):
         config.get_user_name()
-    assert path.read_text() == contents
+    assert path.read_text(encoding="utf-8") == contents

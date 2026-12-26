@@ -34,6 +34,7 @@ import ast
 import asyncio
 import json
 import os
+import re
 import shutil
 import sys
 import threading
@@ -56,6 +57,7 @@ from services.resolve_paths import WorkspaceRef
 from services.tickets import ACTIONS, Result, run
 from services.tickets.frontmatter import Frontmatter
 from services.tickets.naming import count_words, humanize_name, next_number, to_pascal_case
+from tests.fixtures import mode_here
 
 
 CASES_DIR = Path(__file__).parent / "ticket_cases"
@@ -110,6 +112,18 @@ def tree_of(folder: Path) -> dict[str, bytes]:
     }
 
 
+def with_root_placeholder(text: str, root: Path) -> str:
+    """Write every path under `root` as `expected.md` does: `{root}/a/b`, on any system.
+
+    The tools answer with the paths of this system, so on Windows the
+    separators are turned to `/` up to the backtick that closes the path.
+    """
+    return re.sub(
+        re.escape(str(root)) + r"[^`\n]*",
+        lambda found: "{root}" + found.group(0)[len(str(root)):].replace(os.sep, "/"),
+        text)
+
+
 def workspace_name(folder: Path) -> str:
     """The `name` in the frontmatter of a workspace's `INDEX.md`."""
     text = (folder / "INDEX.md").read_text(encoding="utf-8")
@@ -145,7 +159,7 @@ def test_case(case: Path, tmp_path: Path) -> None:
     result = run(action, workspaces, today, **arguments)
 
     expected = (case / "expected.md").read_text(encoding="utf-8").rstrip("\n")
-    assert result.text.replace(str(root), "{root}") == expected
+    assert with_root_placeholder(result.text, root) == expected
     assert result.is_error == ("_error_" in case.name)
     assert tree_of(workspace) == expected_tree(case, tree_of(start))
     if result.is_error:
@@ -445,7 +459,7 @@ class TestWorkspaces:
         result = self.run(tree, "new_ticket", name="Desk Window", workspace="DuetDev")
         assert not result.is_error, result.text
         index = tree["lab"] / "work" / "DUE037_DeskWindow" / "INDEX.md"
-        assert 'additional-workspaces:\n  - "@DuetDev"\nparent: null\n' in index.read_text()
+        assert 'additional-workspaces:\n  - "@DuetDev"\nparent: null\n' in index.read_text(encoding="utf-8")
         assert result.tickets[0]["additional_workspaces"] == ["@DuetDev"]
         assert result.tickets[0]["owner"] == str(tree["lab"])
 
@@ -454,7 +468,7 @@ class TestWorkspaces:
                           workspace="DuetDev")
         assert not result.is_error, result.text
         index = tree["lab"] / "work" / "DUE037_Thesaurus" / "INDEX.md"
-        assert "additional-workspaces:" not in index.read_text()
+        assert "additional-workspaces:" not in index.read_text(encoding="utf-8")
         assert result.tickets[0]["additional_workspaces"] is None
 
     def test_new_ticket_with_parent_of_another_owner_is_refused(self, tree: dict) -> None:
@@ -466,7 +480,7 @@ class TestWorkspaces:
     def test_new_ticket_in_owner_gets_no_workspaces(self, tree: dict) -> None:
         result = self.run(tree, "new_ticket", name="Probe", workspace="DuetLab")
         index = tree["lab"] / "work" / "DUE037_Probe" / "INDEX.md"
-        assert "additional-workspaces:" not in index.read_text()
+        assert "additional-workspaces:" not in index.read_text(encoding="utf-8")
         assert result.tickets[0]["additional_workspaces"] is None
 
     def test_tickets_workspace_skips_a_desk_in_between(self, tree: dict) -> None:
@@ -499,7 +513,7 @@ class TestWorkspaces:
 
     def test_agent_can_request_a_number_but_not_be_context(self, tree: dict) -> None:
         (tree["desk"] / "context.json").write_text(
-            '{"version":4,"workspace_type":"agent","agent":{"workspace":"@DuetDev","name":"DuetDev"}}')
+            '{"version":4,"workspace_type":"agent","agent":{"workspace":"@DuetDev","name":"DuetDev"}}', encoding="utf-8")
         created = self.run(tree, "new_ticket", workspace="DuetDev", name="")
         assert created.tickets[0]["additional_workspaces"] is None
         assert "inherits the tickets" in created.text
@@ -528,7 +542,7 @@ class TestWorkspaces:
 
     def test_bad_header_cannot_be_replaced_or_inherited(self, tree):
         path = tree["lab"] / "work" / "DUE008_CoreProtocols" / "INDEX.md"
-        path.write_text("---\nparent: DUEX02\nadditional-workspaces: []\n")
+        path.write_text("---\nparent: DUEX02\nadditional-workspaces: []\n", encoding="utf-8")
         before = path.read_bytes()
         result = self.run(tree, "tickets", number="DUE008")
         assert result.tickets[0]["additional_workspaces"] is None and "Unclosed frontmatter" in result.text
@@ -554,10 +568,10 @@ class TestWorkspaces:
 
     def test_edit_preserves_independent_comments(self, tree):
         index = tree["lab"] / "work" / "DUE008_CoreProtocols" / "INDEX.md"
-        index.write_text('---\nadditional-workspaces: ["@DuetDev"] # choice\n  # outside\nparent: DUEX02\n---')
+        index.write_text('---\nadditional-workspaces: ["@DuetDev"] # choice\n  # outside\nparent: DUEX02\n---', encoding="utf-8")
         result = self.run(tree, "edit_ticket", ticket="DUE008", additional_workspaces=[])
         assert not result.is_error, result.text
-        assert index.read_text() == '---\nadditional-workspaces: [] # choice\n  # outside\nparent: DUEX02\n---'
+        assert index.read_text(encoding="utf-8") == '---\nadditional-workspaces: [] # choice\n  # outside\nparent: DUEX02\n---'
 
     def test_replacing_a_list_preserves_other_bytes(self, tree: dict) -> None:
         index = tree["lab"] / "work" / "DUE008_CoreProtocols" / "INDEX.md"
@@ -568,7 +582,7 @@ class TestWorkspaces:
         result = self.run(tree, "edit_ticket", ticket="DUE008", additional_workspaces=["@DuetDev"])
         assert not result.is_error, result.text
         assert index.read_bytes() == (start + 'additional-workspaces:\r\n  - "@DuetDev"\r\n' + end).encode()
-        assert index.stat().st_mode & 0o777 == 0o640
+        assert index.stat().st_mode & 0o777 == mode_here(0o640)
 
     def test_records_carry_owner_and_workspaces(self, tree: dict) -> None:
         result = self.run(tree, "tickets", number=["DUE004", "DUE008"])
@@ -673,7 +687,8 @@ class TestRollback:
         assert index.read_bytes() == original
         assert [p.name for p in index.parent.iterdir()] == ["INDEX.md"]
 
-    @pytest.mark.skipif(os.geteuid() == 0, reason="root can read any file")
+    @pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0,
+                        reason="needs a user whom file modes stop")
     def test_permission_denied_is_not_an_empty_file(self, lab: Path) -> None:
         index = lab / "work" / "DUE008_CoreProtocols" / "INDEX.md"
         original = index.read_bytes()
@@ -704,7 +719,7 @@ class TestRollback:
         index = lab / "work" / "DUE008_CoreProtocols" / "INDEX.md"
         index.chmod(0o600)
         assert not call(lab, "edit_ticket", ticket="DUE008", icon="🔎").is_error
-        assert index.stat().st_mode & 0o777 == 0o600
+        assert index.stat().st_mode & 0o777 == mode_here(0o600)
 
 
 class TestConcurrency:
@@ -793,11 +808,11 @@ class TestMcpBoundary:
             assert tree_of(lab) == before
         tools("new_ticket", {"name": "", "code": "DUE", "additional_workspaces": ["@DuetDev"]})
         index = lab / "work" / "DUE037" / "INDEX.md"
-        assert '  - "@DuetDev"' in index.read_text()
+        assert '  - "@DuetDev"' in index.read_text(encoding="utf-8")
         tools("edit_ticket", {"ticket": "DUE037", "additional_workspaces": []})
-        assert "additional-workspaces: []" in index.read_text()
+        assert "additional-workspaces: []" in index.read_text(encoding="utf-8")
         tools("edit_ticket", {"ticket": "DUE037", "additional_workspaces": ""})
-        assert "additional-workspaces:" not in index.read_text()
+        assert "additional-workspaces:" not in index.read_text(encoding="utf-8")
 
     def test_schema_is_strict_and_annotated(self) -> None:
         tools = {t.name: t for t in asyncio.run(mcp.list_tools())}

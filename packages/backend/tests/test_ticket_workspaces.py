@@ -12,7 +12,7 @@ from services.tickets.model import load_owner, find_ticket
 from services.tickets.workspaces import effective_workspaces
 from tests.test_ticket_cases import write_workspace
 
-CASES = json.loads((Path(__file__).parents[3] / "tests/shared/ticket-workspaces.json").read_text())
+CASES = json.loads((Path(__file__).parents[3] / "tests/shared/ticket-workspaces.json").read_text(encoding="utf-8"))
 
 
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case["case"])

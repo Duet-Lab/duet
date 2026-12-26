@@ -55,7 +55,7 @@ def write_workspace(folder: Path, name: str, manifest: str, ticket_code: str = "
 
 def sh(folder: Path, *args: str) -> str:
     done = subprocess.run(["git", "-C", str(folder), *args], capture_output=True, text=True,
-                          check=True)
+                          check=True, encoding="utf-8")
     return done.stdout.strip()
 
 

@@ -47,7 +47,8 @@ class TestReadPointer:
                 "machine": "mac_work",
                 "duetDataPath": "/Users/test/DuetData",
                 "duetConfigPath": "/Users/test/DuetConfig",
-            })
+            }),
+            encoding="utf-8",
         )
         monkeypatch.setenv("DUET_POINTER_FILE", str(pointer_path))
 
@@ -72,7 +73,7 @@ class TestReadPointer:
     ) -> None:
         """Raises PointerInvalidError on invalid JSON."""
         pointer_path = tmp_path / ".org.ve68.duet"
-        pointer_path.write_text("{ invalid json }")
+        pointer_path.write_text("{ invalid json }", encoding="utf-8")
         monkeypatch.setenv("DUET_POINTER_FILE", str(pointer_path))
 
         with pytest.raises(PointerInvalidError, match="Invalid JSON"):
@@ -87,7 +88,8 @@ class TestReadPointer:
             json.dumps({
                 "duetDataPath": "/path",
                 "duetConfigPath": "/path",
-            })
+            }),
+            encoding="utf-8",
         )
         monkeypatch.setenv("DUET_POINTER_FILE", str(pointer_path))
 
@@ -103,7 +105,8 @@ class TestReadPointer:
             json.dumps({
                 "machine": "mac",
                 "duetConfigPath": "/path",
-            })
+            }),
+            encoding="utf-8",
         )
         monkeypatch.setenv("DUET_POINTER_FILE", str(pointer_path))
 
@@ -119,7 +122,8 @@ class TestReadPointer:
             json.dumps({
                 "machine": "mac",
                 "duetDataPath": "/path",
-            })
+            }),
+            encoding="utf-8",
         )
         monkeypatch.setenv("DUET_POINTER_FILE", str(pointer_path))
 
@@ -136,7 +140,8 @@ class TestReadPointer:
                 "machine": "",
                 "duetDataPath": "/path",
                 "duetConfigPath": "/path",
-            })
+            }),
+            encoding="utf-8",
         )
         monkeypatch.setenv("DUET_POINTER_FILE", str(pointer_path))
 
@@ -153,7 +158,8 @@ class TestReadPointer:
                 "machine": 123,  # Should be string
                 "duetDataPath": "/path",
                 "duetConfigPath": "/path",
-            })
+            }),
+            encoding="utf-8",
         )
         monkeypatch.setenv("DUET_POINTER_FILE", str(pointer_path))
 
@@ -169,7 +175,7 @@ class TestPointerExists:
     ) -> None:
         """Returns True if pointer file exists."""
         pointer_path = tmp_path / ".org.ve68.duet"
-        pointer_path.write_text("{}")
+        pointer_path.write_text("{}", encoding="utf-8")
         monkeypatch.setenv("DUET_POINTER_FILE", str(pointer_path))
 
         assert pointer_exists() is True

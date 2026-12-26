@@ -39,7 +39,7 @@ server.py (entry point, lifecycle)
     ├── config.py            read-only configuration
     ├── pointer.py           pointer file reader
     ├── aliases.py           @alias resolver
-    ├── fileio.py            atomic_write(), replace_file()
+    ├── fileio.py            atomic_write(), replace_file(); replace, unlink and rmtree that get past the Windows read-only attribute
     └── normalization.py     NFC paths
 
 mcp_stdio_bridge.py          separate process: stdio ⇄ /mcp for Claude Desktop (stdlib only)
@@ -262,7 +262,7 @@ Five operations let an agent work with tickets in one call each instead of listi
 - One-line fields (`description`, `icon`) are collapsed to a single line before they are written, and a description is limited to 300 characters. Frontmatter is split on line feeds only, never on U+2028 and similar, so pasted text can't turn into an extra field.
 - Word rules (DUE039): a ticket name is two words, three only when two can't name it — four or more are rejected; a description is the fewest words that carry what the ticket is for — up to 5 pass silently, 6 or 7 succeed with a `Note:` in the response, 8 or more are rejected. Words are what stands between spaces, and a one-character word is not counted (`naming.count_words`), so a dash or a single-letter preposition never uses up the limit. One constant per rule feeds the warning and the error, so both repeat the rule rather than a bare number.
 - `edit_ticket(routine_type=...)` writes a routine's class into `routine-type` (DUE039): lower case, words joined by hyphens (`workspace-curation`), only on a routine; `""` removes it. `new_ticket` creates the routine, this call names its class; inside the server `writes.create_ticket` writes both at once. The value is a key matched exactly by the Extension (`findRoutine`) and by work skills; the Backend keeps no list of values.
-- A rewritten `INDEX.md` keeps its permissions. A read-only flag doesn't stop the tools: nothing in Duet sets it on a ticket, and where Duet does use it (deployed instruction files) it means "managed by Duet", which the frontmatter is.
+- A rewritten `INDEX.md` keeps its permissions. A read-only flag doesn't stop the tools: nothing in Duet sets it on a ticket, and where Duet does use it (deployed instruction files) it means "managed by Duet", which the frontmatter is. On Windows, where the read-only attribute refuses a replace, `write_index` clears it on the old file first (`fileio.replace_over_read_only`); the new file carries it again.
 - `tickets(number=[...])` gives each number its own section; a number that fails gets an `Error:` section and the first line counts the successes. The call is an error only when every number fails. Writes take one ticket per call.
 - The MCP tools run the operation in a worker thread (`mcp_handler._ticket_tool`). Tickets live on a cloud-synced drive where a read can stall, and FastMCP would otherwise run a sync tool on the event loop and freeze every client. `tickets` gives up after 30 seconds with an error; writes have no deadline, because abandoning one halfway would leave its outcome unknown.
 - Unknown arguments are rejected, with the same message on both entry points: `services.tickets.check_arguments` names the argument, suggests the closest valid one and lists the rest, and also refuses wrong types and missing required arguments. FastMCP's argument model ignores extra keys by default, so `mcp_handler._reject_unknown_arguments` wraps each tool's validation to run that check first and publishes `additionalProperties: false`; a misspelled argument can't fall back to a default on a tool that writes to disk.
@@ -403,7 +403,7 @@ The MCP tool `resolve_paths(paths)` resolves the alpha paths agents write (norma
 - Reserved name `.pruned` and deploy-name collisions are skipped with a warning.
 - Not deployed, at any depth of the skill: directories named `tests`, `evals`, `__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache` (`SKILL_EXCLUDED_DIRS`) — the skill's own test suite, eval set and dev caches, which a client never needs. Only directory names match, so a file `tests.md` or a singular `test/` still ships. A copy of them left by an earlier deploy is removed on the next one, like any entry the source dropped.
 - Mirroring is **incremental**: a file is written only when its bytes differ, via temp-file + rename; entries the source dropped are removed. Workspaces live on Drive, where deleting a file means "moved to Drive trash" and deploy runs on every window open — rebuilding the tree unconditionally filled the user's trash with every skill, many times a day.
-- Deployed files are **read-only**: `0444`, or `0555` when the source file has the user x-bit (a skill may ship scripts meant to be run directly). The whole tree is Duet-managed, so a hand edit here is reverted on the next window open; the source is the thing to edit. Directories keep their default mode, since the prune pass has to unlink inside them. A file whose bytes already match but whose mode doesn't is `chmod`-ed in place, never rewritten — a catch-up deploy over an existing tree costs no Drive revision.
+- Deployed files are **read-only**: `0444`, or `0555` when the source file has the user x-bit (a skill may ship scripts meant to be run directly). The whole tree is Duet-managed, so a hand edit here is reverted on the next window open; the source is the thing to edit. Directories keep their default mode, since the prune pass has to unlink inside them. On Windows the mode is the read-only attribute alone, and it refuses a replace or a delete that POSIX leaves to the directory; the deploy goes through `fileio.replace_over_read_only`, `unlink_read_only` and `rmtree_read_only`, which clear the attribute on the one file in the way and put it back if the operation fails after all. A file whose bytes already match but whose mode doesn't is `chmod`-ed in place, never rewritten — a catch-up deploy over an existing tree costs no Drive revision.
 - Prune (per target): any `<target>/skills/<x>` not in the declared set is moved into `<target>/skills/.pruned/<name>` (backup) before removal; `.pruned` is never itself pruned.
 
 Workspace instructions are read from INDEX after `orientation`, not generated into client files. The `instructions` and `memory` manifest fields have no consumers. The deploy leaves existing client instruction files untouched.
@@ -594,6 +594,13 @@ DuetData/backend.log  ← RotatingFileHandler
 cd packages/backend && ../../.venv/bin/pytest
 ```
 
+**Three systems.** `.github/workflows/backend-test.yml` runs the suite on macOS, Windows and Linux on every push that touches `packages/backend/`. Tests hold on all three:
+
+- Text is read and written with `encoding="utf-8"`. `python -X warn_default_encoding -m pytest -W error::EncodingWarning` finds a call that leaves it to the system.
+- Paths are built and compared as `Path`, not as strings with `/`. A tool answers with the paths of its system; `test_ticket_cases.with_root_placeholder` turns them into the `{root}/a/b` form of `expected.md`.
+- File modes are compared through `tests.fixtures.mode_here`: Windows reports only `0444` or `0666`. A test that needs a mode to stop a reader or a writer is skipped there.
+- `tests/.gitattributes` keeps test data byte for byte as committed, whatever `core.autocrlf` says.
+
 ```
 tests/
 ├── conftest.py          # Centralized fixtures
@@ -649,6 +656,7 @@ Backend has no standalone build — bundled into Host's `extraResources` (see [`
 | Scan serialization + cache | `services/entities.py:EntitiesService.run_scan()`; worker-thread wrapper `server.py:run_scan_with_cache()` |
 | Registry swap | `db.py:DatabaseManager.replace_all()`, staging in `scanner.py:Scanner.scan()` |
 | Atomic file write | `fileio.py:atomic_write()`; one-step replacement for tab files, `replace_file()` |
+| Replacing and deleting read-only files on Windows | `fileio.py:replace_over_read_only()`, `unlink_read_only()`, `rmtree_read_only()` |
 | SQLite schema | `db.py:_init_schema()` |
 | Config reading | `config.py` |
 | Pointer reading | `pointer.py` |

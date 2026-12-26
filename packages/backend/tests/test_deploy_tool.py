@@ -163,7 +163,7 @@ async def test_build_and_install_failures_match_across_transports(lab, client):
     from tests.test_agent_deploy import put, snapshot
 
     ws = lab["proj"]
-    config = json.loads((ws / "context.json").read_text())
+    config = json.loads((ws / "context.json").read_text(encoding="utf-8"))
     config.pop("skills")
     config["workspace_type"] = "agent"
     config["agent"] = {"name":"Proj", "workspace":"@Proj", "sysprompt":"@Proj/msg.md",
@@ -197,9 +197,9 @@ async def test_ordinary_workspace_cannot_install_an_agent(lab, client):
     args = {"workspace_path": "@Proj"}
     lab["service"].deploy_instructions(**args)
     before = snapshot(ws)
-    config = json.loads((ws / "context.json").read_text())
+    config = json.loads((ws / "context.json").read_text(encoding="utf-8"))
     config["agent"] = {"name": "Proj", "workspace": "@Proj"}
-    (ws / "context.json").write_text(json.dumps(config))
+    (ws / "context.json").write_text(json.dumps(config), encoding="utf-8")
     response = await client.post("/deploy-instructions", json=args)
     assert response.status_code == 422
     assert "ordinary workspaces cannot declare agent" in response.json()["error"]
@@ -235,14 +235,14 @@ class TestTabs:
             file = folder / ".claude" / "agents" / "Proj.md"
             if not file.is_file():
                 return None
-            return file.read_text().split("\n# Intent Tab\n")[0].rstrip().rsplit("\n", 1)[-1]
+            return file.read_text(encoding="utf-8").split("\n# Intent Tab\n")[0].rstrip().rsplit("\n", 1)[-1]
         return ws, intents, prompt
 
     async def test_agent_deploy_reaches_the_tabs_on_the_bar(self, agent, client):
         ws, intents, prompt = agent
         folders = [ws, intents / "ABC/ABCX01/Proj", intents / "ABC/ABCX02/Proj"]
         for version in ("version one", "version two"):
-            (ws / "msg.md").write_text(f"---\nname: Proj\n---\n{version}\n")
+            (ws / "msg.md").write_text(f"---\nname: Proj\n---\n{version}\n", encoding="utf-8")
             response = await client.post("/deploy-instructions", json={"workspace_path": "@Proj"})
             assert response.status_code == 200
             assert [prompt(f) for f in folders] == [version] * 3
@@ -267,7 +267,7 @@ class TestTabs:
         (intents / "int_notes/Proj").mkdir(parents=True)
 
         def texts(folder: Path) -> list[str]:
-            return [(folder / name).read_text() for name in self.CLIENT_FILES]
+            return [(folder / name).read_text(encoding="utf-8") for name in self.CLIENT_FILES]
 
         for body in ({}, {"ticket": "ABCX01"}):
             response = await client.post("/deploy-instructions", json={"workspace_path": "@Proj", **body})
@@ -291,12 +291,12 @@ class TestTabs:
         assert [f.stat().st_mtime_ns for f in files] == before
         monkeypatch.setattr(OrientationService, "tab_context", lambda self, number: "another workspace")
         await client.post("/deploy-instructions", json=body)
-        assert all("another workspace" in f.read_text() and "context of" not in f.read_text() for f in files)
+        assert all("another workspace" in f.read_text(encoding="utf-8") and "context of" not in f.read_text(encoding="utf-8") for f in files)
 
     async def test_an_unknown_ticket_is_reported_in_the_section(self, agent, client):
         _, intents, _ = agent
         await client.post("/deploy-instructions", json={"workspace_path": "@Proj", "ticket": "ABCX01"})
-        text = (intents / "ABC/ABCX01/Proj/.claude/agents/Proj.md").read_text()
+        text = (intents / "ABC/ABCX01/Proj/.claude/agents/Proj.md").read_text(encoding="utf-8")
         assert "**Errors:**" in text and "ABCX01" in text
 
     async def test_unreadable_shelves_stop_only_the_intents(self, agent, client, monkeypatch):
@@ -331,7 +331,7 @@ class TestTabs:
         ws, intents, prompt = agent
         body = {"workspace_path": "@Proj"}
         await client.post("/deploy-instructions", json=body)
-        (ws / "msg.md").write_text("---\nname: Proj\n---\n{{#open}} never closed\n")
+        (ws / "msg.md").write_text("---\nname: Proj\n---\n{{#open}} never closed\n", encoding="utf-8")
         for extra in ({}, {"ticket": "ABCX01"}):
             response = await client.post("/deploy-instructions", json={**body, **extra})
             assert response.status_code == 422 and "Mustache" in response.json()["error"]
@@ -350,12 +350,12 @@ class TestTabs:
         ws, intents, prompt = agent
         folder = intents / "ABC/ABCX03/Proj"
         folder.rmdir()
-        good = (ws / "msg.md").read_text()
+        good = (ws / "msg.md").read_text(encoding="utf-8")
         body = {"workspace_path": "@Proj", "ticket": "ABCX03"}
-        (ws / "msg.md").write_text("---\nname: Proj\n---\n{{#open}} never closed\n")
+        (ws / "msg.md").write_text("---\nname: Proj\n---\n{{#open}} never closed\n", encoding="utf-8")
         assert (await client.post("/deploy-instructions", json=body)).status_code == 422
         assert not folder.exists()
-        (ws / "msg.md").write_text(good)
+        (ws / "msg.md").write_text(good, encoding="utf-8")
         response = await client.post("/deploy-instructions", json=body)
         assert response.json()["path"] == str(folder) and prompt(folder) == "version one"
 
@@ -388,7 +388,7 @@ class TestTabs:
         assert len(calls) == 1, "deploys into one tab take turns"
         other = await client.post("/deploy-instructions", json={**body, "ticket": "ABCX02"})
         assert other.status_code == 200, "another tab doesn't wait"
-        (ws / "msg.md").write_text("---\nname: Proj\n---\nversion two\n")
+        (ws / "msg.md").write_text("---\nname: Proj\n---\nversion two\n", encoding="utf-8")
         release.set()
         assert {(await first).status_code, (await second).status_code} == {200}
         assert prompt(intents / "ABC/ABCX01/Proj") == "version two"

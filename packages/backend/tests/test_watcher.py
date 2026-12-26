@@ -254,7 +254,7 @@ class TestNeedsRescan:
 
     def test_frontmatter_edit_rescans(self, tmp_path: Path):
         index, known = self.workspace(tmp_path)
-        index.write_text(index.read_text().replace("ticket-code: LAB", "ticket-code: inherit"),
+        index.write_text(index.read_text(encoding="utf-8").replace("ticket-code: LAB", "ticket-code: inherit"),
                          encoding="utf-8")
         assert needs_rescan([(Change.modified, str(index))], known)
 
@@ -284,7 +284,7 @@ class TestNeedsRescan:
         index = (real / "INDEX.md").resolve()
         write_index_body(real, "# Root\n\nNew paragraph.\n")
         assert not needs_rescan([(Change.modified, str(index))], scanner.index_frontmatters)
-        index.write_text(index.read_text().replace("name: \"Root\"", "name: \"Renamed\""),
+        index.write_text(index.read_text(encoding="utf-8").replace("name: \"Root\"", "name: \"Renamed\""),
                          encoding="utf-8")
         assert needs_rescan([(Change.modified, str(index))], scanner.index_frontmatters)
 
@@ -299,7 +299,7 @@ class TestNeedsRescan:
     async def test_watcher_skips_scan_for_body_edit(self, tmp_path: Path, monkeypatch):
         """The loop asks `needs_rescan` with the scan's snapshot before scanning."""
         index, known = self.workspace(tmp_path)
-        index.write_text(index.read_text() + "More body.\n", encoding="utf-8")
+        index.write_text(index.read_text(encoding="utf-8") + "More body.\n", encoding="utf-8")
         batches = [{(Change.modified, str(index))},
                    {(Change.modified, str(index.parent / "context.json"))}]
 

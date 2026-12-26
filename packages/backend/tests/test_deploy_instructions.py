@@ -29,6 +29,8 @@ import pytest
 import yaml
 
 import services.deploy_instructions as deploy_module
+from fileio import unlink_read_only
+from tests.fixtures import mode_here
 from services.deploy_instructions import (
     CLAUDE_DISALLOWED_TOOL,
     GENERATED_BANNER,
@@ -118,6 +120,18 @@ def test_skills_banner_goes_after_frontmatter(ws, sources):
     assert out == (
         "---\nname: alpha\n---\n"
         f"<!-- {GENERATED_BANNER} from @Src/alpha — edit the source, not this file -->\n\n# alpha\n"
+    )
+
+
+def test_skills_banner_goes_after_frontmatter_with_windows_line_endings(ws, sources):
+    # A Windows checkout hands `SKILL.md` out with `\r\n`.
+    d = _make_skill(sources, "alpha", with_manifest=False)
+    (d / "SKILL.md").write_bytes(b"---\r\nname: alpha\r\n---\r\n\r\n# alpha\r\n")
+    deploy_instructions(ws, _manifest(skills=["@Src/alpha"]), None, _ws_folders(sources))
+    out = (ws / ".claude" / "skills" / "alpha" / "SKILL.md").read_bytes().decode("utf-8")
+    assert out == (
+        "---\r\nname: alpha\r\n---\r\n"
+        f"<!-- {GENERATED_BANNER} from @Src/alpha — edit the source, not this file -->\r\n\r\n# alpha\r\n"
     )
 
 
@@ -301,7 +315,7 @@ def test_skills_executable_source_stays_executable(ws, sources):
 
     for target in (".claude", ".agents"):
         out = ws / target / "skills" / "alpha" / "scripts" / "run.py"
-        assert _mode(out) == 0o555
+        assert _mode(out) == mode_here(0o555)
         assert os.access(out, os.X_OK)
 
 
@@ -817,7 +831,7 @@ def test_system_prompt_codex_withdrawal_does_not_need_the_comment_or_the_file(ws
     _prompt_source(sources)
     _deploy_sp(ws, sources)
     (ws / CODEX_REL).write_text('model_instructions_file = "duet-instructions.md"\n', encoding="utf-8")
-    (ws / CODEX_PROMPT_REL).unlink()
+    unlink_read_only(ws / CODEX_PROMPT_REL)  # deployed read-only; Windows refuses a plain unlink
     assert CODEX_REL in _withdraw_sp(ws, sources)["deployed"]["system_prompt_withdrawn"]
     assert not (ws / ".codex").exists()
 
@@ -983,8 +997,8 @@ def test_system_prompt_shared_configs_get_a_plain_mode_when_created(ws, sources)
     # files, never narrowed to the 0600 `mkstemp` hands out.
     _prompt_source(sources)
     _deploy_sp(ws, sources)
-    assert _mode(ws / SETTINGS_REL) == 0o644
-    assert _mode(ws / CODEX_REL) == 0o644
+    assert _mode(ws / SETTINGS_REL) == mode_here(0o644)
+    assert _mode(ws / CODEX_REL) == mode_here(0o644)
 
 
 def test_system_prompt_shared_configs_keep_the_mode_the_user_set(ws, sources):
@@ -1002,9 +1016,9 @@ def test_system_prompt_shared_configs_keep_the_mode_the_user_set(ws, sources):
 
     _deploy_sp(ws, sources)
     assert _settings(ws)["agent"] == "game-master"
-    assert _mode(ws / SETTINGS_REL) == 0o640
+    assert _mode(ws / SETTINGS_REL) == mode_here(0o640)
     assert "model_instructions_file" in tomllib.loads((ws / CODEX_REL).read_text(encoding="utf-8"))
-    assert _mode(ws / CODEX_REL) == 0o640
+    assert _mode(ws / CODEX_REL) == mode_here(0o640)
 
 
 def test_system_prompt_invalid_settings_json_left_untouched(ws, sources):
@@ -1379,7 +1393,7 @@ def test_mcp_servers_reach_three_clients(ws, sources):
         f'[mcp_servers.stardew]{MCP_BANNER}\nurl = "{URL}"\n'
     )
     assert sorted(p.relative_to(ws).as_posix() for p in ws.rglob("*") if p.is_file()) == sorted(MCP_RELS)
-    assert all(_mode(ws / rel) == 0o644 for rel in MCP_RELS)
+    assert all(_mode(ws / rel) == mode_here(0o644) for rel in MCP_RELS)
     assert report["deployed"]["mcp_servers_deployed"] == ["stardew"]
     assert report["deployed"]["mcp_servers_pruned"] == []
     assert report["warnings"] == report["errors"] == []
@@ -1937,7 +1951,7 @@ def test_managed_write_does_not_follow_a_symlinked_tmp_name(ws, sources, tmp_pat
     _deploy_sp(ws, sources)
 
     assert outside.read_text(encoding="utf-8") == "keep"
-    assert _mode(outside) == 0o644
+    assert _mode(outside) == mode_here(0o644)
     assert tmp_link.is_symlink()
     assert not (ws / rel).is_symlink()
     assert GENERATED_BANNER in (ws / rel).read_text(encoding="utf-8")

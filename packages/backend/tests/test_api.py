@@ -458,7 +458,7 @@ class TestTicketsEndpoint:
                 "ticket": "DUE008", "additional_workspaces": value})).json()
             assert not body["is_error"], body["text"]
             assert body["tickets"][0]["additional_workspaces"] == (None if value == "" else value)
-        index.write_text("---\nadditional-workspaces: null\n---\n")
+        index.write_text("---\nadditional-workspaces: null\n---\n", encoding="utf-8")
         body = (await client.post("/tickets/move_ticket", json={"ticket": "DUE008", "to": "backlog"})).json()
         assert not body["is_error"] and body["tickets"][0]["additional_workspaces"] is None
 

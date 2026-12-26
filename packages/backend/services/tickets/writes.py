@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
+from fileio import replace_over_read_only, unlink_read_only
 from services.resolve_paths import TICKET_NUMBER_RE, WorkspaceRef
 from services.tickets.frontmatter import ADDITIONAL_WORKSPACES, FieldError, Frontmatter
 from services.tickets.workspaces import WorkspaceDirectory, checked_workspaces
@@ -211,9 +212,9 @@ def write_index(path: Path, text: str) -> None:
         temp.write_bytes(text.encode("utf-8"))
         if path.exists():
             shutil.copymode(path, temp)
-        os.replace(temp, path)
+        replace_over_read_only(temp, path)
     except OSError:
-        temp.unlink(missing_ok=True)
+        unlink_read_only(temp, missing_ok=True)
         raise
 
 

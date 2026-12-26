@@ -22,7 +22,7 @@ from services.orientation import OrientationService
 from services.tickets import run
 from services.tickets.model import TicketEnv, TicketError
 
-from tests.fixtures import DuetDataBuilder, ManifestBuilder
+from tests.fixtures import DuetDataBuilder, ManifestBuilder, mode_here
 
 TODAY = date(2026, 12, 18)
 posix_permissions = pytest.mark.skipif(
@@ -152,7 +152,7 @@ class TestBoard:
             navigator.board(studio.env, "Concept")
 
     def test_unreadable_declarations_are_an_error(self, studio: Studio) -> None:
-        (studio.concept / "context.json").write_text("{")
+        (studio.concept / "context.json").write_text("{", encoding="utf-8")
         with pytest.raises(TicketError, match="Invalid JSON"):
             navigator.board(studio.env, "Concept")
 
@@ -171,7 +171,7 @@ class TestAssignCode:
         seen = studio.assign("Concept", own=code)
 
         assert index.read_bytes() == (head + f'ticket-code: "{code}"\r\n' + rest).encode()
-        assert index.stat().st_mode & 0o777 == 0o640
+        assert index.stat().st_mode & 0o777 == mode_here(0o640)
         assert (seen["code"], seen["scan_error"]) == (code, None)
         assert seen["actions"] == ["new", "home"]
         assert studio.db.find_by_name("Concept").ticket_code == code
@@ -181,7 +181,7 @@ class TestAssignCode:
         studio.assign("Concept", own="CNL")
         seen = studio.assign("Onto", inherit="Concept")
         assert (seen["owner"]["name"], seen["code"]) == ("Concept", "CNL")
-        assert 'ticket-code: "inherit"\n' in (studio.onto / "INDEX.md").read_text()
+        assert 'ticket-code: "inherit"\n' in (studio.onto / "INDEX.md").read_text(encoding="utf-8")
         created = navigator.create(studio.env, "Onto", "First words")
         assert created["number"] == "CNL001" and created["additional_workspaces"] == ["@Onto"]
 
@@ -261,7 +261,7 @@ class TestAssignCode:
         # Its broken manifest keeps Hidden out of the registry, yet the code is written there.
         hidden = studio.root / "Plain" / "Hidden"
         ManifestBuilder.workspace(hidden, "Hidden", ticket_code="HID")
-        (hidden / "context.json").write_text("{")
+        (hidden / "context.json").write_text("{", encoding="utf-8")
         with pytest.raises(TicketError, match="taken by Hidden"):
             studio.assign("Concept", own="HID")
 
@@ -277,7 +277,7 @@ class TestAssignCode:
         assert studio.files() == before
 
     def test_a_header_that_may_hide_the_code_is_a_refusal(self, studio: Studio) -> None:
-        (studio.shell / "INDEX.md").write_text("---\nname: Shell\nticket-code: CNL\n")
+        (studio.shell / "INDEX.md").write_text("---\nname: Shell\nticket-code: CNL\n", encoding="utf-8")
         with pytest.raises(TicketError, match="Shell.*not closed"):
             studio.assign("Concept", own="CNL")
 
@@ -818,7 +818,7 @@ class TestWholeTicket:
         monkeypatch.setattr(writes.os, "rename", refuse)
         with pytest.raises(TicketError, match="DUE001 is still free"):
             navigator.create(studio.env, "Lab", "Idea")
-        assert (studio.lab / "work" / writes.DRAFT_FOLDER / "notes.md").read_text() == "mine"
+        assert (studio.lab / "work" / writes.DRAFT_FOLDER / "notes.md").read_text(encoding="utf-8") == "mine"
 
     def test_a_half_written_index_is_cleaned_up(self, studio: Studio) -> None:
         draft = studio.lab / "work" / writes.DRAFT_FOLDER
@@ -835,19 +835,19 @@ class TestWholeTicket:
         def race(source, target) -> None:
             if Path(target).name == "DUE001_Idea":
                 Path(target).mkdir()
-                (Path(target) / "notes.md").write_text("theirs")
+                (Path(target) / "notes.md").write_text("theirs", encoding="utf-8")
             real(source, target)
 
         monkeypatch.setattr(writes.os, "rename", race)
         created = navigator.create(studio.env, "Lab", "Idea")
         assert created["number"] == "DUE002"
-        assert "# DUE002 — Idea" in (Path(created["folder"]) / "INDEX.md").read_text()
+        assert "# DUE002 — Idea" in (Path(created["folder"]) / "INDEX.md").read_text(encoding="utf-8")
         assert [p.name for p in (studio.lab / "work/DUE001_Idea").iterdir()] == ["notes.md"]
         assert not (studio.lab / "work" / writes.DRAFT_FOLDER).exists()
 
     def test_a_file_in_the_place_is_an_error_not_a_loop(self, studio: Studio) -> None:
         (studio.lab / "work").mkdir()
-        (studio.lab / "work" / "DUE001_Idea").write_text("a file")
+        (studio.lab / "work" / "DUE001_Idea").write_text("a file", encoding="utf-8")
         with pytest.raises(TicketError, match="isn't a ticket folder"):
             navigator.create(studio.env, "Lab", "Idea")
         assert [p.name for p in (studio.lab / "work").iterdir()] == ["DUE001_Idea"]

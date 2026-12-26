@@ -64,7 +64,8 @@ def _git(folder: Path, *args: str, timeout: float = LOCAL_TIMEOUT_SECONDS,
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}
     try:
         done = subprocess.run(["git", *config, "-C", str(folder), *args], capture_output=True,
-                              text=True, timeout=timeout, env=env, stdin=subprocess.DEVNULL)
+                              text=True, encoding="utf-8", timeout=timeout, env=env,
+                              stdin=subprocess.DEVNULL)
     except FileNotFoundError:
         raise TicketError("git is not installed or not on the PATH of the Duet server, "
                           "so ticket branches can't be managed. Nothing was changed.") from None

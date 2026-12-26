@@ -1043,7 +1043,7 @@ class TestOrientationMcpTool:
 
         monkeypatch.setattr(mcp_handler, "_orientation_service", Service())
         with pytest.raises(ToolError, match="user_name must be one line"):
-            asyncio.run(mcp_handler.mcp.call_tool("orientation", {"path": "/tmp"}))
+            asyncio.run(mcp_handler.mcp.call_tool("orientation", {"path": str(Path("/tmp").absolute())}))
 
     def test_storage_failure_is_not_an_unknown_ticket(self, tmp_path, db, monkeypatch):
         import asyncio
@@ -1066,10 +1066,10 @@ def test_orientation_rereads_shared_user_name(tmp_path, db, monkeypatch):
 
     _, service, lab = _lab(tmp_path, db, monkeypatch)
     settings_path = get_duet_config_path() / "settings.json"
-    settings = json.loads(settings_path.read_text())
+    settings = json.loads(settings_path.read_text(encoding="utf-8"))
     assert service.get_orientation(str(lab)).startswith("**User:** `Human`\n\n")
     settings["user_name"] = "Andrei"
-    settings_path.write_text(json.dumps(settings))
+    settings_path.write_text(json.dumps(settings), encoding="utf-8")
     assert service.get_orientation(str(lab)).startswith("**User:** `Andrei`\n\n")
     assert service.get_orientation("/outside").startswith("**User:** `Andrei`\n\n")
 
@@ -1107,7 +1107,7 @@ class TestTabContext:
             str(w / "INDEX.md") for w in [lab.parent, lab, lab / "A", lab / "B", child.parent]]
         assert answer.index("@R.git") < answer.index("@S.git") < answer.index("@P.git") < answer.index("@Q.git")
         assert "@Book.git" in answer and "@Private.git" not in answer
-        group.write_text('---\nadditional-workspaces: ["@B", "@A"]\n---\n')
+        group.write_text('---\nadditional-workspaces: ["@B", "@A"]\n---\n', encoding="utf-8")
         swapped = service.tab_context("LAB001")
         assert set(steps.splitlines()) == set(swapped.split("**Next immediate steps:**")[1].splitlines())
         window = service.get_orientation(str(lab), ticket="LAB001")
@@ -1119,17 +1119,17 @@ class TestTabContext:
 
     def test_source_errors_and_live_repair(self, context):
         service, lab, group, child = context
-        group.write_text('---\nadditional-workspaces: ["@A", "@Missing"]\n---\n')
+        group.write_text('---\nadditional-workspaces: ["@A", "@Missing"]\n---\n', encoding="utf-8")
         answer = service.tab_context("LAB001")
         assert "`@LABX01/INDEX.md` (`additional-workspaces`): No registered workspace named `@Missing`." in answer
         assert "@R.git" in answer and "@P.git" not in answer
-        group.write_text('---\nadditional-workspaces: ["@A"]\n---\n')
+        group.write_text('---\nadditional-workspaces: ["@A"]\n---\n', encoding="utf-8")
         assert "**Errors:**" not in service.tab_context("LAB001")
         (lab / "A" / "INDEX.md").unlink()
         answer = service.tab_context("LAB001")
         assert "**Errors:**" in answer and str(lab / "A" / "INDEX.md") not in answer
         assert "@P.git" not in answer and "@R.git" not in answer
-        child.write_text("---\nadditional-workspaces: []\n---\n")
+        child.write_text("---\nadditional-workspaces: []\n---\n", encoding="utf-8")
         answer = service.tab_context("LAB001")
         assert "@P.git" in answer and "@Private.git" in answer
         child.unlink()
@@ -1141,7 +1141,7 @@ class TestTabContext:
 
     def test_no_raw_instructions(self, context):
         service, _, group, _ = context
-        group.write_text('---\nadditional-workspaces: ["@Missing```\\n# Heading", "@B"]\n---\nsecret body')
+        group.write_text('---\nadditional-workspaces: ["@Missing```\\n# Heading", "@B"]\n---\nsecret body', encoding="utf-8")
         answer = service.tab_context("LAB001")
         assert "\n# Heading" not in answer and "secret body" not in answer
         assert "````@Missing```\\u000a# Heading````" in answer
@@ -1175,7 +1175,7 @@ class TestTabContext:
         answer = service.tab_context("ABCA01")
         assert "**Errors:**" in answer and "@Up.git" not in answer
         assert "\n\nLeaf" in answer and str(leaf / "INDEX.md") in answer
-        (ticket / "INDEX.md").write_text('---\nadditional-workspaces: ["@Agent"]\n---\n')
+        (ticket / "INDEX.md").write_text('---\nadditional-workspaces: ["@Agent"]\n---\n', encoding="utf-8")
         answer = service.tab_context("ABCA01")
         assert "Agent installations" in answer and str(agent / "INDEX.md") not in answer
 
@@ -1232,7 +1232,7 @@ async def test_orientation_over_http(tmp_path, db, monkeypatch):
             return response.json()["result"]
 
         for args in [{"path": str(lab), "key": "k", "interpretation": "Mine."},
-                     {"path": "/outside"}, {"path": str(lab), "ticket": "LAB001"}]:
+                     {"path": str(Path("/outside").absolute())}, {"path": str(lab), "ticket": "LAB001"}]:
             response = await call(args)
             assert not response["isError"]
             assert response["content"][0]["text"] == service.get_orientation(**args)

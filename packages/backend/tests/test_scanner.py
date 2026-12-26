@@ -728,7 +728,7 @@ class TestTicketShelves:
         for shelf in ("work", "backlog", "archive"):
             snapshot = root / shelf / "ABC001_Review" / "cases" / "01-subject"
             snapshot.mkdir(parents=True)
-            (snapshot / "context.json").write_text(json.dumps({"version": 4}))
+            (snapshot / "context.json").write_text(json.dumps({"version": 4}), encoding="utf-8")
         nested = root / "Nested"
         nested.mkdir()
         ManifestBuilder.workspace(nested, "Nested")
@@ -767,7 +767,7 @@ class TestTicketShelves:
         broken = root / "Broken"
         ManifestBuilder.workspace(broken / "work" / "Inner", "Inner")
         ManifestBuilder.workspace(broken / "Below", "Below")
-        (broken / "context.json").write_text("{")
+        (broken / "context.json").write_text("{", encoding="utf-8")
         monkeypatch.setattr("scanner.get_root_workspace_folders", lambda: [str(root)])
 
         result = Scanner(db).scan()

@@ -1,5 +1,6 @@
 """Tests for aliases.py - Alias resolver."""
 
+import os
 from pathlib import Path
 
 import pytest
@@ -32,14 +33,14 @@ class TestAliasResolver:
         """Resolves alias with subpath."""
         assert (
             resolver.resolve("@БАЗА/subfolder")
-            == "/Users/starship/Drive/!БАЗА/subfolder"
+            == os.path.join("/Users/starship/Drive/!БАЗА", "subfolder")
         )
 
     def test_resolve_alias_with_deep_subpath(self, resolver: AliasResolver) -> None:
         """Resolves alias with deep subpath."""
         assert (
             resolver.resolve("@МетаЛаб/deep/nested/path")
-            == "/Users/starship/Drive/!МетаЛаб/deep/nested/path"
+            == os.path.join("/Users/starship/Drive/!МетаЛаб", "deep/nested/path")
         )
 
     def test_resolve_absolute_path_unchanged(self, resolver: AliasResolver) -> None:
@@ -155,14 +156,14 @@ class TestAliasResolverEdgeCases:
         })
 
         assert resolver.resolve("@My Folder") == "/Users/test/My Folder"
-        assert resolver.resolve("@My Folder/sub") == "/Users/test/My Folder/sub"
+        assert resolver.resolve("@My Folder/sub") == os.path.join("/Users/test/My Folder", "sub")
 
     def test_subpath_with_special_chars(self) -> None:
         """Handles subpaths with special characters."""
         resolver = AliasResolver({"@Base": "/base"})
 
         # Multiple slashes in subpath
-        assert resolver.resolve("@Base/a/b/c") == "/base/a/b/c"
+        assert resolver.resolve("@Base/a/b/c") == os.path.join("/base", "a/b/c")
 
     def test_windows_alias_subpath_uses_native_separator(
         self, monkeypatch: pytest.MonkeyPatch

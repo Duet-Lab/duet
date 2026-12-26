@@ -57,6 +57,8 @@ try:
 except ModuleNotFoundError:  # Python 3.10 (Host supports 3.10+): same parser, packaged as `tomli`
     import tomli as tomllib
 
+from fileio import replace_over_read_only, rmtree_read_only, unlink_read_only
+
 from .agent_build import build_agent
 from .agent_templates import AgentDeployError, AgentInstallError, frontmatter
 from .at_paths import resolve_at_path
@@ -136,7 +138,7 @@ class _SymlinkGuard:
         """Remove `directory` unless it holds a symlink; report any it holds."""
         if self.links_under(directory):
             return False
-        shutil.rmtree(directory, ignore_errors=not self.strict)
+        rmtree_read_only(directory, ignore_errors=not self.strict)
         return True
 
 
@@ -452,7 +454,7 @@ def _mirror_tree_bytes(
         out = dst_dir / rel
         if src.is_dir():
             if out.is_symlink() or out.is_file():
-                out.unlink()
+                unlink_read_only(out)
             out.mkdir(parents=True, exist_ok=True)
         elif src.is_file():
             # A directory where the source now has a file is removed only when
@@ -481,7 +483,7 @@ def _mirror_tree_bytes(
         if stale.is_dir():
             guard.rmtree(stale)
         else:
-            stale.unlink(missing_ok=True)
+            unlink_read_only(stale, missing_ok=True)
 
 
 def _is_excluded(rel: Path, is_dir: bool) -> bool:
@@ -495,11 +497,18 @@ def _is_excluded(rel: Path, is_dir: bool) -> bool:
     return any(part in SKILL_EXCLUDED_DIRS for part in dirs)
 
 
+# The frontmatter of a `SKILL.md`, up to and including the line that closes it.
+# Lines end in `\n` or `\r\n`: a Windows checkout hands the file out with
+# `\r\n`. The group is the ending of the closing line.
+_SKILL_FRONTMATTER = re.compile(r"---\r?\n.*?\r?\n---(\r?\n)", re.DOTALL)
+
+
 def _bannered_skill_manifest(data: bytes, banner: str) -> bytes:
     """Insert the provenance banner into a `SKILL.md` body.
 
     The banner goes right after the closing `---` of the frontmatter, so the
-    client still parses `name` / `description` from the top of the file; a
+    client still parses `name` / `description` from the top of the file, and
+    ends its line the way the frontmatter does; a
     manifest without frontmatter gets the banner as its first line. A source
     that is not valid UTF-8 is copied untouched — the banner is a courtesy,
     never a reason to fail the deploy.
@@ -508,11 +517,10 @@ def _bannered_skill_manifest(data: bytes, banner: str) -> bytes:
         text = data.decode("utf-8")
     except UnicodeDecodeError:
         return data
-    if text.startswith("---\n"):
-        end = text.find("\n---\n", 4)
-        if end != -1:
-            head, body = text[: end + 5], text[end + 5 :]
-            return f"{head}{banner}\n{body}".encode("utf-8")
+    frontmatter = _SKILL_FRONTMATTER.match(text)
+    if frontmatter:
+        head, body = text[: frontmatter.end()], text[frontmatter.end():]
+        return f"{head}{banner}{frontmatter.group(1)}{body}".encode("utf-8")
     return f"{banner}\n\n{text}".encode("utf-8")
 
 
@@ -532,9 +540,10 @@ def _write_if_changed(target: Path, data: bytes, mode: int | None = None) -> Non
     """Write `data` to `target` only when it differs from what is already there.
 
     The write goes through a temp file in the same directory plus `os.replace`,
-    so a reader never observes a half-written file and a read-only target needs
-    no chmod (POSIX rename is governed by the directory). The temp name is
-    randomized: a fixed suffix could collide with a real source filename.
+    so a reader never observes a half-written file. A read-only target is
+    replaced all the same: on POSIX the directory governs a rename, and on
+    Windows `replace_over_read_only` clears the attribute first. The temp name
+    is randomized: a fixed suffix could collide with a real source filename.
 
     `mode` is the mode a file Duet owns outright must end up with. `None` means
     "take no position": an existing file keeps the mode it has, a new one gets
@@ -567,9 +576,9 @@ def _write_if_changed(target: Path, data: bytes, mode: int | None = None) -> Non
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)
         os.chmod(tmp_name, mode)
-        os.replace(tmp_name, target)
+        replace_over_read_only(tmp_name, target)
     except BaseException:
-        Path(tmp_name).unlink(missing_ok=True)
+        unlink_read_only(tmp_name, missing_ok=True)
         raise
 
 
@@ -1000,7 +1009,7 @@ def _delete_retired_claude_agents(
             retired = _retired_on(path)
             if retired is None or retired > expired:
                 continue
-            path.unlink()
+            unlink_read_only(path)
         except OSError as e:
             warnings.append(f"system_prompt: removal failed for {rel}: {e}")
             continue
@@ -1031,7 +1040,7 @@ def _remove_codex_instructions(
     if _codex_selects(workspace_folder / CODEX_CONFIG, target, guard):
         return False
     try:
-        target.unlink()
+        unlink_read_only(target)
     except OSError as e:
         warnings.append(f"system_prompt: removal failed for {CODEX_INSTRUCTIONS}: {e}")
         return False
@@ -1117,7 +1126,7 @@ def _prune_generated_agy_agents(
         if not _is_generated(agent_file, strict=guard.strict):
             continue
         try:
-            agent_file.unlink()
+            unlink_read_only(agent_file)
         except OSError:
             if guard.strict:
                 raise

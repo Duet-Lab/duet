@@ -16,6 +16,7 @@ All fixtures use tmp_path for isolation between tests.
 import json
 import os
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -83,15 +84,17 @@ def duet_data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 @pytest.fixture
-def db(duet_data: Path) -> DatabaseManager:
+def db(duet_data: Path) -> Iterator[DatabaseManager]:
     """Create DatabaseManager instance with temporary database.
 
-    Database is created in duet_data/data/test.db
+    Database is created in duet_data/data/test.db and closed after the test:
+    Windows doesn't remove a folder that holds an open file.
     """
     db_path = duet_data / "data" / "test.db"
     manager = DatabaseManager(db_path)
     manager.init()
-    return manager
+    yield manager
+    manager.close()
 
 
 @pytest.fixture
