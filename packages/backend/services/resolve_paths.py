@@ -218,7 +218,8 @@ class _Addresses:
     Inside a ticket folder it is `@<number>/…`, which survives a move between
     shelves. Otherwise it starts at the deepest registered workspace that holds
     the path, then at a repo dir, then at `@DuetData`, and last at `@UserData`,
-    which holds most of the rest. Only a folder is a head:
+    which holds most of the rest; the extension doesn't know `@UserData` yet,
+    so that last step is the shell's alone. Only a folder is a head:
     a file `work/DUE009_notes.md` is a file of its workspace, and a file right
     in `repos` is a file of `@DuetData`. Folders are compared
     with symlinks resolved: a root may be configured through one
