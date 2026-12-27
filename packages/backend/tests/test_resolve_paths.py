@@ -25,6 +25,7 @@ from services.resolve_paths import (
     WorkspaceRef,
     describe_ticket,
     find_ticket_folders,
+    locate_paths,
     render_markdown,
     resolve_paths,
 )
@@ -343,6 +344,28 @@ class TestUserFolder:
     def test_not_a_deploy_head(self, tree: dict, home: Path) -> None:
         folders = {w.name: w.folder for w in tree["workspaces"]}
         assert resolve_at_path("@UserData/Downloads", tree["repos"], folders) is None
+
+    def test_a_project_reached_through_a_link_keeps_its_address(self, tree: dict, tmp_path: Path,
+                                                                 monkeypatch) -> None:
+        """`~/Dropbox` is often a link to where the cloud drive really is, also in the home folder."""
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: tmp_path))
+        (tmp_path / "Drive" / "loose.txt").write_text("x", encoding="utf-8")
+        try:
+            (tmp_path / "Dropbox").symlink_to(tmp_path / "Drive", target_is_directory=True)
+        except OSError:
+            pytest.skip("this system doesn't let a test make a symlink")
+        asked = ["@UserData/Dropbox/!МетаЛаб/DuetLab/README.md", "@UserData/Dropbox/loose.txt",
+                 "@UserData/Dropbox"]
+        found = locate_paths(asked, tree["repos"], tree["workspaces"], None, {"DuetLab": "DUE"})
+        assert [row["canonical"] for row in found] == [
+            "@DuetLab/README.md", "@UserData/Dropbox/loose.txt", "@UserData/Dropbox"]
+
+    def test_a_link_out_of_the_home_folder_is_refused(self, tree: dict, home: Path, tmp_path: Path) -> None:
+        try:
+            (home / "Elsewhere").symlink_to(tmp_path / "Drive", target_is_directory=True)
+        except OSError:
+            pytest.skip("this system doesn't let a test make a symlink")
+        assert _one(tree, "@UserData/Elsewhere").error_code == "escapes_root"
 
 
 class TestSameGrammarAsDeploy:

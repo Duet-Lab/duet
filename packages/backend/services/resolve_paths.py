@@ -128,6 +128,8 @@ class Resolution:
     absolute: Path | None = None
     # The folder the head stands for; `absolute` never leaves it.
     base: Path | None = None
+    # The head the path resolved through, without `@`: a project name, `DuetData`, a number.
+    head: str | None = None
     exists: bool = False
     nearest: tuple[str, Path] | None = None
     ticket: TicketInfo | None = None
@@ -196,6 +198,9 @@ def locate_paths(
             continue
         place = addresses.place(res)
         canonical = addresses.of(place)
+        if res.head == USER_HEAD and canonical and canonical.split("/")[0] == "@" + USER_HEAD:
+            # No deeper head claims the place: keep the way the person came, not the link's target.
+            canonical = res.path
         # The one address must lead to the same place, or it is no address of this file:
         # a ticket number that two folders carry, a folder the shelves' walk skips.
         if canonical and canonical != res.path:
@@ -234,7 +239,17 @@ class _Addresses:
         self._resolved: dict[Path, Path] = {}
 
     def place(self, res: Resolution) -> Path:
-        """Where a resolution leads. Symlinks below its base are not followed: the name is the address."""
+        """Where a resolution leads. Symlinks below its base are not followed: the name is the address.
+
+        Except below `@UserData`: the head of what has no other, it holds the links to cloud
+        drives (`~/Dropbox` → `~/Library/CloudStorage/Dropbox`), and a project reached through
+        one is still that project.
+        """
+        if res.head == USER_HEAD:
+            try:
+                return res.absolute.resolve()
+            except (OSError, RuntimeError):  # a link loop
+                pass
         if res.base not in self._resolved:
             self._resolved[res.base] = res.base.resolve()
         return self._resolved[res.base].joinpath(*res.absolute.relative_to(res.base).parts)
@@ -424,7 +439,7 @@ class _Resolver:
             target = join_under(base, rest)
         except AtPathError as e:
             return _fail(res, e.code, f"the path escapes `@{head}`.")
-        res.absolute, res.base = target, base
+        res.absolute, res.base, res.head = target, base, head
         res.exists = target.exists()
         if not res.exists:
             nearest = target.parent
