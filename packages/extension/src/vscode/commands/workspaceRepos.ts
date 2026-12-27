@@ -132,7 +132,7 @@ export function findUnsafeAliases(repos: Record<string, string>): string[] {
 function reportUnsafeAliases(unsafe: string[], origin: string): void {
     const quoted = unsafe.map(n => `"${n}"`).join(', ');
     vscode.window.showErrorMessage(
-        `Небезопасные имена в ${origin}: ${quoted}. Исправь манифест и открой воркспейс снова.`
+        `Небезопасные имена в ${origin}: ${quoted}. Исправь манифест и открой проект снова.`
     );
 }
 

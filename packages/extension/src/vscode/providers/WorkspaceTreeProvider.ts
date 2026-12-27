@@ -5,7 +5,7 @@ import { normalizePath, samePath } from '../../core/pathUtils';
 
 class PlaceholderItem {
     readonly id = 'placeholder';
-    readonly label = 'Добавьте корневой воркспейс в Duet Host';
+    readonly label = 'Добавьте корневой проект в Duet Host';
 }
 
 // 'line' = solid horizontal rule between root workspaces.

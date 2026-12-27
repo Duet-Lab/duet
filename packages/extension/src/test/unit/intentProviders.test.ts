@@ -290,10 +290,10 @@ describe('BinProvider', () => {
         absolute_path: B, parent_id: null, meta: false, git_repos: null, ticket_code: 'DUE'
     };
     const tickets = [
-        ticket('DUEX02_WorkDoctrine', 'work', 'program', null, '📜'),
-        ticket('DUE008_CoreProtocols', 'work', 'project', 'DUEX02'),
-        ticket('DUE011_DuetWork2', 'work', 'project', 'DUEX02'),
-        ticket('DUE001_DuetWork_Full', 'backlog', 'project', 'DUEX02')
+        ticket('DUEX02_WorkDoctrine', 'work', 'initiative', null, '📜'),
+        ticket('DUE008_CoreProtocols', 'work', 'task', 'DUEX02'),
+        ticket('DUE011_DuetWork2', 'work', 'task', 'DUEX02'),
+        ticket('DUE001_DuetWork_Full', 'backlog', 'task', 'DUEX02')
     ];
     const find = (nodes: BinNode[], number: string): BinNode => {
         for (const node of nodes) {

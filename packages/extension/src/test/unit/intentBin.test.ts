@@ -87,13 +87,13 @@ describe('parseTicketFrontmatter', () => {
 
 describe('TicketReader', () => {
     const files = {
-        [`${B}/work/DUE017_IntentSwitcher/INDEX.md`]: index('project', 'DUEX03'),
-        [`${B}/work/DUEX03_WorkSupport/INDEX.md`]: index('program', null),
+        [`${B}/work/DUE017_IntentSwitcher/INDEX.md`]: index('task', 'DUEX03'),
+        [`${B}/work/DUEX03_WorkSupport/INDEX.md`]: index('initiative', null),
         [`${B}/work/DUE099_NoIndex/notes.md`]: 'x',
         [`${B}/work/notes/readme.md`]: 'not a ticket',
         [`${B}/work/README.md`]: 'a file, not a folder',
-        [`${B}/backlog/DUE001_DuetWork_Full/INDEX.md`]: index('project', 'DUEX02'),
-        [`${B}/archive/2026/09/DUE009_AlphaPaths/INDEX.md`]: index('project', null)
+        [`${B}/backlog/DUE001_DuetWork_Full/INDEX.md`]: index('task', 'DUEX02'),
+        [`${B}/archive/2026/09/DUE009_AlphaPaths/INDEX.md`]: index('task', null)
     };
 
     it('lists ticket folders right inside work/ and backlog/, and nothing else', async () => {
@@ -112,7 +112,7 @@ describe('TicketReader', () => {
             name: 'Intent Switcher',
             path: `${B}/work/DUE017_IntentSwitcher`,
             shelf: 'work',
-            ticketType: 'project', routineType: null,
+            ticketType: 'task', routineType: null,
             parent: 'DUEX03',
             icon: ''
         });
@@ -142,8 +142,8 @@ describe('TicketReader', () => {
     });
 
     it.each([true, false])('reads a long header with the array first: %s', async first => {
-        const list = 'additional-workspaces:\n' + Array.from({ length: 100 }, (_, i) => '  - "@ExampleBusinessDesk' + i + '"').join('\n');
-        const fields = 'parent: DUEX01\ngit-branch-name: DUE001_Name\nroutine-type: workspace-curation';
+        const list = 'additional-projects:\n' + Array.from({ length: 100 }, (_, i) => '  - "@ExampleBusinessDesk' + i + '"').join('\n');
+        const fields = 'parent: DUEX01\ngit-branch-name: DUE001_Name\nroutine-type: project-curation';
         const ticket = B + '/work/DUE001_Name';
         const mem = createMemFs({
             [ticket + '/INDEX.md']: '---\n' + (first ? [list, fields] : [fields, list]).join('\n') + '\n---\n'
@@ -151,7 +151,7 @@ describe('TicketReader', () => {
         const reader = new TicketReader(mem.fs);
         const [info] = await reader.readShelves(B);
         expect(info.parent).toBe('DUEX01');
-        expect(info.routineType).toBe('workspace-curation');
+        expect(info.routineType).toBe('project-curation');
         expect(await reader.ticketBranch(ticket)).toBe('DUE001_Name');
         expect((await reader.additionalWorkspaces(B, ticket)).addresses).toHaveLength(100);
     });
@@ -189,7 +189,7 @@ describe('TicketReader', () => {
 
         const tickets = await new TicketReader(mem.fs, 20).readShelves(B);
         expect(tickets.find(t => t.number === 'DUE017')).toMatchObject({ ticketType: null, routineType: null, parent: null });
-        expect(tickets.find(t => t.number === 'DUEX03')?.ticketType).toBe('program');
+        expect(tickets.find(t => t.number === 'DUEX03')?.ticketType).toBe('initiative');
     });
 
     describe('inheritedIcon — the icon a ticket shows in «Активная Работа»', () => {
@@ -335,8 +335,8 @@ const EXAMPLE: TicketInfo[] = [
     ticket('DUE013_DuetOrientation', 'work', 'project', 'DUEX02'),
     ticket('DUE017_IntentSwitcher', 'work', 'project', null),
     ticket('DUEA01_DuetLabCuration', 'work', 'routine', null),
-    ticket('DUEX01_ShellPrototype', 'work', 'program', null),
-    ticket('DUEX02_WorkDoctrine', 'work', 'program', null),
+    ticket('DUEX01_ShellPrototype', 'work', 'initiative', null),
+    ticket('DUEX02_WorkDoctrine', 'work', 'initiative', null),
     ticket('DUE001_DuetWork_Full', 'backlog', 'project', 'DUEX02'),
     ticket('DUE003_DuetWork_Analysis', 'backlog', 'project', 'DUEX02')
 ];
@@ -371,9 +371,9 @@ describe('buildBinTree', () => {
 
     it('root order: routines, programs, Unsorted, root Backlog', () => {
         const tree = buildBinTree([
-            ticket('DUEX09_Late', 'backlog', 'program', null),
+            ticket('DUEX09_Late', 'backlog', 'initiative', null),
             ticket('DUE050_Loose', 'backlog', 'project', null),
-            ticket('DUEX01_Program', 'work', 'program', null),
+            ticket('DUEX01_Program', 'work', 'initiative', null),
             ticket('DUEA02_SecondRoutine', 'work', 'routine', null),
             ticket('DUEA01_FirstRoutine', 'work', 'routine', null)
         ], []);
@@ -390,12 +390,12 @@ describe('buildBinTree', () => {
     });
 
     it('a container from work stands in the root even when empty', () => {
-        expect(draw(buildBinTree([ticket('DUEX01_Empty', 'work', 'program', null)], []))).toEqual(['DUEX01']);
+        expect(draw(buildBinTree([ticket('DUEX01_Empty', 'work', 'initiative', null)], []))).toEqual(['DUEX01']);
     });
 
     it('a program in the backlog does not hide while one of its tickets is in work', () => {
         const tree = buildBinTree([
-            ticket('DUEX05_Parked', 'backlog', 'program', null),
+            ticket('DUEX05_Parked', 'backlog', 'initiative', null),
             ticket('DUE051_Active', 'work', 'project', 'DUEX05'),
             ticket('DUE052_Waiting', 'backlog', 'project', 'DUEX05')
         ], []);
@@ -404,7 +404,7 @@ describe('buildBinTree', () => {
 
     it('a program in the backlog with all its tickets there goes under the root Backlog, same shape', () => {
         const tree = buildBinTree([
-            ticket('DUEX05_Parked', 'backlog', 'program', null),
+            ticket('DUEX05_Parked', 'backlog', 'initiative', null),
             ticket('DUE052_Waiting', 'backlog', 'project', 'DUEX05')
         ], []);
         expect(draw(tree)).toEqual(['Backlog', '  DUEX05', '    Backlog', '      DUE052']);
@@ -412,7 +412,7 @@ describe('buildBinTree', () => {
 
     it('the container is the nearest routine or program up the parent chain', () => {
         const tree = buildBinTree([
-            ticket('DUEX01_Program', 'work', 'program', null),
+            ticket('DUEX01_Program', 'work', 'initiative', null),
             ticket('DUE010_Project', 'work', 'project', 'DUEX01'),
             ticket('DUE011_SubProject', 'work', 'project', 'DUE010'),
             ticket('DUE012_Deeper', 'backlog', 'project', 'DUE011')
@@ -422,8 +422,8 @@ describe('buildBinTree', () => {
 
     it("a container's own parent is ignored: containers always stand flat", () => {
         const tree = buildBinTree([
-            ticket('DUEX01_Outer', 'work', 'program', null),
-            ticket('DUEX02_Inner', 'work', 'program', 'DUEX01'),
+            ticket('DUEX01_Outer', 'work', 'initiative', null),
+            ticket('DUEX02_Inner', 'work', 'initiative', 'DUEX01'),
             ticket('DUE010_Task', 'work', 'project', 'DUEX02')
         ], []);
         expect(draw(tree)).toEqual(['DUEX01', 'DUEX02', '  DUE010']);
@@ -445,7 +445,7 @@ describe('buildBinTree', () => {
 
     it('empty Backlog and empty Unsorted are not shown', () => {
         const tree = buildBinTree([
-            ticket('DUEX01_Program', 'work', 'program', null),
+            ticket('DUEX01_Program', 'work', 'initiative', null),
             ticket('DUE010_Task', 'work', 'project', 'DUEX01')
         ], []);
         expect(draw(tree)).toEqual(['DUEX01', '  DUE010']);
@@ -466,7 +466,7 @@ describe('buildBinTree', () => {
 
     it('a container the order does not hold stands after the listed ones: routines, then programs, by number', () => {
         const tree = buildBinTree(
-            [...EXAMPLE, ticket('DUEA02_SecondRoutine', 'work', 'routine', null), ticket('DUEX05_Late', 'work', 'program', null)],
+            [...EXAMPLE, ticket('DUEA02_SecondRoutine', 'work', 'routine', null), ticket('DUEX05_Late', 'work', 'initiative', null)],
             ['DUEX02', 'DUE008']
         );
         expect(draw(tree).filter(l => !l.startsWith(' ')))
@@ -627,10 +627,10 @@ describe('decideBinDrop', () => {
 
         it('changes place only inside its level: the root and the root Backlog do not mix', () => {
             const shelved = buildBinTree([
-                ticket('DUEX01_Program', 'work', 'program', null),
-                ticket('DUEX02_Other', 'work', 'program', null),
-                ticket('DUEX08_Parked', 'backlog', 'program', null),
-                ticket('DUEX09_Late', 'backlog', 'program', null),
+                ticket('DUEX01_Program', 'work', 'initiative', null),
+                ticket('DUEX02_Other', 'work', 'initiative', null),
+                ticket('DUEX08_Parked', 'backlog', 'initiative', null),
+                ticket('DUEX09_Late', 'backlog', 'initiative', null),
                 ticket('DUE050_InParked', 'backlog', 'project', 'DUEX08'),
                 ticket('DUE060_Loose', 'work', 'project', null)
             ], []);

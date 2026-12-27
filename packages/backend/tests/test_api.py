@@ -292,17 +292,17 @@ class TestDeployInstructionsEndpoint:
         assert response.json()["code"] == "BAD_REQUEST"
 
     @pytest.mark.parametrize("body", [
-        {}, {"workspace_path": ""}, {"workspace_path": ["@Proj"]}, {"workspace_paths": ["@Proj"]},
+        {}, {"target": ""}, {"workspace_path": ""}, {"workspace_path": ["@Proj"]}, {"workspace_paths": ["@Proj"]},
     ])
     async def test_anything_but_one_path_returns_400(self, client: AsyncClient, body: dict) -> None:
         response = await client.post("/deploy-instructions", json=body)
         assert response.status_code == 400
-        assert response.json()["code"] == "BAD_REQUEST" and "workspace_path" in response.json()["error"]
+        assert response.json()["code"] == "BAD_REQUEST" and "target" in response.json()["error"]
 
     async def test_unknown_workspace(self, client: AsyncClient) -> None:
-        response = await client.post("/deploy-instructions", json={"workspace_path": "/outside"})
+        response = await client.post("/deploy-instructions", json={"target": "/outside"})
         assert response.status_code == 200
-        assert response.json() == {"status": "unknown", "reason": "not_a_workspace_folder"}
+        assert response.json() == {"status": "unknown", "reason": "not_a_project_folder"}
 
     async def test_deploys_resolved_workspace(
         self, client: AsyncClient, db, duet_data_builder, monkeypatch
@@ -382,7 +382,7 @@ class TestTicketsEndpoint:
         assert body["tickets"] == [{
             "number": "DUE037", "name": "Thesaurus", "shelf": "work",
             "folder": str(lab / "work" / "DUE037_Thesaurus"),
-            "owner": str(lab), "additional_workspaces": None,
+            "owner": str(lab), "additional_projects": None,
             "branch": None, "worktrees": [], "parked": {},
         }]
         assert (lab / "work" / "DUE037_Thesaurus" / "INDEX.md").is_file()
@@ -416,7 +416,7 @@ class TestTicketsEndpoint:
         assert body["tickets"] == [{
             "number": "DUE008", "name": "CoreProtocols", "shelf": "backlog",
             "folder": str(lab / "backlog" / "DUE008_CoreProtocols"),
-            "owner": str(lab), "additional_workspaces": None,
+            "owner": str(lab), "additional_projects": None,
             "branch": None, "worktrees": [], "parked": {},
         }]
 
@@ -429,14 +429,14 @@ class TestTicketsEndpoint:
         ManifestBuilder.workspace(lab / "DuetDev", "DuetDev", ticket_code="inherit")
         Scanner(db).scan()
         response = await client.post(
-            "/tickets/new_ticket", json={"name": "Desk Probe", "workspace": "DuetDev"})
+            "/tickets/new_ticket", json={"name": "Desk Probe", "project": "DuetDev"})
         body = response.json()
         assert body["is_error"] is False, body["text"]
-        assert body["tickets"][0]["additional_workspaces"] == ["@DuetDev"]
+        assert body["tickets"][0]["additional_projects"] == ["@DuetDev"]
         assert body["tickets"][0]["owner"] == str(lab)
         index = lab / "work" / "DUE037_DeskProbe" / "INDEX.md"
-        assert 'additional-workspaces:\n  - "@DuetDev"' in index.read_text(encoding="utf-8")
-        listing = await client.post("/tickets/tickets", json={"workspace": "DuetDev"})
+        assert 'additional-projects:\n  - "@DuetDev"' in index.read_text(encoding="utf-8")
+        listing = await client.post("/tickets/tickets", json={"project": "DuetDev"})
         assert listing.json()["text"].startswith(
             "### Tickets of DuetLab (DUE), inherited by DuetDev")
 
@@ -449,18 +449,18 @@ class TestTicketsEndpoint:
         Scanner(db).scan()
         index = lab / "work" / "DUE008_CoreProtocols" / "INDEX.md"
         before = index.read_bytes()
-        for bad in [{"additional_workspaces": "[]"}, {"additional_workspaces": "null"}, {"default_workspace": ""},
-                    {"default_workspace": "", "additional_workspaces": []}, {"additional_workspaces": [False]}]:
+        for bad in [{"additional_projects": "[]"}, {"additional_projects": "null"}, {"default_workspace": ""},
+                    {"default_workspace": "", "additional_projects": []}, {"additional_projects": [False]}]:
             body = (await client.post("/tickets/edit_ticket", json={"ticket": "DUE008", **bad})).json()
             assert body["is_error"] and index.read_bytes() == before
         for value in [["@Desk, East"], ["@Desk, East", "@West"], ["@West", "@Desk, East"], [], ""]:
             body = (await client.post("/tickets/edit_ticket", json={
-                "ticket": "DUE008", "additional_workspaces": value})).json()
+                "ticket": "DUE008", "additional_projects": value})).json()
             assert not body["is_error"], body["text"]
-            assert body["tickets"][0]["additional_workspaces"] == (None if value == "" else value)
-        index.write_text("---\nadditional-workspaces: null\n---\n", encoding="utf-8")
+            assert body["tickets"][0]["additional_projects"] == (None if value == "" else value)
+        index.write_text("---\nadditional-projects: null\n---\n", encoding="utf-8")
         body = (await client.post("/tickets/move_ticket", json={"ticket": "DUE008", "to": "backlog"})).json()
-        assert not body["is_error"] and body["tickets"][0]["additional_workspaces"] is None
+        assert not body["is_error"] and body["tickets"][0]["additional_projects"] is None
 
     async def test_failed_operation_is_flagged_not_an_http_error(
         self, client: AsyncClient, lab: Path

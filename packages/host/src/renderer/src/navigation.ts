@@ -41,7 +41,7 @@ export const WIZARD_STEPS: WizardStep[] = [
   { page: 'backend', label: 'Backend', dependsOn: ['duet-paths', 'python'] },
   {
     page: 'workspaces',
-    label: 'Воркспейсы',
+    label: 'Проекты',
     dependsOn: ['duet-paths', 'backend']
   },
   { page: 'agents', label: 'AI Агенты', dependsOn: ['backend'] }

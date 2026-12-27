@@ -14,7 +14,7 @@ import {
 } from '../../../src/core/workspace-index'
 
 const FIELDS = [
-  ['folder-type', 'workspace'],
+  ['folder-type', 'project'],
   ['name', 'Lab']
 ] as const
 
@@ -46,7 +46,7 @@ describe('core/workspace-index', () => {
   describe('mergeWorkspaceFrontmatter', () => {
     it('no file: frontmatter plus a heading', () => {
       expect(mergeWorkspaceFrontmatter(null, FIELDS)).toBe(
-        '---\nfolder-type: workspace\nname: Lab\n---\n\n# Lab\n'
+        '---\nfolder-type: project\nname: Lab\n---\n\n# Lab\n'
       )
     })
 
@@ -58,38 +58,38 @@ describe('core/workspace-index', () => {
     it('a nested or indented key does not count as present', () => {
       const text = '---\nmeta:\n  name: nested\n---\n'
       expect(mergeWorkspaceFrontmatter(text, FIELDS)).toBe(
-        '---\nmeta:\n  name: nested\nfolder-type: workspace\nname: Lab\n---\n'
+        '---\nmeta:\n  name: nested\nfolder-type: project\nname: Lab\n---\n'
       )
     })
 
     it('empty frontmatter block', () => {
       expect(mergeWorkspaceFrontmatter('---\n---\nBody\n', FIELDS)).toBe(
-        '---\nfolder-type: workspace\nname: Lab\n---\nBody\n'
+        '---\nfolder-type: project\nname: Lab\n---\nBody\n'
       )
     })
 
     it('closing marker at end of file without newline', () => {
       expect(mergeWorkspaceFrontmatter('---\ndescription: X\n---', FIELDS)).toBe(
-        '---\ndescription: X\nfolder-type: workspace\nname: Lab\n---'
+        '---\ndescription: X\nfolder-type: project\nname: Lab\n---'
       )
     })
 
     it('a "---" later in the body does not end a frontmatter that is not there', () => {
       const text = '# Title\n\n---\nnot: frontmatter\n---\n'
       expect(mergeWorkspaceFrontmatter(text, FIELDS)).toBe(
-        `---\nfolder-type: workspace\nname: Lab\n---\n${text}`
+        `---\nfolder-type: project\nname: Lab\n---\n${text}`
       )
     })
 
     it('no frontmatter in a CRLF file with BOM: block uses CRLF and goes after the BOM', () => {
       expect(mergeWorkspaceFrontmatter('﻿# T\r\nText\r\n', FIELDS)).toBe(
-        '﻿---\r\nfolder-type: workspace\r\nname: Lab\r\n---\r\n# T\r\nText\r\n'
+        '﻿---\r\nfolder-type: project\r\nname: Lab\r\n---\r\n# T\r\nText\r\n'
       )
     })
 
     it('empty existing file gets only the block', () => {
       expect(mergeWorkspaceFrontmatter('', FIELDS)).toBe(
-        '---\nfolder-type: workspace\nname: Lab\n---\n'
+        '---\nfolder-type: project\nname: Lab\n---\n'
       )
     })
 
@@ -106,7 +106,7 @@ describe('core/workspace-index', () => {
     afterEach(() => rmSync(dir, { recursive: true, force: true }))
 
     it('ensureWorkspaceIndex returns false and does not rewrite when nothing is missing', () => {
-      const text = '---\nfolder-type: workspace\nname: Lab\n---\n'
+      const text = '---\nfolder-type: project\nname: Lab\n---\n'
       writeFileSync(join(dir, 'INDEX.md'), text, 'utf-8')
       expect(ensureWorkspaceIndex(dir, FIELDS)).toBe(false)
       expect(readFileSync(join(dir, 'INDEX.md'), 'utf-8')).toBe(text)
@@ -117,7 +117,7 @@ describe('core/workspace-index', () => {
       mkdirSync(folder)
       createWorkspaceFiles(folder)
       expect(readFileSync(join(folder, 'INDEX.md'), 'utf-8')).toBe(
-        '---\nfolder-type: workspace\nname: Genesis\n---\n\n# Genesis\n'
+        '---\nfolder-type: project\nname: Genesis\n---\n\n# Genesis\n'
       )
       expect(JSON.parse(readFileSync(join(folder, 'context.json'), 'utf-8'))).toEqual({
         version: 4

@@ -1,6 +1,6 @@
 ---
 folder-type: ticket
-ticket-type: project
+ticket-type: task
 opened: 2026-09-10
 closed: 2026-09-29
 reopened: 2026-10-08

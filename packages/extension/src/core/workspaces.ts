@@ -59,7 +59,7 @@ export function ticketsWorkspaceOf(workspace: WorkspaceEntity, all: readonly Wor
     }
     return {
         kind: 'error',
-        message: `Воркспейс ${workspace.name} наследует тикеты (ticket-code: inherit), но ни у одного его предка нет своего ticket-code.`
+        message: `Проект ${workspace.name} наследует тикеты (ticket-code: inherit), но ни у одного его предка нет своего ticket-code.`
     };
 }
 

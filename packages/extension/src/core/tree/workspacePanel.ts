@@ -8,7 +8,7 @@ import { windowWorkspace } from '../workspaces';
  * Built from the `/workspaces` list the extension already holds — no backend
  * round trip. Three levels at most: the root workspace (the end of the parent
  * chain), the workspace of the window, and the workspaces directly under it.
- * Intermediate parents are not shown; the full tree is the «Все воркспейсы» view.
+ * Intermediate parents are not shown; the full tree is the «Все проекты» view.
  */
 
 export type WorkspaceRole = 'root' | 'current' | 'child';

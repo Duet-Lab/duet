@@ -545,7 +545,7 @@ def lab(db, duet_data_builder, monkeypatch):
     ManifestBuilder.workspace(root, "Lab", icon="🏢", ticket_code="ABC")
     ManifestBuilder.workspace(root / "Desk", "Desk", icon="🐚", ticket_code="inherit")
     tickets = {
-        "work/ABCX01_OldName": '---\nadditional-workspaces: ["@Desk"]\n---\n\n# ABCX01 — The Program: part 2\n',
+        "work/ABCX01_OldName": '---\nadditional-projects: ["@Desk"]\n---\n\n# ABCX01 — The Program: part 2\n',
         "work/ABC001_PlainThing": "---\nparent: ABCX01\n---\n\nNo heading here.\n",
         "archive/202612/ABC002_Done": "---\nicon: ✅\n---\n\n# ABC002\n",
         "backlog/ABC003_Later": "---\n---\n",
@@ -844,7 +844,7 @@ class TestRoutes:
         answer = (await local.post("/focus/folders", json={"ticket": "ABC001"})).json()
         assert answer["errors"] == []
         assert [(row["kind"], row["address"]) for row in answer["folders"]] == [
-            ("ticket", "@ABC001"), ("workspace", "@Lab"), ("workspace", "@Desk")]
+            ("ticket", "@ABC001"), ("project", "@Lab"), ("project", "@Desk")]
         assert answer["folders"][0]["path"] == str(lab["root"] / "work/ABC001_PlainThing")
         assert all(row["exists"] for row in answer["folders"])
         assert (await local.post("/focus/folders", json={"ticket": "ABC999"})).status_code == 409
@@ -990,25 +990,18 @@ class TestRoutes:
 class TestBringBack:
     @pytest.fixture
     def agent(self, lab):
-        from tests.test_agent_deploy import put
-        import json
-        ws = lab["root"] / "Helper"
-        put(ws / "INDEX.md", "---\nname: Helper\n---\n")
-        put(ws / "context.json", json.dumps({
-            "version": 4, "workspace_type": "agent", "agent": {
-                "name": "Helper", "workspace": "@Helper", "sysprompt": "@Helper/msg.md",
-                "boot-skill": {"path": "@Helper/task.md", "modules": []}}}))
-        put(ws / "msg.md", "---\nname: Helper\n---\nversion one\n")
-        put(ws / "task.md", "---\nname: task\ndescription: boot\n---\nBoot\n")
-        Scanner(lab["service"].db).scan()
-        lab["service"].deploy_instructions("@Helper", "ABC001")
+        bundle = lab["root"] / "instructions" / "helper"
+        agent_file = bundle / "agents" / "Helper.md"
+        agent_file.parent.mkdir(parents=True, exist_ok=True)
+        agent_file.write_text("---\nname: Helper\nicon: 🤖\ndescription: Helper\n---\nversion one\n", encoding="utf-8")
+        lab["service"].deploy_instructions("Helper", "ABC001")
         lab["store"].place("ABC001", "basket")
-        return ws, lab["store"].folder("ABC001") / "Helper/.codex/duet-instructions.md"
+        return agent_file, lab["store"].folder("ABC001") / "Helper/.codex/duet-instructions.md"
 
     def test_agents_are_current_before_the_tab_is_on_the_bar(self, lab, agent, monkeypatch):
-        ws, prompt = agent
-        (ws / "msg.md").write_text("---\nname: Helper\n---\nversion two\n", encoding="utf-8")
-        lab["service"].deploy_instructions("@Helper")
+        agent_file, prompt = agent
+        agent_file.write_text("---\nname: Helper\nicon: 🤖\ndescription: Helper\n---\nversion two\n", encoding="utf-8")
+        lab["service"].deploy_instructions("Helper")
         assert "version one" in prompt.read_text(encoding="utf-8"), "the Basket is skipped"
         seen = []
         real = TabStore.show
@@ -1017,70 +1010,71 @@ class TestBringBack:
         assert "version two" in seen[0] and lab["store"].layout().active[-1] == "ABC001"
 
     def test_the_page_is_the_one_sent_while_the_agents_were_deployed(self, lab, agent, monkeypatch):
-        service, real = get_tabs_service(), OrientationService._deploy_to
+        service, real = get_tabs_service(), OrientationService._deploy_agent_to
         service.save_page("ABC001", {"thread": "thr_old"})
 
         def deploy(self, *args, **kwargs):
             service.save_page("ABC001", {"thread": "thr_new"})
             return real(self, *args, **kwargs)
-        monkeypatch.setattr(OrientationService, "_deploy_to", deploy)
+        monkeypatch.setattr(OrientationService, "_deploy_agent_to", deploy)
         tab = service.open_ticket(existing="ABC001")["tab"]
         assert tab["place"] == "active" and tab["page"] == {"thread": "thr_new"}
         wait_until(lambda: service._pages.pending("ABC001") is None)
 
     def test_a_broken_agent_does_not_hold_the_tab_back(self, lab, agent):
-        ws, prompt = agent
-        (ws / "msg.md").write_text("---\nname: Helper\n---\n{{#open}} never closed\n", encoding="utf-8")
+        agent_file, _ = agent
+        agent_file.write_text("---\nname: Helper\nicon: 🤖\ndescription: Helper\n---\n{{#open}} never closed\n", encoding="utf-8")
         errors = get_tabs_service().bring_back("ABC001")
         assert len(errors) == 1 and "Mustache" in errors[0]
         assert "ABC001" in lab["store"].layout().active
 
-    def test_an_unreadable_manifest_does_not_hold_the_tab_back(self, lab, agent):
-        ws, prompt = agent
-        (ws / "context.json").write_bytes(b"\xff")
+    def test_an_unreadable_agent_file_does_not_hold_the_tab_back(self, lab, agent):
+        agent_file, _ = agent
+        agent_file.write_bytes(b"\xff")
         errors = get_tabs_service().bring_back("ABC001")
         assert len(errors) == 1 and "Helper" in errors[0], "the reason names the agent"
         assert "ABC001" in lab["store"].layout().active
 
     def test_a_deploy_of_every_tab_does_not_miss_a_first_install(self, lab, agent, monkeypatch):
         """The agent has no folder in the tab until it has built, but its deploy already runs."""
-        ws, _ = agent
+        agent_file, _ = agent
         prompt = lab["store"].folder("ABC002") / "Helper/.codex/duet-instructions.md"
-        real, built, release = deploy_module.build_agent, threading.Event(), threading.Event()
+        base_prompt = lab["service"].agents_root / "Helper/.codex/duet-instructions.md"
+        real, built, release = deploy_module.build_agent_bundle, threading.Event(), threading.Event()
 
-        def held(*args):
-            result = real(*args)
+        def held(*args, **kwargs):
+            result = real(*args, **kwargs)
             if not built.is_set():
                 built.set()
                 assert release.wait(10)
             return result
-        monkeypatch.setattr(deploy_module, "build_agent", held)
-        first = threading.Thread(target=lab["service"].deploy_instructions, args=("@Helper", "ABC002"))
+        monkeypatch.setattr(deploy_module, "build_agent_bundle", held)
+        first = threading.Thread(target=lab["service"].deploy_instructions, args=("Helper", "ABC002"))
         first.start()
         assert built.wait(10) and not prompt.exists()
-        (ws / "msg.md").write_text("---\nname: Helper\n---\nversion two\n", encoding="utf-8")
-        general = threading.Thread(target=lab["service"].deploy_instructions, args=("@Helper",))
+        agent_file.write_text("---\nname: Helper\nicon: 🤖\ndescription: Helper\n---\nversion two\n", encoding="utf-8")
+        general = threading.Thread(target=lab["service"].deploy_instructions, args=("Helper",))
         general.start()
-        wait_until(lambda: "version two" in (ws / ".codex/duet-instructions.md").read_text(encoding="utf-8")
-                   if (ws / ".codex/duet-instructions.md").exists() else False)
+        wait_until(lambda: "version two" in base_prompt.read_text(encoding="utf-8")
+                   if base_prompt.exists() else False)
         release.set()
         first.join(10), general.join(10)
         assert "version two" in prompt.read_text(encoding="utf-8")
 
     def test_a_slow_tab_does_not_hold_up_the_others(self, lab, agent, monkeypatch):
-        ws, _ = agent
+        agent_file, _ = agent
         for number in ("ABC002", "ABCX01"):
-            lab["service"].deploy_instructions("@Helper", number)
-        (ws / "msg.md").write_text("---\nname: Helper\n---\nversion two\n", encoding="utf-8")
+            lab["service"].deploy_instructions("Helper", number)
+        agent_file.write_text("---\nname: Helper\nicon: 🤖\ndescription: Helper\n---\nversion two\n", encoding="utf-8")
         prompts = {n: lab["store"].folder(n) / "Helper/.codex/duet-instructions.md" for n in ("ABC002", "ABCX01")}
-        real, release = OrientationService._deploy_to, threading.Event()
+        real, release = OrientationService._deploy_agent_to, threading.Event()
 
-        def slow(self, folder, target=None, ticket=None, agent=None):
+        def slow(self, agent_name, target, ticket=None):
             if ticket == "ABC002":
                 assert release.wait(10)
-            return real(self, folder, target, ticket, agent)
-        monkeypatch.setattr(OrientationService, "_deploy_to", slow)
-        worker = threading.Thread(target=lab["service"].deploy_instructions, args=("@Helper",))
+            return real(self, agent_name, target, ticket)
+        monkeypatch.setattr(OrientationService, "_deploy_agent_to", slow)
+        worker = threading.Thread(target=lab["service"].deploy_instructions, args=("Helper",))
         worker.start()
         try:
             wait_until(lambda: "version two" in prompts["ABCX01"].read_text(encoding="utf-8"))
@@ -1091,9 +1085,9 @@ class TestBringBack:
         assert "version two" in prompts["ABC002"].read_text(encoding="utf-8")
 
     def test_a_busy_tab_does_not_hold_up_the_others(self, lab, agent, monkeypatch):
-        ws, prompt = agent
-        lab["service"].deploy_instructions("@Helper", "ABC002")
-        (ws / "msg.md").write_text("---\nname: Helper\n---\nversion two\n", encoding="utf-8")
+        agent_file, _ = agent
+        lab["service"].deploy_instructions("Helper", "ABC002")
+        agent_file.write_text("---\nname: Helper\nicon: 🤖\ndescription: Helper\n---\nversion two\n", encoding="utf-8")
         monkeypatch.setattr(locks_module, "LOCK_TIMEOUT_SECONDS", 0.1)
         held, release = threading.Event(), threading.Event()
 
@@ -1106,7 +1100,7 @@ class TestBringBack:
         held.wait(5)
         try:
             with pytest.raises(AgentInstallError, match="ABC001.*still running"):
-                lab["service"].deploy_instructions("@Helper")
+                lab["service"].deploy_instructions("Helper")
         finally:
             release.set()
             holder.join()
@@ -1125,36 +1119,36 @@ class TestBringBack:
         holder.start()
         held.wait(5)
         try:
-            assert lab["service"].deploy_instructions("@Helper")["status"] == "ok"
+            assert lab["service"].deploy_instructions("Helper")["status"] == "ok"
             assert get_tabs_service().bring_back("ABC002") == []
         finally:
             release.set()
             holder.join()
         assert not (lab["store"].folder("ABC002") / "Helper").exists()
 
-    def test_a_workspace_that_stopped_being_the_agent_is_not_deployed_into_a_tab(self, lab, agent, monkeypatch):
-        ws, _ = agent
+    def test_an_agent_removed_during_deploy_is_not_deployed_into_a_tab(self, lab, agent, monkeypatch):
+        agent_file, _ = agent
         real = OrientationService._agent_folder
 
         def swap(store, ticket, name):
-            (ws / "context.json").write_text('{"version": 4}', encoding="utf-8")
+            agent_file.unlink()
             return real(store, ticket, name)
         monkeypatch.setattr(OrientationService, "_agent_folder", staticmethod(swap))
-        with pytest.raises(AgentDeployError, match="no longer holds this agent"):
-            lab["service"].deploy_instructions("@Helper", "ABC002")
+        with pytest.raises(AgentDeployError, match="unknown Duet agent 'Helper'"):
+            lab["service"].deploy_instructions("Helper", "ABC002")
         assert not (lab["store"].folder("ABC002") / "Helper").exists()
 
     def test_a_deploy_of_every_tab_does_not_miss_one_on_its_way_back(self, lab, agent):
         """The general deploy waits for the tab and then finds it on the bar."""
-        ws, prompt = agent
+        agent_file, prompt = agent
         done = threading.Event()
 
         def general():
-            lab["service"].deploy_instructions("@Helper")
+            lab["service"].deploy_instructions("Helper")
             done.set()
 
         with deploy_lock("ABC001"):
-            (ws / "msg.md").write_text("---\nname: Helper\n---\nversion two\n", encoding="utf-8")
+            agent_file.write_text("---\nname: Helper\nicon: 🤖\ndescription: Helper\n---\nversion two\n", encoding="utf-8")
             worker = threading.Thread(target=general)
             worker.start()
             assert not done.wait(0.5), "it waits for this tab"

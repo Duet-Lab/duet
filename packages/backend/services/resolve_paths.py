@@ -61,7 +61,7 @@ STATE_BY_DIR = {"work": "active", "backlog": "waiting", "archive": "closed"}
 MAX_GROUPING_DEPTH = 3
 
 # Ticket type by the leading letter of the number.
-TICKET_TYPE_BY_LETTER = {"": "Project", "X": "Program", "A": "Routine"}
+TICKET_TYPE_BY_LETTER = {"": "Task", "X": "Initiative", "A": "Routine"}
 UNKNOWN_TICKET_TYPE = "Ticket"
 # The same words the `tickets` tool uses for a ticket's state; a closed ticket
 # also gets its archive month here when the folder shows one.
@@ -73,12 +73,12 @@ MONTHS = ("January", "February", "March", "April", "May", "June", "July", "Augus
 # Messages follow the ticket tools: lowercase, what is wrong, then what to do.
 # `render_markdown` puts `Error:` in front.
 _FORM_REFUSALS = {
-    "not_alpha_path": "not an alpha path. An alpha path starts with `@` and a workspace "
+    "not_alpha_path": "not an alpha path. An alpha path starts with `@` and a project "
                       "name, a repo, a ticket number, or `DuetData`, e.g. "
                       "`@DuetLab/INDEX.md`, `@Duet.git/README.md`, `@DUE009`, or "
                       "`@DuetData/repos`.",
     "dot_segment": "an alpha path can't contain `.` or `..` segments. Write the full "
-                   "path from the workspace, repo, ticket, or `@DuetData`.",
+                   "path from the project, repo, ticket, or `@DuetData`.",
 }
 
 
@@ -314,7 +314,7 @@ class _Resolver:
         if len(owners) > 1:
             names = ", ".join(w.name for w in owners)
             return _fail(res, "ticket_code_conflict",
-                         f"ticket code {code} is declared by multiple workspaces: "
+                         f"ticket code {code} is declared by multiple projects: "
                          f"{names}. Remove it from all but one.")
 
         if not owners:
@@ -355,18 +355,18 @@ class _Resolver:
     def _unregistered_code(self, res: Resolution, number: str, code: str) -> Resolution:
         hits = [(w, found) for w in self.workspaces
                 if (found := find_ticket_folders(Path(w.folder), number))]
-        head = f"no workspace has ticket code {code}."
+        head = f"no project has ticket code {code}."
 
         if not hits:
             return _fail(res, "ticket_code_unregistered",
-                         f"{head} No workspace has a ticket folder {number}_* either "
+                         f"{head} No project has a ticket folder {number}_* either "
                          f"(checked work, backlog, and archive).")
 
         if len(hits) > 1:
             lines = ", ".join(f"{w.name} (`{found[0][0]}`)" for w, found in hits)
             return _fail(res, "ticket_code_unregistered",
-                         f"{head} A folder {number}_* exists in several workspaces: "
-                         f"{lines}. Only one workspace can own a code: ask the user "
+                         f"{head} A folder {number}_* exists in several projects: "
+                         f"{lines}. Only one project can own a code: ask the user "
                          f"which one.")
 
         workspace, found = hits[0]
@@ -423,13 +423,27 @@ class _Resolver:
                 candidates += [e.name for e in entries if e.is_dir()]
         lowered = head.casefold()
         close = sorted({normalize_path(n) for n in candidates if normalize_path(n).casefold() == lowered})
-        message = (f"`@{head}` is not `@{DATA_HEAD}`, a workspace, a repo, or a ticket "
-                   f"number. A workspace "
+        message = (f"`@{head}` is not `@{DATA_HEAD}`, a project, a repo, or a ticket "
+                   f"number. A project "
                    f"name must match the name Duet registers exactly; a ticket number is "
                    f"the 3-letter ticket code followed by 3 characters, e.g. DUE009 "
                    f"or DUEX01.")
         if close:
             message += " Did you mean " + ", ".join(f"`@{n}`" for n in close) + "?"
+        else:
+            from services.agent_build import discover_agents
+            agents = discover_agents(self.workspace_folders, strict=False)
+            matched_agent = next(
+                (spec for spec in agents.values() if normalize_path(spec.name).casefold() == lowered),
+                None,
+            )
+            if matched_agent is not None:
+                message += (
+                    f" Hint: `{matched_agent.name}` is a Duet agent, not a project folder. "
+                    f"Its instruction bundle is `{matched_agent.bundle_ref}` and its prompt source is "
+                    f"`{matched_agent.prompt_ref}` (agent `INDEX.md` was retired into the agent prompt "
+                    f"and project `INDEX.md`; use `project_tree` to list projects)."
+                )
         return message
 
 
@@ -519,13 +533,13 @@ def _fail(res: Resolution, code: str, message: str) -> Resolution:
 
 
 def describe_ticket(ticket: TicketInfo) -> str:
-    """`Project DUE002, closed (archived September 2026). Owner workspace: DuetLab.`"""
+    """`Task DUE002, closed (archived September 2026). Owner project: DuetLab.`"""
     word = TICKET_TYPE_BY_LETTER.get(ticket.letter, UNKNOWN_TICKET_TYPE)
     state = STATE_LABELS[ticket.state]
     if ticket.state == "closed" and ticket.archive_month:
         year, month = ticket.archive_month
         state = f"closed (archived {MONTHS[month - 1]} {year})"
-    return f"{word} {ticket.number}, {state}. Owner workspace: {ticket.owner}."
+    return f"{word} {ticket.number}, {state}. Owner project: {ticket.owner}."
 
 
 def render_markdown(results: list[Resolution]) -> str:

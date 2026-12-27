@@ -28,9 +28,9 @@ export interface TicketRecord {
     shelf: string;
     /** Absolute path of the ticket folder. */
     folder: string;
-    /** The ticket's own `additional-workspaces`; null when it has none. */
+    /** The ticket's own `additional-projects`; null when it has none. */
     // eslint-disable-next-line @typescript-eslint/naming-convention
-    additional_workspaces?: string[] | null;
+    additional_projects?: string[] | null;
     /** Absolute path of the workspace that owns the ticket. */
     owner?: string;
     /** The ticket's branch, `git-branch-name`; null without one. */
@@ -98,8 +98,8 @@ export function ticketNameLength(typed: string): number {
 export class ServerTicketService implements TicketService {
     constructor(private readonly backend: TicketBackend) {}
 
-    async create(workspace: string, name: string): Promise<NewTicket> {
-        const made = await this.run('new_ticket', { name, workspace });
+    async create(project: string, name: string): Promise<NewTicket> {
+        const made = await this.run('new_ticket', { name, project });
         const shelf: Shelf = made.shelf === 'backlog' ? 'backlog' : 'work';
         return { number: made.number, shelf, folder: path.basename(made.folder), path: made.folder };
     }

@@ -89,6 +89,6 @@ export async function copyAtPath(resource?: vscode.Uri, resources?: vscode.Uri[]
     if (skipped.length > 0) {
         const sample = skipped[0].fsPath;
         const more = skipped.length > 1 ? ` (+${skipped.length - 1})` : '';
-        vscode.window.showWarningMessage(`Файл вне воркспейса: ${sample}${more}`);
+        vscode.window.showWarningMessage(`Файл вне папок Duet: ${sample}${more}`);
     }
 }

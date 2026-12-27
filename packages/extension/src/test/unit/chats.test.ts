@@ -699,8 +699,8 @@ describe('the agent tiles of the Claude card (DUE069, Р9)', () => {
         expect(nodes.some(node => node.dataset.focus === 'agent-log')).toBe(false);
     });
     it.each([
-        [{ text: 'Окно не открыто на воркспейсе Duet', warning: false }, 'agent-empty'],
-        [{ text: 'В воркспейсе нет агентов', warning: false }, 'agent-empty'],
+        [{ text: 'Окно не открыто на проекте Duet', warning: false }, 'agent-empty'],
+        [{ text: 'В проекте нет агентов', warning: false }, 'agent-empty'],
         [{ text: 'Обёртка Duet не установлена — разверните бэкенд в Duet Host', warning: true }, 'agent-empty attention']
     ])('an empty state is one line instead of the tiles, and the plain chat stays: %o', (empty, cls) => {
         const { nodes } = renderChooserFixture({ ...base, agents: card({ empty, tiles: [] }) });

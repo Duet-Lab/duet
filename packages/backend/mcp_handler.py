@@ -21,7 +21,7 @@ from config import get_duet_data_path, get_version
 from services.agent_templates import AgentDeployError
 from services.entities import EntitiesService
 from services.resolve_paths import render_markdown
-from services.tickets import TicketError, check_arguments, check_workspace_argument
+from services.tickets import TicketError, check_arguments, check_project_argument
 from services.tickets.model import TicketStorageError
 from services.orientation import OrientationService
 from services.tabs.service import TabsService
@@ -270,7 +270,7 @@ def turn_report(report: str) -> str:
 def resolve_paths(paths: list[str]) -> str:
     """Resolve alpha paths to absolute paths. Pass all addresses in one call.
 
-    An alpha path is `@<workspace>/...`, `@<repo>.git/...`, `@<ticket>/...`
+    An alpha path is `@<project>/...`, `@<repo>.git/...`, `@<ticket>/...`
     (`@DUE009`, `@DUEX01/notes.md`) or `@DuetData/...`, the Duet data folder:
     a ticket resolves wherever its folder now lies, in work, backlog or archive.
 
@@ -278,7 +278,7 @@ def resolve_paths(paths: list[str]) -> str:
         paths: Alpha paths, e.g. ["@DUE009/INDEX.md", "@DuetLab/INDEX.md"].
 
     Returns Markdown, one `### <path>` section per address: the absolute path;
-    for a ticket, its type, number, state and owner workspace; for a missing file, the path anyway and
+    for a ticket, its type, number, state and owner project; for a missing file, the path anyway and
     the nearest existing folder. An address that does not resolve gets a line
     starting with `Error:` that says why and what to do; the other addresses
     in the call still resolve.
@@ -347,47 +347,47 @@ TicketNumbers = str | Annotated[list[str], Field(min_length=1)]
 @mcp.tool(structured_output=False,
           annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False))
 async def tickets(
-    workspace: Annotated[str, Field(
-        description='Workspace name, e.g. "DuetLab". A workspace with `ticket-code: '
+    project: Annotated[str, Field(
+        description='Project name, e.g. "DuetLab". A project with `ticket-code: '
                     'inherit` (e.g. "DuetDev") answers with the tickets it inherits, and '
                     "the answer says so.")] = "",
-    code: Annotated[str, Field(description='Ticket code of the owner workspace, e.g. "DUE".')] = "",
+    code: Annotated[str, Field(description='Ticket code of the owner project, e.g. "DUE".')] = "",
     number: Annotated[TicketNumbers, Field(
         description='Look up one ticket ("DUE028") or several (["DUE028", "DUEX03"]). '
                     "Can't be combined with `parent` or `shelf`.")] = "",
     parent: Annotated[str, Field(
-        description='List the tickets under this program or routine, e.g. "DUEX02". '
-                    'Use "unsorted" for projects with no parent. Combines with '
+        description='List the tickets under this initiative or routine, e.g. "DUEX02". '
+                    'Use "unsorted" for tasks with no parent. Combines with '
                     "`shelf`.")] = "",
     shelf: Annotated[str, Field(
         description="List only the tickets on this shelf. Combines with `parent`.",
         json_schema_extra=_one_of("", "work", "backlog", "archive"))] = "",
 ) -> str:
-    """List a workspace's tickets. Use this instead of browsing ticket folders.
+    """List a project's tickets. Use this instead of browsing ticket folders.
 
-    Pass the workspace you work in as `workspace`, or a ticket code as `code`.
-    A workspace with its own `ticket-code` lists its own tickets. A workspace
-    with `ticket-code: inherit` lists the tickets of the nearest workspace
+    Pass the project you work in as `project`, or a ticket code as `code`.
+    A project with its own `ticket-code` lists its own tickets. A project
+    with `ticket-code: inherit` lists the tickets of the nearest project
     above it that has a code, and the first line says so, e.g.
     `Tickets of DuetLab (DUE), inherited by DuetDev`.
 
     Three ways to call it:
 
-    1. Overview: `tickets(workspace="DuetLab")` or `tickets(code="DUE")`. One
-       section per program or routine that is in work or has a ticket in
+    1. Overview: `tickets(project="DuetLab")` or `tickets(code="DUE")`. One
+       section per initiative or routine that is in work or has a ticket in
        work. Each section shows the description, a `Tickets:` line counting
-       the group's tickets on every shelf (not counting the program or
+       the group's tickets on every shelf (not counting the initiative or
        routine itself), and every work and backlog ticket as
-       `NUMBER Name "description"`. Projects with no parent are under
-       `Unsorted`. A program that is itself in the backlog is shown with
+       `NUMBER Name "description"`. Tasks with no parent are under
+       `Unsorted`. An initiative that is itself in the backlog is shown with
        counts only. The archive is summarized by counts.
     2. Filtered list: `shelf`, `parent`, or both. `shelf` lists every ticket
        on that shelf, grouped by parent; unlike the overview, `shelf="work"`
        leaves backlog tickets out. `parent` lists a group's tickets on every
        shelf. Together they list that group's tickets on that shelf.
     3. Lookup: `number`. Shows where a ticket is, its stable `@NUMBER`
-       address, its owner workspace, and its frontmatter, including
-       its additional workspaces. For a program
+       address, its owner project, and its frontmatter, including
+       its additional projects. For an initiative
        or routine it also lists every ticket under it, so no second call is
        needed.
 
@@ -403,7 +403,7 @@ async def tickets(
         `Error:` section, and the first line says how many resolved. The
         call fails as a whole only if no number resolves.
     """
-    return await _ticket_tool("tickets", workspace=workspace, code=code, number=number,
+    return await _ticket_tool("tickets", project=project, code=code, number=number,
                               parent=parent, shelf=shelf)
 
 
@@ -417,35 +417,35 @@ async def new_ticket(
                     "name, so keep it short. Converted to a PascalCase folder name "
                     "(`UiResearch`): only letters and digits are kept, and each word is "
                     'capitalized. "" creates a ticket with just its number.')],
-    workspace: Annotated[str | None, Field(
-        description='The workspace you work in, e.g. "DuetDev". The ticket goes to its '
-                    "tickets workspace: itself, or for `ticket-code: inherit` the "
-                    "workspace it inherits tickets from. An alternative to `code`.")] = None,
+    project: Annotated[str | None, Field(
+        description='The project you work in, e.g. "DuetDev". The ticket goes to its '
+                    "tickets project: itself, or for `ticket-code: inherit` the "
+                    "project it inherits tickets from. An alternative to `code`.")] = None,
     code: Annotated[str | None, Field(
-        description='Ticket code of the owner workspace, e.g. "DUE". Required when there '
-                    "is no `parent`, unless `workspace` is given.")] = None,
+        description='Ticket code of the owner project, e.g. "DUE". Required when there '
+                    "is no `parent`, unless `project` is given.")] = None,
     ticket_type: Annotated[str, Field(
-        description="A project completes with its deliverable, a program ends when "
+        description="A task completes with its deliverable, an initiative ends when "
                     "its goal is reached, a routine is standing work that never "
-                    "completes. Only a project can have a parent.",
-        json_schema_extra=_one_of("project", "program", "routine"))] = "project",
+                    "completes. Only a task can have a parent.",
+        json_schema_extra=_one_of("task", "initiative", "routine"))] = "task",
     parent: Annotated[str | None, Field(
-        description='The program or routine this ticket belongs to, e.g. "DUEX02". It '
-                    "must be open (in work or backlog). The owner workspace is the "
+        description='The initiative or routine this ticket belongs to, e.g. "DUEX02". It '
+                    "must be open (in work or backlog). The owner project is the "
                     "parent's.")] = None,
     shelf: Annotated[str, Field(
         description="Where to create the ticket.",
         json_schema_extra=_one_of("work", "backlog"))] = "work",
     description: Annotated[str | None, Field(
         description="What the ticket is for, shown next to its name in `tickets`, e.g. "
-                    '"Single entry point for workspaces". The fewest words that carry '
+                    '"Single entry point for projects". The fewest words that carry '
                     "it: 3 when they do, 4 or 5 when they say it better; 6 or 7 pass "
                     "with a warning, 8 or more are rejected. It must add meaning to the "
                     "name, not repeat it. Not a sentence and not a summary of the work: "
                     "that belongs in INDEX.md. No trailing period.")] = None,
     icon: Annotated[str | None, Field(description="An emoji for the ticket.")] = None,
-    additional_workspaces: Annotated[list[str] | Literal[""] | None, Field(
-        description='Workspaces the work involves besides the owner, in reading order, e.g. ["@Desk"]. '
+    additional_projects: Annotated[list[str] | Literal[""] | None, Field(
+        description='Projects the work involves besides the owner, in reading order, e.g. ["@Desk"]. '
                     '[] stops inheritance. Pass "" for no field. Omit to inherit from the parent or, '
                     'without one, use the requesting desk.')] = None,
 ) -> str:
@@ -456,9 +456,9 @@ async def new_ticket(
     `INDEX.md` already contains the frontmatter and a title heading; add
     your content below them.
 
-    The ticket lives in its owner workspace: the one `code` or `parent`
-    names, or the tickets workspace of `workspace`. Its window opens there.
-    `additional_workspaces` adds context: sessions also read their entry
+    The ticket lives in its owner project: the one `code` or `parent`
+    names, or the tickets project of `project`. Its window opens there.
+    `additional_projects` adds context: sessions also read their entry
     files. Children inherit the parent’s list unless given one of their own.
 
     Not idempotent: every successful call creates a new ticket with a new
@@ -468,7 +468,7 @@ async def new_ticket(
     Example: `new_ticket(name="Thesaurus", parent="DUEX02")`.
 
     Not covered: changing a ticket's type, moving it to another owner
-    workspace, merging tickets, and deleting them. Ask the user how to proceed.
+    project, merging tickets, and deleting them. Ask the user how to proceed.
 
     Returns:
         Markdown with the new number, the folder path, the stable `@NUMBER`
@@ -477,10 +477,10 @@ async def new_ticket(
         message says otherwise.
     """
     arguments = dict(
-        name=name, workspace=workspace or "", code=code or "", ticket_type=ticket_type,
+        name=name, project=project or "", code=code or "", ticket_type=ticket_type,
         parent=parent or "", shelf=shelf, description=description or "", icon=icon or "")
-    if additional_workspaces is not None:
-        arguments["additional_workspaces"] = additional_workspaces
+    if additional_projects is not None:
+        arguments["additional_projects"] = additional_projects
     return await _ticket_tool("new_ticket", **arguments)
 
 
@@ -511,7 +511,7 @@ async def move_ticket(
     date to `reopened`. Dates accumulate; nothing is overwritten. Moves
     between work and backlog don't record a date.
 
-    Only the named ticket moves. Moving a program or routine doesn't move
+    Only the named ticket moves. Moving an initiative or routine doesn't move
     the tickets under it, and one can't be closed while any ticket under it
     is still in work or backlog: close those first.
 
@@ -527,7 +527,7 @@ async def move_ticket(
     Safe to retry: moving a ticket to the shelf it's already on succeeds
     with "No changes" and records no date.
 
-    Not covered: moving a ticket to another owner workspace. Ask the user how
+    Not covered: moving a ticket to another owner project. Ask the user how
     to proceed.
 
     Returns:
@@ -555,7 +555,7 @@ async def edit_ticket(
                     "`renamed-from` and the date in `renamed`. "
                     "Can't be empty.")] = None,
     parent: Annotated[str | None, Field(
-        description='The new parent, an open program or routine, e.g. "DUEX02". '
+        description='The new parent, an open initiative or routine, e.g. "DUEX02". '
                     'Pass "" to remove the parent.')] = None,
     icon: Annotated[str | None, Field(
         description='An emoji. Pass "" to remove it.')] = None,
@@ -566,15 +566,15 @@ async def edit_ticket(
                     "must add meaning to the name, not repeat it; no trailing period. "
                     'Pass "" to remove it.')] = None,
     routine_type: Annotated[str | None, Field(
-        description='The class of a routine, e.g. "workspace-curation": lowercase words '
+        description='The class of a routine, e.g. "project-curation": lowercase words '
                     "joined by hyphens that name the activity and its subject. Only a "
                     'routine has one. Pass "" to remove it.')] = None,
-    additional_workspaces: Annotated[list[str] | Literal[""] | None, Field(
-        description='Workspaces the work involves besides the owner, in reading order, e.g. ["@Desk"]. '
+    additional_projects: Annotated[list[str] | Literal[""] | None, Field(
+        description='Projects the work involves besides the owner, in reading order, e.g. ["@Desk"]. '
                     '[] stops inheritance. Pass "" for no field. Omit or pass null to leave the '
                     'field unchanged.')] = None,
 ) -> str:
-    """Change a ticket's name, parent, icon, description, routine type, or additional workspaces.
+    """Change a ticket's name, parent, icon, description, routine type, or additional projects.
 
     Always use this to rename a ticket or edit the frontmatter of its
     `INDEX.md`. Renaming changes the name everywhere it is the ticket's name:
@@ -603,7 +603,7 @@ async def edit_ticket(
     return await _ticket_tool("edit_ticket", ticket=ticket, name=name, parent=parent,
                               icon=icon, description=description,
                               routine_type=routine_type,
-                              additional_workspaces=additional_workspaces)
+                              additional_projects=additional_projects)
 
 
 @mcp.tool(structured_output=False,
@@ -612,7 +612,7 @@ async def edit_ticket(
 async def add_worktree(
     ticket: Annotated[str, Field(description='The ticket number, e.g. "DUE028".')],
     repo: Annotated[str, Field(
-        description='The repo alias as the workspace declares it in `git_repos`, e.g. '
+        description='The repo alias as the project declares it in `git_repos`, e.g. '
                     '"Duet". One call, one repo.')],
     branch: Annotated[str, Field(
         description="The branch name: the full ticket number, an underscore, and a short "
@@ -706,8 +706,8 @@ def _reject_unknown_arguments(names: tuple[str, ...]) -> None:
             try:
                 if unknown:
                     check_arguments(_name, unknown)
-                if _name in ("edit_ticket", "new_ticket") and "additional_workspaces" in arguments:
-                    check_workspace_argument(arguments["additional_workspaces"])
+                if _name in ("edit_ticket", "new_ticket") and "additional_projects" in arguments:
+                    check_project_argument(arguments["additional_projects"])
                 return await _validate_and_call(fn, fn_is_async, arguments, direct)
             except TicketError as error:
                 return _error_result(f"Error: {error}")
@@ -739,18 +739,18 @@ async def orientation(
                     "The answer returns it as sent.")] = None,
     ticket: Annotated[str | None, Field(
         description='Optional. A ticket number, e.g. "DUE054": the answer adds where the '
-                    "ticket is, its additional workspaces, its branch, and the paths of its "
+                    "ticket is, its additional projects, its branch, and the paths of its "
                     "worktrees. Without it, the window's ticket is used.")] = None,
 ) -> str | CallToolResult:
     """Orient a session in the window it was opened in. Call once, before any work.
 
-    An agent whose instructions already end with an "Intent Tab" section doesn't
+    An agent whose instructions already end with a "Workspace" section doesn't
     need this call: that section is its orientation.
 
     Args:
         path: Absolute path of the window's first folder, the session's
-            working directory. It is a Duet workspace only when it is a
-            workspace folder itself; a folder inside one is answered as a
+            working directory. It is a Duet project only when it is a
+            project folder itself; a folder inside one is answered as a
             folder outside Duet.
         additional_folders: The window's other folders, in order, as absolute
             paths. The first ticket folder among them is the window's ticket
@@ -760,21 +760,21 @@ async def orientation(
         interpretation: Optional; the session's own text, returned as sent.
         ticket: Optional; a ticket number. Wins over the window's ticket, and
             the answer says so in one line when they differ. Adds the
-            ticket's state, folder, additional workspaces, branch, and worktree
+            ticket's state, folder, additional projects, branch, and worktree
             paths after the plain answer. Repo addresses like `@Duet.git`
             always mean the main clone, never a worktree.
 
-    Any workspace may work on any ticket, including a ticket of another
-    owner. A first folder that is no workspace folder (a repo, a ticket's
+    Any project may work on any ticket, including a ticket of another
+    owner. A first folder that is no project folder (a repo, a ticket's
     worktree, outside Duet) has no ticket of work: the answer says in one
     line where the ticket is worked on instead.
 
     Returns Markdown: the user's name, then the folders to know with their
-    roles — the root workspace, for a desk (`ticket-code: inherit`) its tickets
-    workspace, where the tickets it works on live, the active workspace, and
+    roles — the meta root project, the root project, for a desk (`ticket-code: inherit`) its tickets
+    project, where the tickets it works on live, the active project, and
     the owner of a ticket of another owner — and the repos; the
     ticket code; and the entry points to read first, in that order. A meta
-    root workspace also gets the folders of the other root workspaces. When
+    root project also gets the folders of the other root projects. When
     `interpretation` is sent, the answer ends with it, and with more when the
     system prompt calls for that.
     """
@@ -786,67 +786,63 @@ async def orientation(
         with anyio.fail_after(_READ_TIMEOUT_SECONDS):
             return await anyio.to_thread.run_sync(work, abandon_on_cancel=True)
     except TimeoutError:
-        return _error_result("Error: orientation timed out while reading the workspace data.")
+        return _error_result("Error: orientation timed out while reading the project data.")
     except TicketStorageError:
         return _error_result("Error: could not lock or read the ticket shelves.")
 
 
 @mcp.tool()
-def workspace_tree() -> list[dict]:
-    """Discover registered workspaces across all root workspaces.
+def project_tree() -> list[dict]:
+    """Discover registered projects across all root project folders.
 
-    Use this to find a workspace by name or explore the workspace tree,
+    Use this to find a project by name or explore the project tree,
     rather than searching the filesystem. Folders without their own
-    context.json are described in workspace entry points, not in this
+    context.json are described in project entry points, not in this
     registry. Use resolve_paths for a known alpha path.
 
-    Returns a flat list linked by id and parent_id, with root workspaces in
-    configured order and other workspaces alphabetically by name. Records
+    Returns a flat list linked by id and parent_id, with root projects in
+    configured order and other projects alphabetically by name. Records
     include name, icon, absolute_path, description, meta, git_repos,
     reference_repos, and ticket_code (a code, "inherit", or null); repository
     declarations are fields, not separate tree nodes.
     """
-    # What the BB navigator needs on top of this record stays out of the agents' answer.
-    return [{key: value for key, value in workspace.items()
-             if key not in ("workspace_type", "manifest_error")}
-            for workspace in _get_entities_service().get_workspaces()]
+    return [{**{key: value for key, value in project.items()
+                if key != "manifest_error"},
+             "type": "project"}
+            for project in _get_entities_service().get_projects()]
 
 
 @mcp.tool()
-async def deploy_instructions(workspace_path: str) -> dict:
-    """Deploy a workspace's skills, prompt and MCP servers from its context.json into its folder.
+async def deploy_instructions(target: str) -> dict:
+    """Deploy a project's `context.json`, an instruction bundle, or an agent.
 
     Call it only when the user or your session's instructions allow it: a deploy replaces
-    the instruction files that every session of that workspace reads. An agent is also
-    installed into its folders in the BB tabs of this machine that are on the bar; a tab in
-    the Basket is updated when it comes back.
+    the instruction files that sessions read.
 
     Args:
-        workspace_path: The workspace folder, absolute or as an alpha path (`@DuetDev`):
-            the folder that holds `context.json`, not a folder inside one.
+        target: A project folder (`@DuetLab` or absolute path), an instruction bundle
+            (`@Nexus/instructions/duet-core`), or an agent name (`Genesis`).
 
-    Returns the same report as `POST /deploy-instructions`: `{status: "ok", deployed,
-    warnings, errors, mode, notes}`. An active agent builds before client writes; a failed
-    build, a partial installation, or an invalid change file in
-    `<workspace>/instructions/changeset/`, which is found before any write, returns an MCP
-    error. Returns `{status: "unknown", reason}` when the path is not a
-    workspace folder (`not_a_workspace_folder`) or the workspace has no readable manifest
-    (`no_workspace_manifest`).
+    Returns `{status: "ok", deployed, warnings, errors, mode, notes}`. An agent or bundle
+    builds in staging before client writes; a failed build, a partial installation, or an
+    invalid change file returns an MCP error. Returns `{status: "unknown", reason}` when
+    a path is not a project or bundle folder (`not_a_project_folder`) or has no readable
+    manifest (`no_project_manifest`).
     """
     try:
         # Off the event loop: a deploy reads cloud drives and may wait for another one.
         return await anyio.to_thread.run_sync(
-            _get_orientation_service().deploy_instructions, workspace_path)
+            _get_orientation_service().deploy_instructions, target)
     except AgentDeployError as exc:
         return _error_result(str(exc))
 
 
 @mcp.tool()
 async def scan() -> dict:
-    """Rescan the root workspace folders and rebuild the workspace registry.
+    """Rescan the root project folders and rebuild the project registry.
 
     Use when the file structure has changed (new folders, moved products)
-    and `workspace_tree` returns stale data.
+    and `project_tree` returns stale data.
 
     Returns scan statistics including entities_count.
     """

@@ -1,6 +1,6 @@
 ---
 folder-type: ticket
-ticket-type: program
+ticket-type: initiative
 opened: 2026-10-01
 closed: 2026-10-08
 parent: null

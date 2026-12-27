@@ -1,11 +1,11 @@
 """Change files: versions in the banners, and errors that stop the deploy.
 
-Unit tests of `services/changeset.py`, then deploys in both modes.
+Unit tests of `services/changeset.py`, then deploys in project-folder and
+isolated agent-environment modes.
 """
 
 from __future__ import annotations
 
-import json
 import os
 import stat
 import unicodedata
@@ -14,10 +14,11 @@ from pathlib import Path
 import pytest
 
 import services.deploy_instructions as deploy_module
+from services.agent_build import find_agent
 from services.agent_templates import AgentDeployError
-from services.changeset import CHANGESET_DIR, read_versions
-from services.deploy_instructions import deploy_instructions
-from services.manifest import Manifest, read_manifest
+from services.changeset import BUNDLE_CHANGESET_DIR, CHANGESET_DIR, read_bundle_versions, read_versions
+from services.deploy_instructions import deploy_agent_environment, deploy_instructions
+from services.manifest import Manifest
 
 VANCOUVER = "America/Vancouver"
 
@@ -28,10 +29,11 @@ def put(path: Path, text: str) -> Path:
     return path
 
 
-def change(ws: Path, version: str, *affects: str, timezone: str = VANCOUVER) -> Path:
+def change(ws: Path, version: str, *affects: str, timezone: str = VANCOUVER, bundle: bool = False) -> Path:
     entries = "".join(f"  - {name}\n" for name in affects)
+    cs_dir = BUNDLE_CHANGESET_DIR if bundle else CHANGESET_DIR
     return put(
-        ws / CHANGESET_DIR / f"{version}.md",
+        ws / cs_dir / f"{version}.md",
         f"---\ntimezone: {timezone}\naffects:\n{entries}---\n\n# A change\n",
     )
 
@@ -49,19 +51,31 @@ def test_no_changeset_means_no_versions(ws):
     assert read_versions(ws, "Ws").agent("Role") is None
     (ws / CHANGESET_DIR).mkdir(parents=True)
     assert read_versions(ws, "Ws").skill("boot") is None
+    assert read_versions(ws, "Ws").module("reboot") is None
 
 
 def test_each_entity_has_its_own_version(ws):
     change(ws, "2026/11/29/0900_First", "agents/Role", "skills/boot")
     change(ws, "2026/11/30/1000_Module", "skills/boot/reboot")
-    change(ws, "2026/11/30/1100_Other", "skills/boot-extra", "agents/Role2")
+    change(ws, "2026/11/30/1100_Other", "skills/boot-extra", "agents/Role2", "modules/plan")
     versions = read_versions(ws, "Ws")
     assert versions.agent("Role") == "2026/11/29/0900_First"
     assert versions.skill("boot") == "2026/11/30/1000_Module"
+    assert versions.module("reboot") == "2026/11/30/1000_Module"
+    assert versions.module("plan") == "2026/11/30/1100_Other"
     assert versions.skill("boot-extra") == "2026/11/30/1100_Other"
     assert versions.skill("Role") is None
     assert versions.agent("boot") is None
     assert versions.skill("reboot") is None
+
+
+def test_bundle_changeset_merges_with_project_changeset(ws, tmp_path):
+    bundle = tmp_path / "bundle"
+    change(ws, "2026/11/29/0900_Proj", "agents/Role", "modules/mod")
+    change(bundle, "2026/11/30/1000_Bundle", "modules/mod", bundle=True)
+    versions = read_versions(ws, "Ws").merge(read_bundle_versions(bundle, "@Ws/instructions/core"))
+    assert versions.agent("Role") == "2026/11/29/0900_Proj"
+    assert versions.module("mod") == "2026/11/30/1000_Bundle"
 
 
 def test_same_minute_is_ordered_by_path(ws):
@@ -142,9 +156,10 @@ def test_bad_frontmatter(ws, text, reason):
 @pytest.mark.parametrize("affects", [
     "", "[]", "agents/Role", "{agents/Role: 1}", "[1]", "[null]", "[[agents/Role]]",
     "[agents]", "[agents/]", "[agents/Role/part]", "[agents/Role.md]",
+    "[modules]", "[modules/]", "[modules/reboot/part]", "[modules/reboot.md]",
     "[skills]", "[skills//reboot]", "[skills/boot/]", "[skills/boot/reboot.md]",
     "[skills/boot/scripts/run]", "[skills/..]", "['agents/ Role']",
-    "[Role]", "[modules/reboot]", "[Agents/Role]", "[/agents/Role]",
+    "[Role]", "[Agents/Role]", "[/agents/Role]",
     "[agents/Role, oops]",
 ])
 def test_bad_affects(ws, affects):
@@ -195,40 +210,46 @@ def test_unreadable_folder(ws):
 # --- deploy -------------------------------------------------------------------
 
 PROMPTS = (".claude/agents/Role.md", ".codex/duet-instructions.md", ".agents/agents/Role/agent.md")
-BOOTS = (".claude/skills/boot/SKILL.md", ".agents/skills/boot/SKILL.md")
+MODULES = (".duet/modules/module/SKILL.md",)
 ORDINARY = (".claude/skills/ordinary/SKILL.md", ".agents/skills/ordinary/SKILL.md")
-MODULES = (".claude/skills/boot/references/module.md", ".agents/skills/boot/references/module.md")
 
 
-@pytest.fixture(params=["legacy", "agent"])
+@pytest.fixture(params=["project", "environment"])
 def lab(request, ws, tmp_path):
-    """A workspace `Ws` with the prompt `Role` and the skills `boot` and `ordinary`."""
+    """A bundle `@Src/instructions/core` with agent `Role` + module `module`, plus skill `ordinary`."""
     src = tmp_path / "src"
-    put(src / "role.md", "---\nname: Role\n---\n\nThe prompt.\n")
+    bundle = src / "instructions/core"
+    put(
+        bundle / "agents/Role.md",
+        '---\nname: Role\nicon: 🤖\ndescription: Role\nmodules:\n  - "@Src/instructions/core/modules/module"\n---\n\nThe prompt.\n',
+    )
+    put(bundle / "modules/module/main.md", "---\nread_when: always\n---\nThe module.\n")
+    put(bundle / "modules/module/references/extra.md", "Extra.\n")
     put(src / "ordinary/SKILL.md", "---\nname: ordinary\n---\n# Ordinary\n")
-    if request.param == "legacy":
-        put(src / "boot/SKILL.md", "---\nname: boot\n---\n# Boot\n")
-        put(src / "boot/references/module.md", "The module.\n")
-        manifest = Manifest(
-            version=4, name="Ws", icon=None, meta=False,
-            skills=["@Src/boot", "@Src/ordinary"], system_prompt="@Src/role.md",
-        )
-    else:
-        put(src / "boot.md", "---\nname: boot\ndescription: Start here\n---\n# Boot\n")
-        put(src / "module/main.md", "---\nread_when: always\n---\nThe module.\n")
-        put(ws / "INDEX.md", "---\nname: Role\n---\n")
-        put(ws / "context.json", json.dumps({"version": 4, "workspace_type": "agent", "agent": {
-            "name": "Role", "workspace": "@Role", "sysprompt": "@Src/role.md",
-            "boot-skill": {"path": "@Src/boot.md", "modules": ["@Src/module"]},
-            "skills": ["@Src/ordinary"],
-        }}))
-        manifest = read_manifest(ws)
-    assert manifest.deploy_mode == request.param
+    folders = {"Src": str(src), "Ws": str(ws)}
+    state = {"agent": "Role"}
 
     def run() -> dict:
-        current = read_manifest(ws) if request.param == "agent" else manifest
-        return deploy_instructions(ws, current, None, {"Src": str(src), current.name: str(ws)})
-    return ws, src, run
+        if request.param == "project":
+            manifest = Manifest(
+                version=4,
+                name="Ws",
+                icon=None,
+                meta=False,
+                agent=state["agent"],
+                skills=["@Src/ordinary"],
+            )
+            return deploy_instructions(ws, manifest, None, folders)
+        spec = find_agent(state["agent"], folders)
+        return deploy_agent_environment(
+            spec,
+            ws,
+            None,
+            folders,
+            workspace_skills=["@Src/ordinary"],
+        )
+
+    return ws, src, bundle, state, run
 
 
 def banner(ws: Path, rel: str) -> str:
@@ -238,41 +259,46 @@ def banner(ws: Path, rel: str) -> str:
 
 def snapshot(ws: Path) -> dict:
     return {
-        p.relative_to(ws).as_posix(): (stat.S_IMODE(p.stat().st_mode), p.stat().st_mtime_ns, p.stat().st_ino,
-                                 p.read_bytes() if p.is_file() else None)
-        for root in (".claude", ".codex", ".agents") for p in (ws / root).rglob("*")
+        p.relative_to(ws).as_posix(): (
+            stat.S_IMODE(p.stat().st_mode),
+            p.stat().st_mtime_ns,
+            p.stat().st_ino,
+            p.read_bytes() if p.is_file() else None,
+        )
+        for root in (".claude", ".codex", ".agents", ".duet")
+        if (ws / root).exists()
+        for p in (ws / root).rglob("*")
     }
 
 
 def test_deploy_without_change_files_keeps_the_plain_banner(lab):
-    ws, _, run = lab
+    ws, _, _, _, run = lab
     run()
-    for rel in (*PROMPTS, *BOOTS, *ORDINARY):
+    for rel in (*PROMPTS, *MODULES, *ORDINARY):
         assert banner(ws, rel).endswith(" — edit the source, not this file -->")
 
 
 def test_deploy_puts_each_version_in_its_banner(lab):
-    ws, _, run = lab
-    change(ws, "2026/11/30/1550_Prompt", "agents/Role", "skills/boot")
-    change(ws, "2026/11/30/1738_Module", "skills/boot/module")
+    ws, _, bundle, _, run = lab
+    change(bundle, "2026/11/30/1550_Prompt", "agents/Role", bundle=True)
+    change(bundle, "2026/11/30/1738_Module", "modules/module", bundle=True)
     report = run()
     assert report["warnings"] == report["errors"] == []
     for rel in PROMPTS:
         assert banner(ws, rel) == (
-            "<!-- AUTO-GENERATED by Duet from @Src/role.md — edit the source, not this file; "
+            "<!-- AUTO-GENERATED by Duet from @Src/instructions/core/agents/Role.md — edit the source, not this file; "
             "changeset: 2026/11/30/1550_Prompt -->"
         )
-    for rel in BOOTS:
+    for rel in MODULES:
         assert banner(ws, rel).endswith("not this file; changeset: 2026/11/30/1738_Module -->")
     for rel in ORDINARY:
         assert banner(ws, rel).endswith("not this file -->")
-    for rel in MODULES:
-        assert "changeset:" not in (ws / rel).read_text(encoding="utf-8")
+    assert "changeset:" not in (ws / ".duet/modules/module/references/extra.md").read_text(encoding="utf-8")
 
 
 def test_repeated_deploy_rewrites_nothing(lab):
-    ws, _, run = lab
-    change(ws, "2026/11/30/1550_Prompt", "agents/Role", "skills/boot")
+    ws, _, bundle, _, run = lab
+    change(bundle, "2026/11/30/1550_Prompt", "agents/Role", "modules/module", bundle=True)
     run()
     before = snapshot(ws)
     run()
@@ -280,21 +306,21 @@ def test_repeated_deploy_rewrites_nothing(lab):
 
 
 def test_change_file_rewrites_only_what_it_affects(lab):
-    ws, _, run = lab
-    change(ws, "2026/11/30/1550_Prompt", "agents/Role", "skills/boot")
+    ws, _, bundle, _, run = lab
+    change(bundle, "2026/11/30/1550_Prompt", "agents/Role", bundle=True)
     run()
     before = snapshot(ws)
-    change(ws, "2026/11/30/1738_Module", "skills/boot/module")
+    change(bundle, "2026/11/30/1738_Module", "modules/module", bundle=True)
     run()
     after = snapshot(ws)
     files = {rel for rel, entry in after.items() if entry[3] is not None}
-    assert {rel for rel in files if after[rel] != before.get(rel)} == set(BOOTS)
+    assert {rel for rel in files if after[rel] != before.get(rel)} == set(MODULES)
 
 
 def test_version_depends_only_on_the_files_that_are_there(lab):
-    ws, _, run = lab
-    first = change(ws, "2026/11/30/1550_First", "agents/Role")
-    last = change(ws, "2026/11/30/1738_Last", "agents/Role")
+    ws, _, bundle, _, run = lab
+    first = change(bundle, "2026/11/30/1550_First", "agents/Role", bundle=True)
+    last = change(bundle, "2026/11/30/1738_Last", "agents/Role", bundle=True)
     run()
     last.unlink()
     run()
@@ -305,47 +331,49 @@ def test_version_depends_only_on_the_files_that_are_there(lab):
 
 
 def test_bad_change_file_stops_the_deploy_before_any_write(lab):
-    ws, src, run = lab
-    bad = change(ws, "2026/11/30/1738_Bad", "agents/Role", timezone="MST")
+    ws, src, bundle, _, run = lab
+    bad = change(bundle, "2026/11/30/1738_Bad", "agents/Role", timezone="MST", bundle=True)
     with pytest.raises(AgentDeployError, match="1738_Bad.md"):
         run()
-    assert not any((ws / root).exists() for root in (".claude", ".codex", ".agents"))
+    assert not any((ws / root).exists() for root in (".claude", ".codex", ".agents", ".duet"))
 
     bad.unlink()
     run()
     before = snapshot(ws)
-    put(src / "role.md", "---\nname: Role\n---\n\nA new prompt.\n")
+    put(
+        bundle / "agents/Role.md",
+        '---\nname: Role\nicon: 🤖\ndescription: Role\nmodules:\n  - "@Src/instructions/core/modules/module"\n---\n\nA new prompt.\n',
+    )
     put(src / "ordinary/SKILL.md", "---\nname: ordinary\n---\n# New\n")
-    change(ws, "2020/01/01/0000_OldAndUnrelated", "agents/Gone", timezone="MST")
+    change(bundle, "2020/01/01/0000_OldAndUnrelated", "agents/Gone", timezone="MST", bundle=True)
     with pytest.raises(AgentDeployError):
         run()
     assert snapshot(ws) == before
 
 
 def test_change_file_added_during_the_deploy_is_not_the_version(lab, monkeypatch):
-    ws, _, run = lab
-    change(ws, "2026/11/30/1550_Before", "agents/Role")
+    ws, _, bundle, _, run = lab
+    change(bundle, "2026/11/30/1550_Before", "agents/Role", bundle=True)
 
     def read_then_add(*args):
-        versions = read_versions(*args)
-        change(ws, "2026/11/30/1738_During", "agents/Role")
+        versions = read_bundle_versions(*args)
+        change(bundle, "2026/11/30/1738_During", "agents/Role", bundle=True)
         return versions
 
-    monkeypatch.setattr(deploy_module, "read_versions", read_then_add)
+    monkeypatch.setattr(deploy_module, "read_bundle_versions", read_then_add)
     run()
     assert banner(ws, PROMPTS[0]).endswith("changeset: 2026/11/30/1550_Before -->")
 
 
 def test_versioned_agent_is_still_recognized_as_generated(lab):
-    ws, src, run = lab
-    change(ws, "2026/11/30/1550_Prompt", "agents/Role")
+    ws, _, bundle, state, run = lab
+    change(bundle, "2026/11/30/1550_Prompt", "agents/Role", bundle=True)
     run()
-    put(src / "role.md", "---\nname: NewRole\n---\n\nThe prompt.\n")
-    if (ws / "context.json").is_file():
-        data = json.loads((ws / "context.json").read_text(encoding="utf-8"))
-        data["agent"].update(name="NewRole", workspace="@NewRole")
-        put(ws / "INDEX.md", "---\nname: NewRole\n---\n")
-        put(ws / "context.json", json.dumps(data))
+    put(
+        bundle / "agents/NewRole.md",
+        '---\nname: NewRole\nicon: 🤖\ndescription: NewRole\nmodules:\n  - "@Src/instructions/core/modules/module"\n---\n\nThe prompt.\n',
+    )
+    state["agent"] = "NewRole"
     run()
     retired = (ws / PROMPTS[0]).read_text(encoding="utf-8")
     assert "duet-retired:" in retired

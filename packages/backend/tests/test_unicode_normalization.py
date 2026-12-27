@@ -176,8 +176,8 @@ class TestOrientationServiceNormalization:
         nfd_path = unicodedata.normalize("NFD", str(product_path))
         result = service.get_orientation(nfd_path)
 
-        assert "`@Андрей` (active workspace folder — " in result
-        assert "`@СЕМЬЯ` (root workspace folder)" in result
+        assert "`@Андрей` (active project folder — " in result
+        assert "`@СЕМЬЯ` (root project folder)" in result
         assert unicodedata.is_normalized("NFC", result)
 
 

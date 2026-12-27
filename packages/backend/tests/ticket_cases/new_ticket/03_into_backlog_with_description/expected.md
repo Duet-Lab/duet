@@ -4,7 +4,7 @@
 
 **Index:** `@DUE037/INDEX.md`
 
-Project in backlog of DuetLab. Parent: DUEX01 ShellPrototype.
+Task in backlog of DuetLab. Parent: DUEX01 ShellPrototype.
 
 The name "Shell CI" became the folder name ShellCi.
 
@@ -13,7 +13,7 @@ Frontmatter written to INDEX.md:
 ```yaml
 ---
 folder-type: ticket
-ticket-type: project
+ticket-type: task
 description: CI pipeline for every commit
 opened: 2026-10-08
 parent: DUEX01

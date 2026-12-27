@@ -1,6 +1,6 @@
 ### DUE101 MovingPlan
 
-Project, in work. Owner workspace: DuetLab (DUE).
+Task, in work. Owner project: DuetLab (DUE).
 
 **Folder:** `{root}/DuetLab/work/DUE101_MovingPlan`
 
@@ -8,4 +8,4 @@ Project, in work. Owner workspace: DuetLab (DUE).
 
 DUE101 has no INDEX.md.
 
-**Additional workspaces:** unknown.
+**Additional projects:** unknown.

@@ -4,14 +4,14 @@
 
 **Index:** `@DUE037/INDEX.md`
 
-Project in work of DuetLab. No parent.
+Task in work of DuetLab. No parent.
 
 Frontmatter written to INDEX.md:
 
 ```yaml
 ---
 folder-type: ticket
-ticket-type: project
+ticket-type: task
 opened: 2026-10-08
 parent: null
 ---

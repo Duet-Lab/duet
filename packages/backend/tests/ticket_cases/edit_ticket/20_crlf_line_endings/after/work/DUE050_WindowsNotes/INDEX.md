@@ -1,6 +1,6 @@
 ---
 folder-type: ticket
-ticket-type: project
+ticket-type: task
 description: Notes kept on Windows
 opened: 2026-10-01
 parent: DUEX02

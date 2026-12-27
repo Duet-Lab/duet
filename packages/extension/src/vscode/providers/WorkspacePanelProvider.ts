@@ -112,7 +112,7 @@ export class WorkspacePanelProvider implements vscode.TreeDataProvider<DisplayNo
         const root = buildWorkspacePanel(this.workspaces, currentWorkspacePaths());
         this.roots = root
             ? [root]
-            : [{ kind: 'info', message: 'Первая папка окна — не воркспейс' }];
+            : [{ kind: 'info', message: 'Первая папка окна — не проект' }];
     }
 
     private formatLabel(element: DisplayNode): string {

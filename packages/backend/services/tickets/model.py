@@ -1,17 +1,17 @@
-"""Tickets and their workspaces as they are on disk, and how to find them.
+"""Tickets and their projects as they are on disk, and how to find them.
 
-Three rules decide which workspace a ticket belongs to; the extension applies
+Three rules decide which project a ticket belongs to; the extension applies
 the same ones:
 
-- The **tickets workspace** of a workspace W: W itself when its `INDEX.md`
+- The **tickets project** of a project P: P itself when its `INDEX.md`
   gives a code of its own (`ticket-code: DUE`); with `ticket-code: inherit`
-  (W is a desk), the nearest ancestor in the registry with a code of its own,
-  never a desk or a workspace without a code in between (an error if there
-  is none); with no `ticket-code`, W has no tickets.
-- The **owner** of a ticket: the workspace on whose `work/`, `backlog/` or
+  (P is a desk), the nearest ancestor in the registry with a code of its own,
+  never a desk or a project without a code in between (an error if there
+  is none); with no `ticket-code`, P has no tickets.
+- The **owner** of a ticket: the project on whose `work/`, `backlog/` or
   `archive/` shelf the ticket's folder lies, found here by the code of its
   number.
-- The **additional workspaces** of a ticket: context beside its owner. They
+- The **additional projects** of a ticket: context beside its owner. They
   change neither ownership nor branch permissions. See `workspaces.py`.
 """
 
@@ -112,15 +112,17 @@ class Ticket:
 
     @property
     def is_group(self) -> bool:
-        """Whether this ticket can be a parent (a program or a routine)."""
-        return self.ticket_type in ("program", "routine")
+        """Whether this ticket can be a parent (an initiative or a routine)."""
+        return self.ticket_type in ("initiative", "routine")
 
-    def own_additional_workspaces(self) -> list[str] | None:
+    def own_additional_projects(self) -> list[str] | None:
         if not self.has_index:
             raise FieldError("Missing INDEX.md.")
         if self.read_error:
             raise FieldError("Cannot read INDEX.md.")
-        return self.frontmatter.additional_workspaces()
+        return self.frontmatter.additional_projects()
+
+    own_additional_workspaces = own_additional_projects
 
     def parent_number(self) -> str | None:
         raw = self.frontmatter.scalar_field("parent")
@@ -243,23 +245,26 @@ def available_codes_hint(workspaces: list[WorkspaceRef]) -> str:
 
 def _codes_hint(coded: list[tuple[WorkspaceRef, str]]) -> str:
     if not coded:
-        return "No workspace has a ticket code yet."
-    return "Workspaces with ticket codes: " + ", ".join(
+        return "No project has a ticket code yet."
+    return "Projects with ticket codes: " + ", ".join(
         f"{workspace.name} ({code})" for workspace, code in coded) + "."
 
 
-def find_workspace(workspaces: list[WorkspaceRef], name: str) -> WorkspaceRef:
-    """A registered workspace by its exact name; `@` in front is allowed."""
+def find_project(workspaces: list[WorkspaceRef], name: str) -> WorkspaceRef:
+    """A registered project by its exact name; `@` in front is allowed."""
     wanted = name.strip().removeprefix("@").strip()
     for workspace in workspaces:
         if workspace.name == wanted:
             return workspace
-    raise TicketError(f"workspace {wanted} not found. {available_codes_hint(workspaces)}")
+    raise TicketError(f"project {wanted} not found. {available_codes_hint(workspaces)}")
 
 
-def tickets_workspace(workspaces: list[WorkspaceRef],
-                      workspace: WorkspaceRef) -> tuple[WorkspaceRef, str]:
-    """The workspace whose tickets `workspace` works on, and its code.
+find_workspace = find_project
+
+
+def tickets_project(workspaces: list[WorkspaceRef],
+                    workspace: WorkspaceRef) -> tuple[WorkspaceRef, str]:
+    """The project whose tickets `workspace` works on, and its code.
 
     Its own code makes it itself; `inherit` makes it the nearest ancestor in
     the registry with a code of its own; no `ticket-code` is an error, as is
@@ -273,7 +278,7 @@ def tickets_workspace(workspaces: list[WorkspaceRef],
         raise TicketError(
             f"{workspace.name} has no tickets: the frontmatter of `{index}` has no "
             f"`ticket-code`. Add `ticket-code: ABC` for tickets of its own, or "
-            f"`ticket-code: inherit` to work on the tickets of the workspace above it, "
+            f"`ticket-code: inherit` to work on the tickets of the project above it, "
             f"and try again.")
     by_name = {w.name: w for w in workspaces}
     seen = {workspace.name}
@@ -285,27 +290,30 @@ def tickets_workspace(workspaces: list[WorkspaceRef],
         if own and own != INHERIT:
             return current, own
     raise TicketError(
-        f"{workspace.name} has `ticket-code: inherit`, but no workspace above it has a "
-        f"ticket code of its own. Give a workspace above it `ticket-code: ABC`, or give "
+        f"{workspace.name} has `ticket-code: inherit`, but no project above it has a "
+        f"ticket code of its own. Give a project above it `ticket-code: ABC`, or give "
         f"{workspace.name} a code of its own in `{index}`.")
 
 
-def resolve_owner(workspaces: list[WorkspaceRef], code: str = "",
-                  workspace: str = "") -> TicketOwner:
-    """Look up a ticket owner by its code, or by any workspace that works on its tickets.
+tickets_workspace = tickets_project
 
-    With `workspace`, the owner is that workspace's tickets workspace, and an
+
+def resolve_owner(workspaces: list[WorkspaceRef], code: str = "",
+                  project: str = "") -> TicketOwner:
+    """Look up a ticket owner by its code, or by any project that works on its tickets.
+
+    With `project`, the owner is that project's tickets project, and an
     inherited one remembers who asked (`inherited_by`). Given both, they must
     agree.
     """
-    if workspace:
-        ref = find_workspace(workspaces, workspace)
-        owner_ref, owner_code = tickets_workspace(workspaces, ref)
+    if project:
+        ref = find_project(workspaces, project)
+        owner_ref, owner_code = tickets_project(workspaces, ref)
         if code and code != owner_code:
             whose = (f"{ref.name}'s tickets are those of {owner_ref.name} ({owner_code})"
                      if owner_ref is not ref else f"{ref.name}'s code is {owner_code}")
-            raise TicketError(f"ticket code {code} doesn't match workspace {ref.name}: "
-                              f"{whose}. Pass only one of `code` and `workspace`.")
+            raise TicketError(f"ticket code {code} doesn't match project {ref.name}: "
+                              f"{whose}. Pass only one of `code` and `project`.")
         owner_for_code(owners_with_codes(workspaces), owner_code)
         owner = load_owner(owner_ref, owner_code)
         if owner_ref is not ref:
@@ -313,19 +321,19 @@ def resolve_owner(workspaces: list[WorkspaceRef], code: str = "",
         return owner
     if code:
         return load_owner(owner_for_code(owners_with_codes(workspaces), code), code)
-    raise TicketError(f"specify a workspace with `code` or `workspace`. "
+    raise TicketError(f"specify a project with `code` or `project`. "
                       f"{available_codes_hint(workspaces)}")
 
 
 def owner_for_code(coded: list[tuple[WorkspaceRef, str]], code: str) -> WorkspaceRef:
     owners = [w for w, k in coded if k == code]
     if not owners:
-        raise TicketLookupError("unknown_code", f"no workspace has ticket code {code}. "
+        raise TicketLookupError("unknown_code", f"no project has ticket code {code}. "
                                 f"{_codes_hint(coded)}")
     if len(owners) > 1:
         names = ", ".join(w.name for w in owners)
         raise TicketLookupError("duplicate_code",
-                                f"ticket code {code} is declared by multiple workspaces: "
+                                f"ticket code {code} is declared by multiple projects: "
                                 f"{names}. Remove it from all but one.")
     return owners[0]
 
@@ -366,29 +374,29 @@ def find_ticket(owner: TicketOwner, number: str) -> Ticket:
 
 
 def check_same_owner(workspaces: list[WorkspaceRef], owner: TicketOwner, number: str,
-                     code: str, workspace: str) -> None:
-    """Reject a `code` or `workspace` that contradicts the owner a number implies.
+                     code: str, project: str) -> None:
+    """Reject a `code` or `project` that contradicts the owner a number implies.
 
-    A workspace agrees when its tickets are the owner's: the owner itself, or
-    a workspace that inherits them.
+    A project agrees when its tickets are the owner's: the owner itself, or
+    a project that inherits them.
     """
     if code and code != owner.code:
         raise TicketError(f"{number} doesn't match ticket code {code}. A ticket number "
-                          f"already identifies its workspace; omit `code` and `workspace`.")
-    if workspace:
-        ref = find_workspace(workspaces, workspace)
-        owner_ref, _ = tickets_workspace(workspaces, ref)
+                          f"already identifies its project; omit `code` and `project`.")
+    if project:
+        ref = find_project(workspaces, project)
+        owner_ref, _ = tickets_project(workspaces, ref)
         if Path(owner_ref.folder) != owner.folder:
             raise TicketError(f"{number} belongs to {owner.name}, not to the tickets of "
                               f"{ref.name}. A ticket number already identifies its "
-                              f"workspace; omit `code` and `workspace`.")
+                              f"project; omit `code` and `project`.")
 
 
-def allowed_workspaces(workspaces: list[WorkspaceRef],
-                       owner_folder: Path) -> list[WorkspaceRef]:
-    """The workspaces a ticket of this owner is tied to: the owner, then its desks.
+def allowed_projects(workspaces: list[WorkspaceRef],
+                     owner_folder: Path) -> list[WorkspaceRef]:
+    """The projects a ticket of this owner is tied to: the owner, then its desks.
 
-    A desk is a workspace whose tickets workspace is the owner. A workspace
+    A desk is a project whose tickets project is the owner. A project
     nested in the owner with no code, or with a code of its own, is not one.
     """
     owner_folder = Path(owner_folder)
@@ -398,12 +406,15 @@ def allowed_workspaces(workspaces: list[WorkspaceRef],
         if Path(workspace.folder) == owner_folder:
             continue
         try:
-            found, _ = tickets_workspace(workspaces, workspace)
+            found, _ = tickets_project(workspaces, workspace)
         except TicketError:
             continue
         if Path(found.folder) == owner_folder:
             desks.append(workspace)
     return owner + desks
+
+
+allowed_workspaces = allowed_projects
 
 
 def group_numbers(owner: TicketOwner) -> list[str]:
@@ -449,18 +460,18 @@ def collect_affected():
 def ticket_record(ticket: Ticket, repos: Path | None) -> dict:
     """A ticket as data for a program, with its branches.
 
-    `additional_workspaces` is the stored list, or None without one. A list that can't be
+    `additional_projects` is the stored list, or None without one. A list that can't be
     read is None too: the ticket's card explains it, and a write that has
     already happened must not fail here.
     """
     try:
-        additional = ticket.own_additional_workspaces()
+        additional = ticket.own_additional_projects()
     except FieldError:
         additional = None
     return {"number": ticket.number, "name": ticket.name,
             "shelf": ticket.shelf, "folder": str(ticket.folder),
             "owner": str(ticket.owner) if ticket.owner else None,
-            "additional_workspaces": additional,
+            "additional_projects": additional,
             **record_fields(ticket.number, ticket.branches, repos)}
 
 

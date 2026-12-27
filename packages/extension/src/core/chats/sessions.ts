@@ -193,7 +193,7 @@ export class SessionCatalog {
                         continue;
                     }
                     const match = classifyPrompt(session.firstPrompt, scope);
-                    if (match === 'unknown') { warnings.add('Реестр кодов тикетов воркспейсов неполон; часть чатов не удалось классифицировать.'); }
+                    if (match === 'unknown') { warnings.add('Реестр кодов тикетов проектов неполон; часть чатов не удалось классифицировать.'); }
                     if (match !== 'match') { continue; }
                     results.push({ ...session, title: summary?.name?.trim() || session.title, createdAt: summary?.createdAt ?? session.createdAt });
                 } catch { warnings.add('Не удалось прочитать некоторые файлы истории чатов.'); }

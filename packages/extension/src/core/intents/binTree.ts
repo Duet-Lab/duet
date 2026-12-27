@@ -16,7 +16,7 @@ import { Shelf, TicketInfo } from './tickets';
  * «Backlog». Every row appears once.
  */
 
-export const CONTAINER_TYPES: readonly string[] = ['routine', 'program'];
+export const CONTAINER_TYPES: readonly string[] = ['routine', 'initiative'];
 export const UNSORTED_GROUP = 'unsorted';
 export const ROOT_GROUP = 'root';
 
@@ -365,7 +365,7 @@ function decideContainerDrop(tree: BinNode[], source: TicketNode, targetKey: str
     const level = containersOf(inBacklog ? rootBacklog.children : tree);
     const numbers = level.map(n => n.ticket.number);
     const number = source.ticket.number;
-    const otherLevel = 'Рутина или программа перетаскиванием только меняет место среди соседних; в «Backlog» и обратно так не переносится.';
+    const otherLevel = 'Рутина или инициатива перетаскиванием только меняет место среди соседних; в «Backlog» и обратно так не переносится.';
 
     let next: string[];
     if (targetKey === null) {

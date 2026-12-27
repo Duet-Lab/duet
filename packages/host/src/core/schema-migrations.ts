@@ -546,7 +546,7 @@ function moveFieldsToIndex(
   data: Record<string, unknown>
 ): Record<string, unknown> {
   const next = { ...data }
-  const fields: FrontmatterField[] = [['folder-type', 'workspace']]
+  const fields: FrontmatterField[] = [['folder-type', 'project']]
   for (const [manifestKey, yamlKey] of MOVED_MANIFEST_FIELDS) {
     const value = next[manifestKey]
     delete next[manifestKey]

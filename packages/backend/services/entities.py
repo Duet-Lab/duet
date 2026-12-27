@@ -118,17 +118,21 @@ class EntitiesService:
             return result
 
     def publish_workspaces(self) -> list[dict]:
-        """Read the registered workspaces and write them to `workspaces.json`.
+        """Read the registered projects and write them to `projects.json` and `workspaces.json`.
 
         The read and the write happen under one lock shared with the scan's
-        cache write, so the file ends up describing the newest registry.
+        cache write, so the files end up describing the newest registry.
         Blocking (the descriptions are read from INDEX.md files); run it in a
         worker thread.
         """
         with self._publish_lock:
             workspaces = self.get_workspaces()
+            self._write_json("projects.json", {"projects": workspaces})
             self._write_json("workspaces.json", {"workspaces": workspaces})
         return workspaces
+
+    get_projects = get_workspaces
+    publish_projects = publish_workspaces
 
     def _write_cache(self, result: dict) -> None:
         """Write `scan.json` and `workspaces.json` for the file-watching clients."""
@@ -209,7 +213,6 @@ class EntitiesService:
         git_repos: dict[str, str] | None = None
         ref_repos: dict[str, str] | None = None
         description: str | None = None
-        workspace_type: str | None = None
         manifest_error: str | None = None
 
         if entity.type == "workspace" and absolute_path:
@@ -220,17 +223,16 @@ class EntitiesService:
                 manifest_error = (errors[-1]["description"] if errors
                                   else f"{MANIFEST_FILENAME} is missing at {absolute_path}")
             else:
-                workspace_type = "agent" if manifest.deploy_mode == "agent" else "ordinary"
                 if manifest.git_repos:
                     git_repos = dict(manifest.git_repos)
                 if manifest.reference_repos:
                     ref_repos = dict(manifest.reference_repos)
             description = read_workspace_description(Path(absolute_path))
         elif entity.type == "workspace":
-            # Fallback path for workspaces whose absolute path didn't resolve —
+            # Fallback path for projects whose absolute path didn't resolve —
             # reference_repos still comes from the raw helper for parity.
             ref_repos = read_reference_repos(absolute_path)
-            manifest_error = f"{entity.drive_path} is in none of the root workspace folders"
+            manifest_error = f"{entity.drive_path} is in none of the root project folders"
 
         return {
             "id": str(entity.id),
@@ -245,6 +247,5 @@ class EntitiesService:
             "git_repos": git_repos,
             "reference_repos": ref_repos,
             "ticket_code": entity.ticket_code,
-            "workspace_type": workspace_type,
             "manifest_error": manifest_error,
         }

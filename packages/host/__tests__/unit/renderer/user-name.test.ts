@@ -12,7 +12,7 @@ describe('user name in Duet paths', () => {
     )
     expect(html).toContain('value="Human"')
     expect(html.indexOf('Машина')).toBeLessThan(html.indexOf('Пользователь'))
-    expect(html.indexOf('Пользователь')).toBeLessThan(html.indexOf('Корневые воркспейсы'))
+    expect(html.indexOf('Пользователь')).toBeLessThan(html.indexOf('Корневые проекты'))
     expect(html).toMatch(/id="duet-user-name"[^>]*disabled=""/)
   })
 

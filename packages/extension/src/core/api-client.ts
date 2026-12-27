@@ -52,7 +52,7 @@ export interface WorkspacesResponse {
 }
 
 export interface DeployInstructionsResponse {
-    mode?: 'legacy' | 'agent';
+    mode?: 'legacy' | 'project' | 'agent' | 'bundle';
     notes?: string[];
     status: 'ok' | 'unknown';
     reason?: string;
@@ -123,8 +123,8 @@ export class DuetApiClient {
      * of the first path into its Drive folder; the other paths take no part.
      * Idempotent — safe to call on every open of a window.
      */
-    async deployInstructions(workspacePath: string): Promise<DeployInstructionsResponse> {
-        return this.postJson('/deploy-instructions', { workspace_path: workspacePath });
+    async deployInstructions(projectPath: string): Promise<DeployInstructionsResponse> {
+        return this.postJson('/deploy-instructions', { project_path: projectPath, workspace_path: projectPath });
     }
 
     /**

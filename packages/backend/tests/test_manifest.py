@@ -33,7 +33,7 @@ INDEX_FIELDS = {"name": "name", "icon": "icon", "ticket_code": "ticket-code"}
 
 
 def _write_index(folder: Path, fields: dict) -> None:
-    lines = ["---", "folder-type: workspace"]
+    lines = ["---", "folder-type: project"]
     lines += [f"{INDEX_FIELDS[key]}: {json.dumps(value, ensure_ascii=False)}"
               for key, value in fields.items()]
     (folder / "INDEX.md").write_text("\n".join(lines + ["---", "# Body", ""]), encoding="utf-8")
@@ -278,16 +278,15 @@ class TestGitReposValidation:
 
 class TestDeployFieldsValidation:
     """`skills` is an optional list of @-path strings;
-    `system_prompt` is an optional non-empty string. Resolution of
-    @-paths happens later (deploy / orientation) — here only the shape is
-    validated."""
+    `agent` is an optional agent name string. Retired keys (`workspace_type`,
+    `system_prompt`, `default_agent`, object `agent`) are rejected."""
 
     def test_all_absent(self, tmp_path: Path) -> None:
         _write(tmp_path, {"version": 4, "name": "X"})
         manifest = read_manifest(tmp_path, [])
         assert manifest is not None
         assert manifest.skills is None
-        assert manifest.system_prompt is None
+        assert manifest.agent is None
 
     def test_skills_list(self, tmp_path: Path) -> None:
         _write(tmp_path, {
@@ -298,11 +297,11 @@ class TestDeployFieldsValidation:
         assert manifest is not None
         assert manifest.skills == ["@anthropic-skills.git/skills/skill-creator"]
 
-    def test_system_prompt_string(self, tmp_path: Path) -> None:
-        _write(tmp_path, {"version": 4, "name": "X", "system_prompt": "@X/styles/game-master.md"})
+    def test_agent_string(self, tmp_path: Path) -> None:
+        _write(tmp_path, {"version": 4, "name": "X", "agent": "GeneralPurpose"})
         manifest = read_manifest(tmp_path, [])
         assert manifest is not None
-        assert manifest.system_prompt == "@X/styles/game-master.md"
+        assert manifest.agent == "GeneralPurpose"
 
     def test_empty_lists_ok(self, tmp_path: Path) -> None:
         """An explicit empty list is valid (means "manage, deploy nothing")."""
@@ -325,8 +324,8 @@ class TestDeployFieldsValidation:
         assert errors[0]["reason_code"] == "invalid_manifest"
         assert "skills" in errors[0]["description"]
 
-    def test_system_prompt_not_string(self, tmp_path: Path) -> None:
-        _write(tmp_path, {"version": 4, "name": "X", "system_prompt": ["@x"]})
+    def test_system_prompt_retired(self, tmp_path: Path) -> None:
+        _write(tmp_path, {"version": 4, "name": "X", "system_prompt": "@X/styles/game-master.md"})
         errors: list[dict] = []
         assert read_manifest(tmp_path, errors) is None
         assert errors[0]["reason_code"] == "invalid_manifest"
@@ -352,39 +351,34 @@ class TestDeployFieldsValidation:
         assert [e["reason_code"] for e in errors] == ["invalid_manifest"]
         assert "mcp_servers" in errors[0]["description"]
 
-    @pytest.mark.parametrize("declared, mode", [
-        ({}, "legacy"),
-        ({"workspace_type": "ordinary", "skills": []}, "legacy"),
-        ({"workspace_type": "agent", "agent": {"name": "X", "workspace": "@X"}}, "agent"),
+    @pytest.mark.parametrize("declared, expected_agent", [
+        ({}, None),
+        ({"skills": []}, None),
+        ({"agent": "GeneralPurpose", "skills": ["@Nexus/instructions/duet-core/modules/recap"]}, "GeneralPurpose"),
     ])
-    def test_mcp_servers_does_not_select_the_deploy_mode(self, tmp_path: Path, declared, mode) -> None:
+    def test_mcp_servers_coexists_with_skills_and_agent(self, tmp_path: Path, declared, expected_agent) -> None:
         _write(tmp_path, {"version": 4, "name": "X", "mcp_servers": {}, **declared})
-        assert read_manifest(tmp_path).deploy_mode == mode
+        manifest = read_manifest(tmp_path)
+        assert manifest is not None
+        assert manifest.agent == expected_agent
 
     @pytest.mark.parametrize("declared", [
         {"agent": {"name": "X", "workspace": "@X"}},
-        {"workspace_type": "ordinary", "agent": None},
+        {"agent": "@Nexus/instructions/duet-core/agents/GeneralPurpose.md"},
+        {"agent": "   "},
+        {"agent": 42},
+        {"default_agent": "GeneralPurpose"},
+        {"workspace_type": "ordinary"},
         {"workspace_type": "agent"},
-        {"workspace_type": "agent", "agent": 42},
-        {"workspace_type": "agent", "agent": {"name": "X", "workspace": "@Y"}},
-        {"workspace_type": "agent", "agent": {"name": "Y", "workspace": "@X"}},
-        {"workspace_type": "agent", "agent": {"name": "X", "workspace": "@X"}, "skills": []},
-        {"workspace_type": "agent", "agent": {"name": "X", "workspace": "@X"}, "system_prompt": None},
         {"workspace_type": "other"},
+        {"system_prompt": None},
     ])
-    def test_rejects_conflicting_workspace_identity(self, tmp_path, declared):
+    def test_rejects_retired_and_invalid_agent_declarations(self, tmp_path, declared):
         _write(tmp_path, {"version": 4, "name": "X", **declared})
         errors = []
         assert read_manifest(tmp_path, errors) is None
         assert errors[0]["reason_code"] == "invalid_manifest"
         assert errors[0]["description"]
-
-    def test_system_prompt_empty_string(self, tmp_path: Path) -> None:
-        _write(tmp_path, {"version": 4, "name": "X", "system_prompt": "  "})
-        errors: list[dict] = []
-        assert read_manifest(tmp_path, errors) is None
-        assert errors[0]["reason_code"] == "invalid_manifest"
-        assert "system_prompt" in errors[0]["description"]
 
 class TestWorkspaceIndex:
     """`name`, `icon` and `ticket-code` come from the frontmatter of `INDEX.md`."""

@@ -272,7 +272,7 @@ class TestAddWorktree:
                         '{"version": 4, "git_repos": {"Genesis": "https://example.com/genesis"}}',
                         code or "")
         world.workspaces.append(WorkspaceRef("Genesis", inner, parent="Lab"))
-        world.ok("edit_ticket", ticket=NUMBER, additional_workspaces=["@Genesis"])
+        world.ok("edit_ticket", ticket=NUMBER, additional_projects=["@Genesis"])
         before = snapshot(world)
         text = world.error("add_worktree", ticket=NUMBER, repo="Genesis", branch=BRANCH)
         assert ("`Genesis` is not declared in `git_repos` of Lab or of a desk inheriting its "
@@ -883,7 +883,7 @@ class TestAnswers:
 
     def test_resolve_paths(self, branched: World) -> None:
         text = render_markdown(resolve_paths([f"@{NUMBER}"], branched.repos, branched.workspaces))
-        assert text.endswith("Project DUE001, in work. Owner workspace: Lab.\n\n"
+        assert text.endswith("Task DUE001, in work. Owner project: Lab.\n\n"
                              + self.block(branched))
 
     def test_ticket_without_branch_shows_nothing_new(self, world: World) -> None:
@@ -895,7 +895,7 @@ class TestAnswers:
         env = TicketEnv(branched.workspaces, TODAY, branched.repos)
         text = ticket_orientation(env, *find_for_orientation(env, "due001"))
         assert text.startswith(
-            "**Ticket:** `@DUE001` Probe — project, in work. Owner workspace: Lab.")
+            "**Ticket:** `@DUE001` Probe — task, in work. Owner project: Lab.")
         assert text.endswith(self.block(branched))
 
     def test_orientation_section_without_branch(self, world: World) -> None:

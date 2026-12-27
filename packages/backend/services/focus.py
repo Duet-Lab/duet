@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -64,20 +65,21 @@ class Context:
 
 
 def build_context(owner: TicketOwner, ticket: Ticket, directory: WorkspaceDirectory,
-                  refs: dict[int, WorkspaceRef], parents: dict[int, int | None]) -> Context:
+                  refs: dict[int, WorkspaceRef], parents: dict[int, int | None],
+                  meta_roots: list[int] | None = None) -> Context:
     context = Context(owner, ticket, effective_workspaces(ticket, owner))
     by_folder = {ref.folder: key for key, ref in refs.items()}
     visited: dict[int, Node | None] = {}
 
     def include(key: int | None) -> Node | None:
-        """Return the nearest ordinary node. Broken links split the tree."""
+        """Return the project node. Broken links split the tree."""
         if key is None:
             return None
         if key in visited:
             return visited[key]
         visited[key] = None
         if key not in refs:
-            context.errors.append("* A workspace ancestor is missing from the registry.")
+            context.errors.append("* A project ancestor is missing from the registry.")
             return None
         ref = refs[key]
         parent = include(parents[key])
@@ -85,16 +87,16 @@ def build_context(owner: TicketOwner, ticket: Ticket, directory: WorkspaceDirect
         if not manifest:
             context.errors.append(f"* {code('@' + ref.name)}: {problem} The ancestry is incomplete.")
             return None
-        if manifest.deploy_mode == "agent":
-            visited[key] = parent
-            return parent
-        role = ("Enterprise" if parents[key] is None else
+        role = ("Meta Project" if (parents[key] is None and manifest.meta) else
+                "Enterprise" if parents[key] is None else
                 "Business Desk" if manifest.inherits_tickets else "Business")
         node = Node(ref.name, ref.folder, role, manifest, parent)
         (parent.children if parent else context.roots).append(node)
         visited[key] = node
         return node
 
+    for meta_key in meta_roots or ():
+        include(meta_key)
     home = include(by_folder[owner.folder])
     result = context.workspaces
     if result.issue:
@@ -156,7 +158,7 @@ def focus_folders(context: Context, data: Path) -> list[dict]:
     """The folders of a focus ticket for a shell to show: what `render_context` names for agents.
 
     Each is `{address, path, kind, exists}`; `kind` is `ticket`, `worktree`,
-    `workspace`, `product`, or `reference`. `@DuetData` is for agents only and
+    `project`, `product`, or `reference`. `@DuetData` is for agents only and
     is left out.
     """
     ticket = context.ticket
@@ -164,7 +166,7 @@ def focus_folders(context: Context, data: Path) -> list[dict]:
     rows = [("ticket", ticket.number, ticket.folder)]
     rows += [("worktree", f"{alias}.wt-{ticket.number}", repos / f"{alias}.wt-{ticket.number}")
              for alias in ticket.branches.repos]
-    rows += [("workspace", node.name, node.folder) for node in _tree(context.roots)[1]]
+    rows += [("project", node.name, node.folder) for node in _tree(context.roots)[1]]
     for products, kind in [(True, "product"), (False, "reference")]:
         rows += [(kind, f"{alias}.git", repos / f"{alias}.git") for alias in _repositories(context, products)]
     return [{"address": f"@{name}", "path": str(folder), "kind": kind, "exists": Path(folder).is_dir()}
@@ -208,7 +210,7 @@ def render_context(context: Context, data: Path) -> str:
         lines += ["", "**Errors:**", "", *context.errors]
     steps = []
     if nodes:
-        steps += ["1. Read the workspace entry points in order:",
+        steps += ["1. Read the project entry points in order:",
                   *(f"   - {code(str(node.folder / 'INDEX.md'))}" for node in nodes)]
     if ticket.has_index and not ticket.read_error:
         steps += [f"{2 if nodes else 1}. Read the focus ticket entry point:",
@@ -216,3 +218,47 @@ def render_context(context: Context, data: Path) -> str:
     if steps:
         lines += ["", "**Next immediate steps:**", "", *steps]
     return "\n".join(lines)
+
+
+def context_workspace_declarations(context: Context) -> tuple[list[str], dict]:
+    """Collect effective standalone `skills` and `mcp_servers` across `context`'s project tree.
+
+    A descendant project overrides an ancestor project's skill of the same
+    deploy name; sibling branches keep their own entries so genuine collisions
+    surface during staging.
+    """
+    raw_skills: list[tuple[int, str]] = []
+    overridden: set[int] = set()
+    merged_mcp: dict = {}
+
+    def _skill_key(ref: str) -> str:
+        tail = ref.rstrip("/").rsplit("/", 1)[-1]
+        return unicodedata.normalize("NFC", tail).casefold()
+
+    def walk(node: Node, inherited: dict[str, int]) -> dict[str, int]:
+        local = dict(inherited)
+        if node.manifest:
+            for ref in node.manifest.skills or []:
+                key = _skill_key(ref)
+                if key in local:
+                    overridden.add(local[key])
+                slot = len(raw_skills)
+                local[key] = slot
+                raw_skills.append((slot, ref))
+            if node.manifest.mcp_servers:
+                merged_mcp.update(node.manifest.mcp_servers)
+        for child in node.children:
+            if child.manifest is not None:
+                walk(child, local)
+        return local
+
+    meta_inherited: dict[str, int] = {}
+    for root in context.roots:
+        if root.manifest and root.manifest.meta:
+            meta_inherited = walk(root, meta_inherited)
+    for root in context.roots:
+        if not (root.manifest and root.manifest.meta):
+            walk(root, meta_inherited)
+
+    skills = list(dict.fromkeys(ref for slot, ref in raw_skills if slot not in overridden))
+    return skills, merged_mcp

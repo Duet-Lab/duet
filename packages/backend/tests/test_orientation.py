@@ -44,7 +44,7 @@ def _ticket(workspace: Path, shelf: str, folder: str, frontmatter: str = "") -> 
     ticket = workspace / shelf / folder
     ticket.mkdir(parents=True)
     (ticket / "INDEX.md").write_text(
-        f"---\nfolder-type: ticket\nticket-type: project\n{frontmatter}---\n\n# {folder}\n",
+        f"---\nfolder-type: ticket\nticket-type: task\n{frontmatter}---\n\n# {folder}\n",
         encoding="utf-8")
     return ticket
 
@@ -131,16 +131,16 @@ class TestOrientationWorkspace:
             "**User:** `Human`\n\n"
             "**Paths:**\n"
             f"* `@DuetData` (path to DuetData): `{duet_data}`\n"
-            f"* `@Root` (root workspace folder): `{root}`\n"
-            f"* `@Lab` (active workspace folder — this session's system prompt and skills "
+            f"* `@Root` (root project folder): `{root}`\n"
+            f"* `@Lab` (active project folder — this session's system prompt and skills "
             f"are deployed here): `{lab}`\n"
             f"* `@duet-work.git` (git-repo): `{repos / 'duet-work.git'}`\n"
             f"* `@Duet.git` (git-repo): `{repos / 'Duet.git'}`\n"
             f"* `@cookbook.git` (reference repo, read-only): `{repos / 'cookbook.git'}`\n"
             "\n"
             "**Next immediate steps:**\n"
-            f"* Read root workspace entry point: `{root / 'INDEX.md'}`\n"
-            f"* Read workspace entry point: `{lab / 'INDEX.md'}`"
+            f"* Read root project entry point: `{root / 'INDEX.md'}`\n"
+            f"* Read project entry point: `{lab / 'INDEX.md'}`"
         )
 
     def test_ticket_code_is_given_when_the_workspace_declares_one(
@@ -163,11 +163,11 @@ class TestOrientationWorkspace:
             "**User:** `Human`\n\n"
             "**Paths:**\n"
             f"* `@DuetData` (path to DuetData): `{duet_data}`\n"
-            f"* `@Root` (active root workspace folder — this session's system prompt and "
+            f"* `@Root` (active root project folder — this session's system prompt and "
             f"skills are deployed here): `{root}`\n"
             "\n"
             "**Next immediate steps:**\n"
-            f"* Read root workspace entry point: `{root / 'INDEX.md'}`"
+            f"* Read root project entry point: `{root / 'INDEX.md'}`"
         )
 
     def test_meta_root_workspace_lists_the_other_roots(self, tmp_path, db, monkeypatch) -> None:
@@ -189,18 +189,18 @@ class TestOrientationWorkspace:
             f"* `@DuetData` (path to DuetData): `{duet_data}`\n"
             f"* `@Base` ({ACTIVE_ROOT_LABEL}): `{base}`\n"
             "\n"
-            "**Other root workspaces** (this root workspace is meta: it manages the others):\n"
+            "**Other root projects** (this root project is meta: it manages the others):\n"
             f"* `@Lab`: `{lab}` — entry point `INDEX.md`\n"
             f"* `@Family`: `{family}` — entry point `INDEX.md`\n"
             "\n"
             "**Next immediate steps:**\n"
-            f"* Read root workspace entry point: `{base / 'INDEX.md'}`"
+            f"* Read root project entry point: `{base / 'INDEX.md'}`"
         )
         assert service.get_orientation(str(base)) == expected
         # A ticket folder of the meta workspace is no workspace folder
         assert service.get_orientation(str(ticket)) == "**User:** `Human`\n\n" + OUTSIDE_DUET
-        # The other root workspaces get no such section
-        assert "Other root workspaces" not in service.get_orientation(str(lab))
+        # The other root projects get no such section (though they include the meta root in Paths)
+        assert "Other root projects" not in service.get_orientation(str(lab))
 
     def test_workspace_under_a_meta_root_gets_no_list(self, tmp_path, db, monkeypatch) -> None:
         builder = DuetDataBuilder(tmp_path)
@@ -213,7 +213,7 @@ class TestOrientationWorkspace:
         ManifestBuilder.workspace(news, "News")
         Scanner(db, repos_path=builder.get_repos_path()).scan()
 
-        assert "Other root workspaces" not in OrientationService(db).get_orientation(str(news))
+        assert "Other root projects" not in OrientationService(db).get_orientation(str(news))
 
     def test_intermediate_parents_are_not_listed(self, tmp_path, db, monkeypatch) -> None:
         builder, _, lab = _lab(tmp_path, db, monkeypatch)
@@ -225,7 +225,7 @@ class TestOrientationWorkspace:
         answer = OrientationService(db).get_orientation(str(deep))
 
         assert f"`@Deep` ({ACTIVE_LABEL})" in answer
-        assert "`@Root` (root workspace folder)" in answer
+        assert "`@Root` (root project folder)" in answer
         assert "@Lab" not in answer
 
     @pytest.mark.parametrize("inside", ["work/LAB001_Task", "Research", "Research/deep/er"])
@@ -252,7 +252,7 @@ class TestOrientationWorkspace:
         else:
             answer = service.get_orientation(str(first), additional_folders=[str(lab), str(ticket)])
         assert answer.startswith("**User:** `Human`\n\n" + OUTSIDE_DUET + "\n\n")
-        assert "open a workspace to work on it (its owner workspace is `@Lab`)" in answer
+        assert "open a project to work on it (its owner project is `@Lab`)" in answer
         assert "**Ticket:**" not in answer
 
     def test_entry_point_body_is_not_needed(self, tmp_path, db, monkeypatch) -> None:
@@ -260,7 +260,7 @@ class TestOrientationWorkspace:
         _, service, lab = _lab(tmp_path, db, monkeypatch)
         write_index_body(lab, "# Lab\n")
         answer = service.get_orientation(str(lab))
-        assert f"* Read workspace entry point: `{lab / 'INDEX.md'}`" in answer
+        assert f"* Read project entry point: `{lab / 'INDEX.md'}`" in answer
 
     def test_declared_repo_is_listed_without_a_clone(self, tmp_path, db, monkeypatch) -> None:
         builder, service, lab = _lab(
@@ -305,19 +305,19 @@ class TestOrientationDesk:
             "**User:** `Human`\n\n"
             "**Paths:**\n"
             f"* `@DuetData` (path to DuetData): `{duet_data}`\n"
-            f"* `@Root` (root workspace folder): `{root}`\n"
-            f"* `@Lab` (tickets workspace — the tickets this workspace works on live here): "
+            f"* `@Root` (root project folder): `{root}`\n"
+            f"* `@Lab` (tickets project — the tickets this project works on live here): "
             f"`{lab}`\n"
-            f"* `@Desk` (active workspace folder — this session's system prompt and skills "
+            f"* `@Desk` (active project folder — this session's system prompt and skills "
             f"are deployed here): `{desk}`\n"
             f"* `@Duet.git` (git-repo): `{builder.get_repo_path('Duet')}`\n"
             "\n"
-            "**Ticket code:** `LAB`, inherited from `@Lab`: this workspace works on its tickets\n"
+            "**Ticket code:** `LAB`, inherited from `@Lab`: this project works on its tickets\n"
             "\n"
             "**Next immediate steps:**\n"
-            f"* Read root workspace entry point: `{root / 'INDEX.md'}`\n"
-            f"* Read tickets workspace entry point: `{lab / 'INDEX.md'}`\n"
-            f"* Read workspace entry point: `{desk / 'INDEX.md'}`"
+            f"* Read root project entry point: `{root / 'INDEX.md'}`\n"
+            f"* Read tickets project entry point: `{lab / 'INDEX.md'}`\n"
+            f"* Read project entry point: `{desk / 'INDEX.md'}`"
         )
 
     def test_tickets_workspace_is_the_nearest_coded_ancestor(self, tmp_path, db, monkeypatch):
@@ -357,15 +357,15 @@ class TestOrientationDesk:
         answer = OrientationService(db).get_orientation(str(desk))
 
         assert f"* `@Root` ({ROOT_LABEL}; {TICKETS_WORKSPACE_LABEL}): `{root}`" in answer
-        assert answer.count(f"Read root workspace entry point: `{root / 'INDEX.md'}`") == 1
-        assert "tickets workspace entry point" not in answer
+        assert answer.count(f"Read root project entry point: `{root / 'INDEX.md'}`") == 1
+        assert "tickets project entry point" not in answer
 
     def test_inherit_without_a_coded_ancestor_is_named(self, tmp_path, db, monkeypatch) -> None:
         _, service, lab = _lab(tmp_path, db, monkeypatch, ticket_code="inherit")
         answer = service.get_orientation(str(lab))
-        assert ("**Ticket code:** Error: this workspace has `ticket-code: inherit`, but no "
-                "workspace above it has a ticket code of its own") in answer
-        assert "tickets workspace" not in answer
+        assert ("**Ticket code:** Error: this project has `ticket-code: inherit`, but no "
+                "project above it has a ticket code of its own") in answer
+        assert "tickets project" not in answer
 
 
 class TestOrientationTicket:
@@ -392,7 +392,7 @@ class TestOrientationTicket:
             f"* `@Duet.git` (git-repo, the main clone on `main`): `{repo.resolve()}`\n"
             "\n"
             "**Declared by:**\n"
-            f"* `@Lab` (workspace folder): `{lab}`\n"
+            f"* `@Lab` (project folder): `{lab}`\n"
             "\n"
             "**Next immediate steps:**\n"
             f"* Read git-repo entry point: `{worktree.resolve() / 'README.md'}`"
@@ -405,7 +405,7 @@ class TestOrientationTicket:
         answer = service.get_orientation(str(lab), ticket="LAB001")
         assert answer == (
             f"{plain}\n* Read ticket entry point: `{ticket / 'INDEX.md'}`\n\n"
-            "**Ticket:** `@LAB001` Task — project, in work. Owner workspace: Lab.\n\n"
+            "**Ticket:** `@LAB001` Task — task, in work. Owner project: Lab.\n\n"
             f"**Folder:** `{ticket}`\n\n"
             "No branch: work on this ticket goes to `main` in the main clones (`@<repo>.git`).")
 
@@ -427,30 +427,30 @@ class TestOrientationTicket:
         _, service, lab = _lab(tmp_path, db, monkeypatch, ticket_code="LAB")
         ticket = _ticket(lab, "archive/202611", "LAB002_Old")
         answer = service.get_orientation(str(lab), additional_folders=[str(ticket)])
-        assert "**Ticket:** `@LAB002` Old — project, closed (archived)." in answer
+        assert "**Ticket:** `@LAB002` Old — task, closed (archived)." in answer
 
     def test_desk_window_ticket(self, tmp_path, db, monkeypatch) -> None:
-        """Desk first, its ticket second, the owner third: the owner is its tickets workspace."""
+        """Desk first, its ticket second, the owner third: the owner is its tickets project."""
         builder, service, lab = _lab(tmp_path, db, monkeypatch, ticket_code="LAB")
         root = builder.get_root_workspace_path(0)
         desk = lab / "Desk"
         ManifestBuilder.workspace(desk, "Desk", ticket_code="inherit")
         Scanner(db, repos_path=builder.get_repos_path()).scan()
-        ticket = _ticket(lab, "work", "LAB001_DeskWork", 'additional-workspaces: ["@Desk"]\n')
+        ticket = _ticket(lab, "work", "LAB001_DeskWork", 'additional-projects: ["@Desk"]\n')
 
         answer = service.get_orientation(
             str(desk), additional_folders=[str(ticket), str(lab), str(builder.get_repo_path("Duet"))])
 
         steps = answer.split("**Next immediate steps:**\n")[1].split("\n\n")[0]
         assert steps == (
-            f"* Read root workspace entry point: `{root / 'INDEX.md'}`\n"
-            f"* Read tickets workspace entry point: `{lab / 'INDEX.md'}`\n"
-            f"* Read workspace entry point: `{desk / 'INDEX.md'}`\n"
+            f"* Read root project entry point: `{root / 'INDEX.md'}`\n"
+            f"* Read tickets project entry point: `{lab / 'INDEX.md'}`\n"
+            f"* Read project entry point: `{desk / 'INDEX.md'}`\n"
             f"* Read ticket entry point: `{ticket / 'INDEX.md'}`")
         assert answer.count(f"`@Lab` ({TICKETS_WORKSPACE_LABEL})") == 1
-        assert "owner workspace —" not in answer
-        assert "**Ticket:** `@LAB001` DeskWork — project, in work. Owner workspace: Lab." in answer
-        assert "**Additional workspaces:** `@Desk`." in answer
+        assert "owner project —" not in answer
+        assert "**Ticket:** `@LAB001` DeskWork — task, in work. Owner project: Lab." in answer
+        assert "**Additional projects:** `@Desk`." in answer
 
     def _genesis(self, tmp_path, db, monkeypatch, code: str | None = "GEN"):
         """Root with Lab (LAB) and Genesis (own code, or none) side by side."""
@@ -473,12 +473,12 @@ class TestOrientationTicket:
 
         answer = service.get_orientation(str(genesis), additional_folders=[str(ticket), str(lab)])
 
-        assert "**Ticket:** `@LAB001` Agents — project, in work. Owner workspace: Lab." in answer
+        assert "**Ticket:** `@LAB001` Agents — task, in work. Owner project: Lab." in answer
         assert f"* `@Lab` ({OWNER_LABEL}): `{lab}`" in answer
         steps = answer.split("**Next immediate steps:**\n")[1].split("\n\n")[0]
         assert steps.endswith(
-            f"* Read workspace entry point: `{genesis / 'INDEX.md'}`\n"
-            f"* Read ticket owner workspace entry point: `{lab / 'INDEX.md'}`\n"
+            f"* Read project entry point: `{genesis / 'INDEX.md'}`\n"
+            f"* Read ticket owner project entry point: `{lab / 'INDEX.md'}`\n"
             f"* Read ticket entry point: `{ticket / 'INDEX.md'}`")
         assert "cannot be worked on" not in answer
 
@@ -491,7 +491,7 @@ class TestOrientationTicket:
         _ticket(lab, "work", "LAB001_Task")
         for first in (lab, desk):
             answer = service.get_orientation(str(first), ticket="LAB001")
-            assert OWNER_LABEL not in answer and "ticket owner workspace entry point" not in answer
+            assert OWNER_LABEL not in answer and "ticket owner project entry point" not in answer
             assert answer.count(f": `{lab}`") == 1
 
     @pytest.mark.parametrize("with_folders", [False, True])
@@ -526,7 +526,7 @@ class TestOrientationTicket:
         Scanner(db, repos_path=builder.get_repos_path()).scan()
         _ticket(lab, "work", "LAB001_Task")
         answer = service.get_orientation(str(desk), ticket="LAB001")
-        assert "**Ticket:** `@LAB001` Task — project, in work. Owner workspace: Lab." in answer
+        assert "**Ticket:** `@LAB001` Task — task, in work. Owner project: Lab." in answer
 
     @pytest.mark.parametrize("where", ["repo", "worktree", "outside"])
     @pytest.mark.parametrize("how", ["ticket", "window"])
@@ -543,14 +543,14 @@ class TestOrientationTicket:
         if how == "ticket":
             answer = service.get_orientation(str(first), ticket="LAB001")
             line = ("Ticket `@LAB001` is no ticket of work here, because this folder is no "
-                    "workspace folder: open a workspace to work on it (its owner workspace is "
+                    "project folder: open a project to work on it (its owner project is "
                     '`@Lab`); `tickets(number="LAB001")` gives its card.')
         else:
             answer = service.get_orientation(
                 str(first), additional_folders=[str(builder.get_repo_path("Duet")), str(ticket)])
             line = ("The window's ticket folder `@LAB001` is no ticket of work here, because "
-                    "this folder is no workspace folder: open a workspace to work on it (its "
-                    'owner workspace is `@Lab`); `tickets(number="LAB001")` gives its card.')
+                    "this folder is no project folder: open a project to work on it (its "
+                    'owner project is `@Lab`); `tickets(number="LAB001")` gives its card.')
         assert answer == f"{service.get_orientation(str(first))}\n\n{line}"
         assert "**Ticket:**" not in answer and "Read ticket entry point" not in answer
 
@@ -649,9 +649,9 @@ class TestOrientationTicket:
 
     def test_unknown_additional_workspace_is_explained(self, tmp_path, db, monkeypatch) -> None:
         _, service, lab = _lab(tmp_path, db, monkeypatch, ticket_code="LAB")
-        _ticket(lab, "work", "LAB001_Task", 'additional-workspaces: ["@Nowhere"]\n')
+        _ticket(lab, "work", "LAB001_Task", 'additional-projects: ["@Nowhere"]\n')
         answer = service.get_orientation(str(lab), ticket="LAB001")
-        assert "No registered workspace named `@Nowhere`." in answer
+        assert "No registered project named `@Nowhere`." in answer
 
 
 class TestOrientationRepo:
@@ -676,16 +676,16 @@ class TestOrientationRepo:
 
         assert service.get_orientation(str(repo / "packages" / "backend")) == (
             "**User:** `Human`\n\n"
-            "Not a workspace folder: this path is inside a git-repo.\n"
+            "Not a project folder: this path is inside a git-repo.\n"
             "\n"
             "**Paths:**\n"
             f"* `@DuetData` (path to DuetData): `{duet_data}`\n"
             f"* `@Duet.git` (git-repo): `{repo}`\n"
             "\n"
             "**Declared by:**\n"
-            f"* `@Lab` (workspace folder): `{lab}`\n"
-            f"* `@Other` (workspace folder): `{other}`\n"
-            f"* `@Reader` (workspace folder, read-only reference): `{reader}`\n"
+            f"* `@Lab` (project folder): `{lab}`\n"
+            f"* `@Other` (project folder): `{other}`\n"
+            f"* `@Reader` (project folder, read-only reference): `{reader}`\n"
             "\n"
             "**Next immediate steps:**\n"
             f"* Read git-repo entry point: `{repo / 'README.md'}`"
@@ -697,7 +697,7 @@ class TestOrientationRepo:
         answer = service.get_orientation(str(repo))
 
         assert answer.startswith("**User:** `Human`\n\n" + INSIDE_REPO)
-        assert answer.endswith("**Declared by:**\nno workspace declares this repo")
+        assert answer.endswith("**Declared by:**\nno project declares this repo")
         assert "Next immediate steps" not in answer
 
     def test_worktree_folder_stands_for_its_repo(self, tmp_path, db, monkeypatch) -> None:
@@ -708,7 +708,7 @@ class TestOrientationRepo:
         worktree.mkdir()
         answer = service.get_orientation(str(worktree))
         assert f"* `@Duet.git` (git-repo): `{builder.get_repo_path('Duet')}`" in answer
-        assert "`@Lab` (workspace folder)" in answer
+        assert "`@Lab` (project folder)" in answer
 
 
 class TestOrientationOutside:
@@ -717,7 +717,7 @@ class TestOrientationOutside:
     def test_folder_outside_duet(self, tmp_path, db, monkeypatch) -> None:
         _, service, _ = _lab(tmp_path, db, monkeypatch)
         assert service.get_orientation("/some/random/path") == "**User:** `Human`\n\n" + OUTSIDE_DUET
-        assert OUTSIDE_DUET == "Not a workspace folder: this path is outside Duet."
+        assert OUTSIDE_DUET == "Not a project folder: this path is outside Duet."
 
     def test_repos_folder_itself(self, tmp_path, db, monkeypatch) -> None:
         builder, service, _ = _lab(tmp_path, db, monkeypatch)
@@ -865,7 +865,7 @@ class TestDeployInstructionsService:
         DuetDataBuilder(tmp_path).build(monkeypatch)
         service = OrientationService(db)
         result = service.deploy_instructions(str(tmp_path / "elsewhere"))
-        assert result == {"status": "unknown", "reason": "not_a_workspace_folder"}
+        assert result == {"status": "unknown", "reason": "not_a_project_folder"}
 
     def test_deploys_for_resolved_workspace(self, tmp_path, db, monkeypatch):
         builder = DuetDataBuilder(tmp_path)
@@ -896,20 +896,18 @@ class TestDeployInstructionsService:
             tmp_path, db, monkeypatch, git_repos={"Duet": "https://github.com/x/duet"}
         )
         result = service.deploy_instructions(str(builder.get_repo_path("Duet")))
-        assert result == {"status": "unknown", "reason": "not_a_workspace_folder"}
+        assert result == {"status": "unknown", "reason": "not_a_project_folder"}
 
 
 class TestOrientationCalibration:
     """A session's reading of its system prompt is echoed; the common one answers the right key."""
 
-    PROMPT = "@Duet.git/prompts/assistant.md"
-
     def _calibrated(self, tmp_path, db, monkeypatch, key: str = "Lantern", body: str = "Common reading."):
-        builder, service, lab = _lab(tmp_path, db, monkeypatch, system_prompt=self.PROMPT)
-        prompts = builder.get_repo_path("Duet") / "prompts"
-        prompts.mkdir(parents=True, exist_ok=True)
-        (prompts / "assistant.md").write_text("---\nname: assistant\n---\n\nPrompt.\n", encoding="utf-8")
-        (prompts / "assistant-calibration.md").write_text(
+        builder, service, lab = _lab(tmp_path, db, monkeypatch, agent="Assistant")
+        agents_dir = lab / "instructions" / "assistant" / "agents"
+        agents_dir.mkdir(parents=True, exist_ok=True)
+        (agents_dir / "Assistant.md").write_text("---\nname: Assistant\nicon: 🤖\ndescription: Assistant\n---\n\nPrompt.\n", encoding="utf-8")
+        (agents_dir / "Assistant-calibration.md").write_text(
             f"---\nkey: {key}\n---\n\n{body}\n", encoding="utf-8"
         )
         return service, lab
@@ -974,7 +972,7 @@ class TestOrientationCalibration:
 
     def test_no_calibration_without_the_file(self, tmp_path, db, monkeypatch) -> None:
         service, lab = self._calibrated(tmp_path, db, monkeypatch)
-        next(tmp_path.rglob("assistant-calibration.md")).unlink()
+        next(tmp_path.rglob("Assistant-calibration.md")).unlink()
         assert service.get_orientation(str(lab), key="Lantern", interpretation="Mine.").endswith("> Mine.")
 
     @pytest.mark.parametrize("content", [
@@ -989,7 +987,7 @@ class TestOrientationCalibration:
     def test_malformed_calibration_gives_nothing(self, tmp_path, db, monkeypatch, content, key) -> None:
         service, lab = self._calibrated(tmp_path, db, monkeypatch)
         plain = service.get_orientation(str(lab))
-        next(tmp_path.rglob("assistant-calibration.md")).write_text(content, encoding="utf-8")
+        next(tmp_path.rglob("Assistant-calibration.md")).write_text(content, encoding="utf-8")
         assert service.get_orientation(str(lab), key=key, interpretation="Mine.") == (
             plain + "\n\n**Your interpretation, as sent:**\n\n> Mine."
         )
@@ -1085,7 +1083,7 @@ class TestTabContext:
                                   reference_repos={"Book": "https://example.org/book"})
         ManifestBuilder.workspace(lab / "B", "B", ticket_code="inherit")
         Scanner(db, repos_path=builder.get_repos_path()).scan()
-        group = _ticket(lab, "archive", "LABX01_Group", 'additional-workspaces: ["@A","@B"]\n')
+        group = _ticket(lab, "archive", "LABX01_Group", 'additional-projects: ["@A","@B"]\n')
         child = _ticket(lab, "backlog", "LAB001_Task", 'parent: LABX01\n')
         return service, lab, group / "INDEX.md", child / "INDEX.md"
 
@@ -1098,8 +1096,8 @@ class TestTabContext:
             ("Root", "Enterprise"), ("└── Lab", "Business"), ("├── A", "Business Desk"),
             ("├── B", "Business Desk"), ("└── LAB001", "Focus Ticket")]
         assert "**Ticket code:** `LAB`, owned by `@Lab`." in answer
-        assert "**Focus ticket:** `@LAB001` Task — project, in backlog." in answer
-        assert "**Additional workspaces:** `@A`, `@B` (inherited from `@LABX01`)." in answer
+        assert "**Focus ticket:** `@LAB001` Task — task, in backlog." in answer
+        assert "**Additional projects:** `@A`, `@B` (inherited from `@LABX01`)." in answer
         assert "**Errors:**" not in answer and "main" not in answer
         assert str(group) not in answer
         steps = answer.split("**Next immediate steps:**")[1]
@@ -1107,29 +1105,29 @@ class TestTabContext:
             str(w / "INDEX.md") for w in [lab.parent, lab, lab / "A", lab / "B", child.parent]]
         assert answer.index("@R.git") < answer.index("@S.git") < answer.index("@P.git") < answer.index("@Q.git")
         assert "@Book.git" in answer and "@Private.git" not in answer
-        group.write_text('---\nadditional-workspaces: ["@B", "@A"]\n---\n', encoding="utf-8")
+        group.write_text('---\nadditional-projects: ["@B", "@A"]\n---\n', encoding="utf-8")
         swapped = service.tab_context("LAB001")
         assert set(steps.splitlines()) == set(swapped.split("**Next immediate steps:**")[1].splitlines())
         window = service.get_orientation(str(lab), ticket="LAB001")
         reads = [line.split("`")[1] for line in window.splitlines() if line.startswith("* Read ")]
         assert reads == [str(w / "INDEX.md") for w in [lab.parent, lab, lab / "B", lab / "A", child.parent]]
-        assert f"* `@B` (additional workspace of the ticket): `{lab / 'B'}`" in window
+        assert f"* `@B` (additional project of the ticket): `{lab / 'B'}`" in window
         assert "@R.git` (git-repo)" in window and "@Book.git` (reference repo, read-only)" in window
         assert window.count("`@P.git`") == 1
 
     def test_source_errors_and_live_repair(self, context):
         service, lab, group, child = context
-        group.write_text('---\nadditional-workspaces: ["@A", "@Missing"]\n---\n', encoding="utf-8")
+        group.write_text('---\nadditional-projects: ["@A", "@Missing"]\n---\n', encoding="utf-8")
         answer = service.tab_context("LAB001")
-        assert "`@LABX01/INDEX.md` (`additional-workspaces`): No registered workspace named `@Missing`." in answer
+        assert "`@LABX01/INDEX.md` (`additional-projects`): No registered project named `@Missing`." in answer
         assert "@R.git" in answer and "@P.git" not in answer
-        group.write_text('---\nadditional-workspaces: ["@A"]\n---\n', encoding="utf-8")
+        group.write_text('---\nadditional-projects: ["@A"]\n---\n', encoding="utf-8")
         assert "**Errors:**" not in service.tab_context("LAB001")
         (lab / "A" / "INDEX.md").unlink()
         answer = service.tab_context("LAB001")
         assert "**Errors:**" in answer and str(lab / "A" / "INDEX.md") not in answer
         assert "@P.git" not in answer and "@R.git" not in answer
-        child.write_text("---\nadditional-workspaces: []\n---\n", encoding="utf-8")
+        child.write_text("---\nadditional-projects: []\n---\n", encoding="utf-8")
         answer = service.tab_context("LAB001")
         assert "@P.git" in answer and "@Private.git" in answer
         child.unlink()
@@ -1141,12 +1139,12 @@ class TestTabContext:
 
     def test_no_raw_instructions(self, context):
         service, _, group, _ = context
-        group.write_text('---\nadditional-workspaces: ["@Missing```\\n# Heading", "@B"]\n---\nsecret body', encoding="utf-8")
+        group.write_text('---\nadditional-projects: ["@Missing```\\n# Heading", "@B"]\n---\nsecret body', encoding="utf-8")
         answer = service.tab_context("LAB001")
         assert "\n# Heading" not in answer and "secret body" not in answer
         assert "````@Missing```\\u000a# Heading````" in answer
 
-    def test_multiple_roots_skip_agents_and_split_at_broken_links(self, tmp_path, db, monkeypatch):
+    def test_multiple_roots_skip_bundles_and_split_at_broken_links(self, tmp_path, db, monkeypatch):
         builder = DuetDataBuilder(tmp_path)
         for name in ["Root", "Other", "Unrelated"]:
             builder.add_root_workspace(name)
@@ -1154,15 +1152,15 @@ class TestTabContext:
         root, other = (builder.get_root_workspace_path(i) for i in (0, 1))
         ManifestBuilder.workspace(root, "Root", ticket_code="ABC", meta=True)
         ManifestBuilder.workspace(other, "Other", git_repos={"Up": "https://example.org/u"})
-        agent = other / "Agent"
-        ManifestBuilder.workspace(agent, "Agent", workspace_type="agent",
-                                  agent={"name": "Agent", "workspace": "@Agent"})
-        middle = agent / "Middle"
+        agent_file = other / "instructions" / "helper" / "agents" / "Agent.md"
+        agent_file.parent.mkdir(parents=True, exist_ok=True)
+        agent_file.write_text("---\nname: Agent\nicon: 🤖\ndescription: Agent\n---\nPrompt.\n", encoding="utf-8")
+        middle = other / "Middle"
         ManifestBuilder.workspace(middle, "Middle")
         leaf = middle / "Leaf"
         ManifestBuilder.workspace(leaf, "Leaf")
         Scanner(db, repos_path=builder.get_repos_path()).scan()
-        ticket = _ticket(root, "archive", "ABCA01_Old", 'additional-workspaces: ["@Root", "@Leaf"]\n')
+        ticket = _ticket(root, "archive", "ABCA01_Old", 'additional-projects: ["@Root", "@Leaf"]\n')
         service = OrientationService(db)
         answer = service.tab_context("ABCA01")
         assert "**Errors:**" not in answer, answer
@@ -1170,14 +1168,13 @@ class TestTabContext:
         assert "Agent" not in tree and "Unrelated" not in answer
         assert "└── ABCA01" in tree and "\n\nOther" in tree and "└── Middle" in tree
         assert "@Up.git" in answer and "closed (archived)" in answer
-        assert str(agent / "INDEX.md") not in answer
         (middle / "context.json").unlink()
         answer = service.tab_context("ABCA01")
         assert "**Errors:**" in answer and "@Up.git" not in answer
         assert "\n\nLeaf" in answer and str(leaf / "INDEX.md") in answer
-        (ticket / "INDEX.md").write_text('---\nadditional-workspaces: ["@Agent"]\n---\n', encoding="utf-8")
+        (ticket / "INDEX.md").write_text('---\nadditional-projects: ["@Agent"]\n---\n', encoding="utf-8")
         answer = service.tab_context("ABCA01")
-        assert "Agent installations" in answer and str(agent / "INDEX.md") not in answer
+        assert "No registered project named `@Agent`." in answer
 
     def test_roles_and_conflicting_addresses(self, context):
         service, lab, group, _ = context
@@ -1198,7 +1195,7 @@ async def test_orientation_over_http(tmp_path, db, monkeypatch):
     from mcp.server.fastmcp import FastMCP
 
     _, service, lab = _lab(tmp_path, db, monkeypatch, ticket_code="LAB")
-    _ticket(lab, "work", "LAB001_Task", 'additional-workspaces: ["@Nowhere"]\n')
+    _ticket(lab, "work", "LAB001_Task", 'additional-projects: ["@Nowhere"]\n')
     monkeypatch.setattr(mcp_handler, "_orientation_service", service)
     isolated = FastMCP("test", json_response=True, streamable_http_path="/")
     isolated._tool_manager = mcp_handler.mcp._tool_manager
@@ -1225,7 +1222,7 @@ async def test_orientation_over_http(tmp_path, db, monkeypatch):
         assert schemas["orientation"]["required"] == ["path"]
         for action in ["new_ticket", "edit_ticket"]:
             properties = schemas[action]["properties"]
-            assert "additional_workspaces" in properties and "workspaces" not in properties
+            assert "additional_projects" in properties and "additional_workspaces" not in properties and "workspaces" not in properties
 
         async def call(arguments):
             response = await rpc("tools/call", {"name": "orientation", "arguments": arguments}, 3)

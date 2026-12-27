@@ -17,7 +17,7 @@ describe('ServerTicketService', () => {
         const made = await new ServerTicketService({ ticketAction }).create('DuetLab', 'ui research');
 
         // The name goes as typed: the folder name is made by the server; the code too, from the workspace's name
-        expect(ticketAction).toHaveBeenCalledWith('new_ticket', { name: 'ui research', workspace: 'DuetLab' });
+        expect(ticketAction).toHaveBeenCalledWith('new_ticket', { name: 'ui research', project: 'DuetLab' });
         expect(made).toEqual({
             number: 'DUE039', shelf: 'work', folder: 'DUE039_UiResearch', path: '/drive/DuetLab/work/DUE039_UiResearch'
         });

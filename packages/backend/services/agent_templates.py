@@ -1,4 +1,4 @@
-"""Render workspace instruction templates with Chevron and Duet-owned file lookup."""
+"""Render instruction templates with Chevron and Duet-owned file lookup."""
 
 from __future__ import annotations
 
@@ -30,6 +30,9 @@ class AgentInstallError(AgentDeployError):
 
 
 _FENCE = re.compile(r"^---[ \t]*(?:\n|$)", re.MULTILINE)
+_PART_PREFIX_RE = re.compile(r"^(?:H([234])|(TXT))-.+\.md$")
+_ATX_HEADING_RE = re.compile(r"^(#{1,6})[ \t]+\S", re.MULTILINE)
+_CODE_FENCE_RE = re.compile(r"^(`{3,}|~{3,})")
 
 
 def frontmatter(text: str, ref: str) -> tuple[dict, str]:
@@ -40,13 +43,81 @@ def frontmatter(text: str, ref: str) -> tuple[dict, str]:
     closing = _FENCE.search(text, opening.end())
     if not closing:
         raise AgentDeployError(ref, "unclosed frontmatter")
+    raw_block = text[opening.end():closing.start()]
     try:
-        meta = yaml.safe_load(text[opening.end():closing.start()])
+        meta = yaml.safe_load(raw_block)
     except (yaml.YAMLError, ValueError, TypeError, OverflowError) as exc:
-        raise AgentDeployError(ref, f"invalid YAML frontmatter: {exc}") from exc
+        hint = (
+            " (quote alpha paths that start with '@', e.g. \"@Project/...\")"
+            if isinstance(exc, yaml.YAMLError) and "@" in raw_block
+            else ""
+        )
+        raise AgentDeployError(ref, f"invalid YAML frontmatter: {exc}{hint}") from exc
     if meta is not None and not isinstance(meta, dict):
         raise AgentDeployError(ref, "frontmatter must be a mapping")
     return meta or {}, text[closing.end():]
+
+
+def _strip_code_fences(text: str) -> str:
+    out: list[str] = []
+    in_fence = False
+    marker = ""
+    for line in text.splitlines():
+        stripped = line.lstrip()
+        if not in_fence:
+            match = _CODE_FENCE_RE.match(stripped)
+            if match:
+                in_fence = True
+                marker = match.group(1)
+                continue
+            out.append(line)
+        elif stripped.startswith(marker[0] * len(marker)) and not stripped[len(marker):].strip():
+            in_fence = False
+    return "\n".join(out)
+
+
+def _flatten_literals(tokens: list[tuple[str, object]], partials: dict[str, list]) -> str:
+    chunks: list[str] = []
+    for tag, val in tokens:
+        if tag == "literal" and isinstance(val, str):
+            chunks.append(val)
+        elif tag == "partial" and isinstance(val, str) and val in partials:
+            chunks.append(_flatten_literals(partials[val], partials))
+    return "".join(chunks)
+
+
+def _check_part_outline(ref: str, tokens: list[tuple[str, object]], partials: dict[str, list]) -> None:
+    """Enforce `H2-`, `H3-`, `H4-`, or `TXT-` filename prefix and heading invariant in `parts/`."""
+    filename = ref.rsplit("/", 1)[-1]
+    match = _PART_PREFIX_RE.match(filename)
+    if not match:
+        raise AgentDeployError(
+            ref,
+            "files in parts/ must encode their top outline element in the filename prefix: "
+            "H2-<name>.md, H3-<name>.md, H4-<name>.md, or TXT-<name>.md",
+        )
+    flat = _strip_code_fences(_flatten_literals(tokens, partials))
+    headings = [len(m.group(1)) for m in _ATX_HEADING_RE.finditer(flat)]
+    if match.group(2) == "TXT":
+        if headings:
+            raise AgentDeployError(
+                ref,
+                f"TXT- part must not contain Markdown headings (found H{min(headings)})",
+            )
+        return
+    level = int(match.group(1))
+    first_line = next((ln for ln in flat.splitlines() if ln.strip()), "")
+    first_heading = _ATX_HEADING_RE.match(first_line)
+    if not first_heading or len(first_heading.group(1)) != level:
+        raise AgentDeployError(
+            ref,
+            f"H{level}- part must open with a level-{level} heading ('{'#' * level} ...')",
+        )
+    if headings and min(headings) < level:
+        raise AgentDeployError(
+            ref,
+            f"H{level}- part cannot contain a higher-level heading (found H{min(headings)})",
+        )
 
 
 def canonical(ref: str) -> str:
@@ -119,10 +190,13 @@ class _Undefined:
 class Templates:
     def __init__(self, resolve: Callable[[str], Path]):
         self.resolve = resolve
-        self.partials = {}
+        self.partials: dict[str, list] = {}
         self.files: dict[Path, str] = {}
+        self.dependencies: set[str] = set()
 
     def text(self, ref: str) -> str:
+        canonical_ref = canonical(ref) if ref.startswith("@") else ref
+        self.dependencies.add(canonical_ref)
         path = self.resolve(ref)
         if path not in self.files:
             if not path.is_file():
@@ -149,8 +223,14 @@ class Templates:
                 if name not in self.partials:
                     _, body = frontmatter(self.text(name), name)
                     self.partials[name] = self._tokens(name, body, chain)
-            elif tag in {"variable", "no escape", "section", "inverted section", "end"} and name != ".":
-                name = _Lookup(ref, name)
+                    if "/parts/" in name:
+                        _check_part_outline(name, self.partials[name], self.partials)
+            else:
+                if tag == "variable":
+                    # Markdown instruction templates never HTML-escape variables.
+                    tag = "no escape"
+                if tag in {"no escape", "section", "inverted section", "end"} and name != ".":
+                    name = _Lookup(ref, name)
             result.append((tag, name))
         return result
 
@@ -160,7 +240,10 @@ class Templates:
             if body_only:
                 _, text = frontmatter(text, ref)
             tokens = self._tokens(ref, text, {})
-            return chevron.render(tokens, scopes=[_json_scope(context), _Undefined()],
+            if "/parts/" in ref:
+                _check_part_outline(canonical(ref) if ref.startswith("@") else ref, tokens, self.partials)
+            scopes = [_json_scope(context), _Undefined()] if context else [_Undefined()]
+            return chevron.render(tokens, scopes=scopes,
                                   partials_dict=self.partials, partials_path=None)
         except AgentDeployError:
             raise

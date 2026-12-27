@@ -1,6 +1,6 @@
 ### Tickets of DuetLab (DUE)
 
-**Workspace folder:** `{root}/DuetLab`
+**Project folder:** `{root}/DuetLab`
 
 #### DUEX02 WorkDoctrine
 

@@ -187,10 +187,10 @@ export function ensureWorkspaceIndex(
   return true
 }
 
-/** Frontmatter fields of a new workspace: `folder-type: workspace` and `name`, the folder's name. */
+/** Frontmatter fields of a new project: `folder-type: project` and `name`, the folder's name. */
 export function newWorkspaceFields(folderPath: string): FrontmatterField[] {
   return [
-    ['folder-type', 'workspace'],
+    ['folder-type', 'project'],
     ['name', basename(folderPath)]
   ]
 }

@@ -1,4 +1,4 @@
-"""Focus tabs on disk, `DuetData/intents/bb`.
+"""Workspace tabs on disk, `DuetData/workspaces/bb`.
 
 ```text
 tabs.yaml                 pinned and active tabs, in their order on the bar

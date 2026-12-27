@@ -1,1 +1,1 @@
-Error: specify `parent`, or a workspace with `code` or `workspace`. Workspaces with ticket codes: DuetLab (DUE).
+Error: specify `parent`, or a project with `code` or `project`. Projects with ticket codes: DuetLab (DUE).

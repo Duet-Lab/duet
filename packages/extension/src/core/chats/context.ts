@@ -34,13 +34,13 @@ export class ChatScopeReader {
      *                   tickets workspace of the first folder is counted from it
      */
     async read(own: ChatWindow | null, directories: string[], registry: readonly WorkspaceEntity[], registryComplete: boolean): Promise<ChatScope> {
-        if (!own || !directories.length) { throw new Error('Чтобы начать чат, откройте локальное окно воркспейса или тикета Duet.'); }
-        if (!matchesDirectory(own.workspacePath, [directories[0]])) { throw new Error('Изменилась первая папка окна — папка воркспейса. Перед созданием чата заново откройте окно Duet.'); }
+        if (!own || !directories.length) { throw new Error('Чтобы начать чат, откройте локальное окно проекта или тикета Duet.'); }
+        if (!matchesDirectory(own.workspacePath, [directories[0]])) { throw new Error('Изменилась первая папка окна — папка проекта. Перед созданием чата заново откройте окно Duet.'); }
         const read = (directory: string) => this.manifest(directory).catch(() => {
             throw new Error(`Не удалось прочитать ${path.join(directory, 'INDEX.md')}. Проверьте доступ к файлу и повторите обновление.`);
         });
         const manifest = await read(own.workspacePath);
-        if (!manifest.name) { throw new Error('Не удалось прочитать имя воркспейса окна: нет context.json или name в INDEX.md.'); }
+        if (!manifest.name) { throw new Error('Не удалось прочитать имя проекта окна: нет context.json или name в INDEX.md.'); }
         const ticket = own.subject === 'intent' ? own.key.toUpperCase() : null;
         // The window's ticket belongs to its owner, which in a ticket window built around another workspace is not the first folder
         if (ticket && !own.ownerPath) {
@@ -49,7 +49,7 @@ export class ChatScopeReader {
         const ownerCode = !own.ownerPath ? null
             : ownTicketCode((own.ownerPath === own.workspacePath ? manifest : await read(own.ownerPath)).ticketCode);
         if (ticket && (!ownerCode || ticket.slice(0, 3) !== ownerCode || !/^[A-Z]{3}(?:\d{3}|[A-Z]\d{2})$/.test(ticket))) {
-            throw new Error('Тикет окна не соответствует ticket-code воркспейса, которому он принадлежит.');
+            throw new Error('Тикет окна не соответствует ticket-code проекта, которому он принадлежит.');
         }
         // The code of the first folder by the rule of the tickets workspace: its own, or the one it inherits
         const entity = workspaceByPath(registry, own.workspacePath);

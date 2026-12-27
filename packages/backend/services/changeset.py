@@ -1,10 +1,11 @@
-"""Read a workspace's change files and tell the version of each deployed entity.
+"""Read a project or bundle's change files and tell the version of each deployed entity.
 
-A change file is ``<workspace>/instructions/changeset/YYYY/MM/DD/HHMM_Name.md``.
+A change file is ``<bundle>/changeset/YYYY/MM/DD/HHMM_Name.md`` (or
+``<project>/instructions/changeset/YYYY/MM/DD/HHMM_Name.md``).
 Its frontmatter gives the ``timezone`` of the time in the path and ``affects``,
 the logical names of the entities it changed: ``agents/<agent>``,
-``skills/<skill>`` or ``skills/<skill>/<module>``. An entity's version is the
-path of the last change file that affects it.
+``modules/<module>``, ``skills/<skill>`` or ``skills/<skill>/<module>``. An
+entity's version is the path of the last change file that affects it.
 
 Any invalid change file raises AgentDeployError.
 """
@@ -22,6 +23,7 @@ from zoneinfo import ZoneInfo
 from .agent_templates import AgentDeployError, frontmatter
 
 CHANGESET_DIR = "instructions/changeset"
+BUNDLE_CHANGESET_DIR = "changeset"
 
 # Files that the OS or Drive may leave in any folder. Dotfiles are skipped too.
 _SERVICE_FILES = frozenset({"Icon\r", "desktop.ini", "Thumbs.db"})
@@ -42,8 +44,17 @@ class Versions:
         key = _key(kind, name)
         self._latest[key] = max(self._latest.get(key, (created, version)), (created, version))
 
+    def merge(self, other: "Versions") -> "Versions":
+        for key, value in other._latest.items():
+            self._latest[key] = max(self._latest.get(key, value), value)
+        return self
+
     def agent(self, name: str) -> str | None:
         return self._get("agents", name)
+
+    def module(self, name: str) -> str | None:
+        """The version of a skill-module."""
+        return self._get("modules", name)
 
     def skill(self, name: str) -> str | None:
         """The version of a skill, its modules included."""
@@ -54,10 +65,22 @@ class Versions:
         return latest[1] if latest else None
 
 
-def read_versions(workspace: Path, workspace_name: str) -> Versions:
-    """Read and check every change file of the workspace. No folder, no versions."""
-    root = workspace / CHANGESET_DIR
-    root_ref = f"@{workspace_name}/{CHANGESET_DIR}"
+def read_versions(project_folder: Path, project_name: str) -> Versions:
+    """Read and check every change file of a project (`<project>/instructions/changeset`)."""
+    root = project_folder / CHANGESET_DIR
+    root_ref = f"@{project_name}/{CHANGESET_DIR}"
+    return read_changeset_dir(root, root_ref)
+
+
+def read_bundle_versions(bundle_folder: Path, bundle_ref: str) -> Versions:
+    """Read and check every change file of an instruction bundle (`<bundle>/changeset`)."""
+    root = bundle_folder / BUNDLE_CHANGESET_DIR
+    root_ref = f"{bundle_ref.rstrip('/')}/{BUNDLE_CHANGESET_DIR}"
+    return read_changeset_dir(root, root_ref)
+
+
+def read_changeset_dir(root: Path, root_ref: str) -> Versions:
+    """Read and check every change file under `root`. No folder, no versions."""
     versions = Versions()
     for path in _change_files(root, root_ref):
         rel = path.relative_to(root).as_posix()
@@ -124,7 +147,7 @@ def _created(parts: list[int], timezone: object, ref: str) -> float:
 
 
 def _affects(value: object, ref: str) -> list[tuple[str, str]]:
-    """`(kind, name)` of each affected entity; a module counts as its skill.
+    """`(kind, name)` of each affected entity; a legacy `skills/<skill>/<module>` counts as both.
 
     A name that matches nothing deployed is valid: after a rename, `affects`
     lists the old name too.
@@ -134,14 +157,16 @@ def _affects(value: object, ref: str) -> list[tuple[str, str]]:
     entities = []
     for entry in value:
         kind, *names = entry.split("/") if isinstance(entry, str) else [None]
-        if (len(names) not in {"agents": (1,), "skills": (1, 2)}.get(kind, ())
+        if (len(names) not in {"agents": (1,), "modules": (1,), "skills": (1, 2)}.get(kind, ())
                 or any(not _is_logical_name(name) for name in names)):
             raise AgentDeployError(
                 ref,
-                f"invalid entry {entry!r} in 'affects'; expected agents/<agent>, skills/<skill> "
-                "or skills/<skill>/<module>, without file extensions",
+                f"invalid entry {entry!r} in 'affects'; expected agents/<agent>, modules/<module>, "
+                "skills/<skill> or skills/<skill>/<module>, without file extensions",
             )
         entities.append((kind, names[0]))
+        if kind == "skills" and len(names) == 2:
+            entities.append(("modules", names[1]))
     return entities
 
 

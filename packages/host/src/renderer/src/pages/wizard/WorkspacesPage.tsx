@@ -88,10 +88,10 @@ export function WorkspacesPage({
       <div>
         <h2 className="text-2xl font-semibold text-foreground flex items-center gap-2">
           <Globe size={24} />
-          Воркспейсы
+          Проекты
         </h2>
         <p className="text-muted-foreground mt-1">
-          Сканирование корневых воркспейсов и дерево воркспейсов
+          Сканирование корневых проектов и дерево проектов
         </p>
       </div>
 
@@ -101,7 +101,7 @@ export function WorkspacesPage({
 
         {!hasFolders && (
           <p className="text-sm text-muted-foreground">
-            Корневые воркспейсы не настроены. Добавьте их на шаге &laquo;Duet: пути&raquo;.
+            Корневые проекты не настроены. Добавьте их на шаге &laquo;Duet: пути&raquo;.
           </p>
         )}
 
@@ -224,7 +224,7 @@ function TreeNode({
         )}
         <span>{entity.icon}</span>
         <span>{entity.name}</span>
-        {entity.meta && <span className="text-[10px] text-amber-600">мета-воркспейс</span>}
+        {entity.meta && <span className="text-[10px] text-amber-600">мета-проект</span>}
       </div>
       {children.map((child) => (
         <TreeNode key={child.id} entity={child} tree={tree} depth={depth + 1} />

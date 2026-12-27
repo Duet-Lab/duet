@@ -31,6 +31,7 @@ import yaml
 import services.deploy_instructions as deploy_module
 from fileio import unlink_read_only
 from tests.fixtures import mode_here
+from services.agent_templates import AgentDeployError
 from services.deploy_instructions import (
     CLAUDE_DISALLOWED_TOOL,
     GENERATED_BANNER,
@@ -558,13 +559,17 @@ PROMPT_SOURCE = (
     "\n"
     "Ты ведёшь игру.\n"
 )
-SP = "@Src/prompts/game-master.md"
+SP = "@Src/instructions/prompts/agents/game-master.md"
 BANNER_LINE = f"<!-- {GENERATED_BANNER} from {SP} — edit the source, not this file -->\n"
 
 
-def _deploy_sp(ws, sources, entry=SP):
+def _deploy_sp(ws, sources, agent_name: str | None = None):
+    if agent_name is None:
+        agents_dir = sources / "instructions" / "prompts" / "agents"
+        files = sorted(agents_dir.glob("*.md")) if agents_dir.is_dir() else []
+        agent_name = files[0].stem if len(files) == 1 else "game-master"
     return deploy_instructions(
-        ws, _manifest(system_prompt=entry), None, _ws_folders(sources)
+        ws, _manifest(agent=agent_name), None, _ws_folders(sources)
     )
 
 
@@ -573,8 +578,12 @@ def _withdraw_sp(ws, sources):
 
 
 def _prompt_source(sources: Path, text: str = PROMPT_SOURCE, name: str = "game-master.md") -> None:
-    (sources / "prompts").mkdir(parents=True, exist_ok=True)
-    (sources / "prompts" / name).write_text(text, encoding="utf-8")
+    agents_dir = sources / "instructions" / "prompts" / "agents"
+    agents_dir.mkdir(parents=True, exist_ok=True)
+    for existing in agents_dir.glob("*.md"):
+        if existing.name != name:
+            existing.unlink()
+    (agents_dir / name).write_text(text, encoding="utf-8")
 
 
 def _frontmatter(path: Path) -> dict:
@@ -590,7 +599,7 @@ def _settings(ws: Path) -> dict:
 def test_skills_and_system_prompt_deploy_without_workspace_instruction_files(ws, sources):
     _make_skill(sources, "alpha")
     _prompt_source(sources)
-    manifest = _manifest(skills=["@Src/alpha"], system_prompt=SP)
+    manifest = _manifest(skills=["@Src/alpha"], agent="game-master")
     for _ in range(2):
         report = deploy_instructions(ws, manifest, None, _ws_folders(sources))
         assert report["warnings"] == []
@@ -629,7 +638,7 @@ def test_system_prompt_claude_agent(ws, sources):
 
 def test_system_prompt_keeps_the_authors_fields_and_drops_service_ones(ws, sources):
     _prompt_source(sources, PROMPT_SOURCE.replace("description:", (
-        "model: opus\ntools: [Read, Bash]\nkeep-coding-instructions: true\n"
+        "model: opus\ntools: [Read, Bash]\nkeep-coding-instructions: false\n"
         "duet-retired: 2026-01-01\nicon: 🎲\ndescription:"
     )))
     _deploy_sp(ws, sources)
@@ -639,7 +648,6 @@ def test_system_prompt_keeps_the_authors_fields_and_drops_service_ones(ws, sourc
         "disallowedTools": CLAUDE_DISALLOWED_TOOL,
         "model": "opus",
         "tools": ["Read", "Bash"],
-        "icon": "🎲",
     }
 
 
@@ -669,8 +677,8 @@ def test_system_prompt_merges_claude_disallowed_tools(ws, sources):
     assert already in (ws / AGENT_REL).read_text(encoding="utf-8")
 
     _prompt_source(sources, PROMPT_SOURCE.replace("description:", "disallowedTools: 42\ndescription:"))
-    report = _deploy_sp(ws, sources)
-    assert any("frontmatter layout" in w for w in report["warnings"])
+    with pytest.raises(AgentDeployError, match="frontmatter layout"):
+        _deploy_sp(ws, sources)
 
 
 # Values YAML 1.1 (PyYAML) and YAML 1.2 (Claude Code) read differently, or that
@@ -696,7 +704,7 @@ last: 'it''s'
 
 @pytest.mark.parametrize("source", [
     f"name: game-master\ndescription: Ведущий семейной игры\n{AUTHOR_FIELDS}",
-    f"{AUTHOR_FIELDS}keep-coding-instructions: true\ndescription: >\n  Ведущий\n  семейной игры\nname: 'game-master'\n",
+    f"{AUTHOR_FIELDS}keep-coding-instructions: false\ndescription: >\n  Ведущий\n  семейной игры\nname: 'game-master'\n",
     f"# a comment\nduet-retired: 2026-01-01\nname: game-master  # note\n{AUTHOR_FIELDS}description: Ведущий семейной игры\n",
 ])
 def test_system_prompt_keeps_the_authors_fields_as_written(ws, sources, source):
@@ -726,42 +734,40 @@ def test_system_prompt_keeps_a_block_value_at_the_end(ws, sources, last):
 
 
 @pytest.mark.parametrize("front", [
-    "{name: gm, model: opus}",
-    "  name: gm\n  model: opus\n  color: red",
-    "name: &n gm\nmodel: *n",
-    "? name\n: gm\n? model\n: opus",
+    "{name: game-master, model: opus}",
+    "  name: game-master\n  model: opus\n  color: red",
+    "name: &n game-master\nmodel: *n",
+    "? name\n: game-master\n? model\n: opus",
 ])
 def test_system_prompt_unsupported_frontmatter_layout_changes_nothing(ws, sources, front):
     _prompt_source(sources, f"---\n{front}\n---\nBody.\n")
-    [warning] = _deploy_sp(ws, sources)["warnings"]
-    assert "frontmatter layout" in warning
+    with pytest.raises(AgentDeployError, match="frontmatter layout"):
+        _deploy_sp(ws, sources)
     assert list(ws.iterdir()) == []
 
 
-def test_system_prompt_name_from_frontmatter_beats_file_stem(ws, sources):
+def test_system_prompt_name_mismatch_with_file_stem_is_rejected(ws, sources):
     _prompt_source(sources, PROMPT_SOURCE.replace("name: game-master", "name: gm"), name="other.md")
-    _deploy_sp(ws, sources, entry="@Src/prompts/other.md")
-    # file name, `name:` and the `agent` key all agree
-    assert [p.name for p in (ws / ".claude/agents").iterdir()] == ["gm.md"]
-    assert _frontmatter(ws / ".claude/agents/gm.md")["name"] == "gm"
-    assert _settings(ws)["agent"] == "gm"
+    with pytest.raises(AgentDeployError, match="must match filename stem"):
+        _deploy_sp(ws, sources, agent_name="other")
+    assert list(ws.iterdir()) == []
 
 
 @pytest.mark.parametrize("source, name, description", [
-    ("Just a body.\n", "game-master", "game-master"),
-    ("---\ndescription: About\n---\nBody.\n", "game-master", "About"),
+    ("---\nname: game-master\ndescription: About\n---\nBody.\n", "game-master", "About"),
     ("---\nname: gm\n---\nBody.\n", "gm", "gm"),
-    ("---\nname: gm\ndescription: '  '\n---\nBody.\n", "gm", "gm"),
-    # Text to PyYAML, a number to Claude Code's YAML 1.2 unless it is quoted.
-    ("---\nname: 1e3\n---\nBody.\n", "1e3", "1e3"),
+    ("---\nname: gm\ndescription: null\n---\nBody.\n", "gm", "gm"),
+    # Quoted text so YAML 1.2 (Claude Code) never parses 1e3 as a float.
+    ('---\nname: "1e3"\n---\nBody.\n', "1e3", "1e3"),
 ])
 def test_system_prompt_always_has_the_fields_claude_requires(ws, sources, source, name, description):
-    _prompt_source(sources, source)
-    assert _deploy_sp(ws, sources)["warnings"] == []
+    _prompt_source(sources, source, name=f"{name}.md")
+    assert _deploy_sp(ws, sources, agent_name=name)["warnings"] == []
+    file_banner = f"<!-- {GENERATED_BANNER} from @Src/instructions/prompts/agents/{name}.md — edit the source, not this file -->\n"
     path = ws / f".claude/agents/{name}.md"
     assert path.read_text(encoding="utf-8").startswith(
         f'---\nname: "{name}"\ndescription: "{description}"\n'
-        f"disallowedTools: {CLAUDE_DISALLOWED_TOOL}\n---\n{BANNER_LINE}"
+        f"disallowedTools: {CLAUDE_DISALLOWED_TOOL}\n---\n{file_banner}"
     )
     assert _settings(ws)["agent"] == name
 
@@ -772,8 +778,8 @@ def test_system_prompt_with_a_fence_inside_the_frontmatter_changes_no_client(ws,
     _deploy_sp(ws, sources)
     before = {rel: (ws / rel).read_bytes() for rel in PROMPT_RELS}
     _prompt_source(sources, PROMPT_SOURCE.replace("Ведущий", "a---b").replace("веду", "не веду"))
-    report = _deploy_sp(ws, sources)
-    assert any("`---`" in w for w in report["warnings"])
+    with pytest.raises(AgentDeployError, match="---"):
+        _deploy_sp(ws, sources)
     assert {rel: (ws / rel).read_bytes() for rel in PROMPT_RELS} == before
 
 
@@ -900,16 +906,21 @@ def test_system_prompt_agy_agent_frontmatter(ws, sources):
     }
 
 
-@pytest.mark.parametrize("keep", ["false", "true"])
-def test_system_prompt_ignores_keep_coding_instructions(ws, sources, keep):
-    _prompt_source(sources)
-    _deploy_sp(ws, sources)
-    before = {rel: (ws / rel).read_bytes() for rel in PROMPT_RELS}
+def test_system_prompt_honors_keep_coding_instructions(ws, sources):
     _prompt_source(sources, PROMPT_SOURCE.replace(
-        "description:", f"keep-coding-instructions: {keep}\ndescription:"
+        "description:", "keep-coding-instructions: true\ndescription:"
     ))
     _deploy_sp(ws, sources)
-    assert {rel: (ws / rel).read_bytes() for rel in PROMPT_RELS} == before
+    assert (ws / ".claude/output-styles/game-master.md").is_file()
+    assert _settings(ws)["outputStyle"] == "game-master"
+    assert (ws / ".duet-instructions.md").is_file()
+    assert not (ws / "AGENTS.override.md").exists()
+    assert _agy_frontmatter(ws)["excludeDefaultComponents"] is False
+
+    (ws / "AGENTS.md").write_text("# User Rules\n", encoding="utf-8")
+    _deploy_sp(ws, sources)
+    assert (ws / "AGENTS.override.md").is_file()
+    assert "# User Rules" in (ws / "AGENTS.override.md").read_text(encoding="utf-8")
 
 
 def test_system_prompt_agy_agent_layout(ws, sources):
@@ -939,7 +950,7 @@ def test_system_prompt_agy_rename_prunes_stale_generated_agent_only(ws, sources)
     mine = ws / ".agents/agents/mine/agent.md"
     mine.parent.mkdir(parents=True)
     mine.write_text("hand-written agent", encoding="utf-8")
-    _prompt_source(sources, PROMPT_SOURCE.replace("name: game-master", "name: gm2"))
+    _prompt_source(sources, PROMPT_SOURCE.replace("name: game-master", "name: gm2"), name="gm2.md")
     _deploy_sp(ws, sources)
     assert not (ws / AGY_REL).parent.exists()
     assert _agy_frontmatter(ws, ".agents/agents/gm2/agent.md")["name"] == "gm2"
@@ -950,7 +961,7 @@ def test_system_prompt_agy_withdrawal_leaves_skills_and_handwritten_agents(ws, s
     _make_skill(sources, "alpha")
     _prompt_source(sources)
     deploy_instructions(
-        ws, _manifest(skills=["@Src/alpha"], system_prompt=SP), None, _ws_folders(sources)
+        ws, _manifest(skills=["@Src/alpha"], agent="game-master"), None, _ws_folders(sources)
     )
     mine = ws / ".agents/agents/mine/agent.md"
     mine.parent.mkdir(parents=True)
@@ -1087,34 +1098,32 @@ def test_system_prompt_invalid_codex_toml_left_untouched(ws, sources):
 
 # --- source problems ---------------------------------------------------------
 
-def test_system_prompt_unresolvable_warns_and_leaves_deployment(ws, sources):
+def test_system_prompt_unresolvable_fails_and_leaves_deployment(ws, sources):
     _prompt_source(sources)
     _deploy_sp(ws, sources)
-    report = _deploy_sp(ws, sources, entry="@Src/prompts/gone.md")
-    assert any("system_prompt" in w for w in report["warnings"])
-    assert report["deployed"]["system_prompt_written"] == []
-    assert report["deployed"]["system_prompt_withdrawn"] == []
+    with pytest.raises(AgentDeployError, match="unknown Duet agent"):
+        _deploy_sp(ws, sources, agent_name="gone")
     for rel in PROMPT_RELS:
         assert (ws / rel).is_file()
 
 
-def test_system_prompt_bad_frontmatter_or_empty_body_skipped(ws, sources):
+def test_system_prompt_bad_frontmatter_or_empty_body_rejected(ws, sources):
     _prompt_source(sources, "---\nname: [unclosed\n---\nbody\n", name="bad.md")
-    report = _deploy_sp(ws, sources, entry="@Src/prompts/bad.md")
-    assert any("frontmatter" in w for w in report["warnings"])
-    _prompt_source(sources, "---\nname: e\n---\n\n", name="empty.md")
-    report = _deploy_sp(ws, sources, entry="@Src/prompts/empty.md")
-    assert any("empty" in w for w in report["warnings"])
-    _prompt_source(sources, "---\nname: d\nsince: 2026-13-01\n---\nbody\n", name="date.md")
-    report = _deploy_sp(ws, sources, entry="@Src/prompts/date.md")
-    assert any("frontmatter" in w for w in report["warnings"])
+    with pytest.raises(AgentDeployError, match="frontmatter"):
+        _deploy_sp(ws, sources, agent_name="bad")
+    _prompt_source(sources, "---\nname: empty\n---\n\n", name="empty.md")
+    with pytest.raises(AgentDeployError, match="empty"):
+        _deploy_sp(ws, sources, agent_name="empty")
+    _prompt_source(sources, "---\nname: date\nsince: 2026-13-01\n---\nbody\n", name="date.md")
+    with pytest.raises(AgentDeployError, match="frontmatter"):
+        _deploy_sp(ws, sources, agent_name="date")
     assert list(ws.iterdir()) == []
 
 
-def test_system_prompt_unsafe_name_skipped(ws, sources):
+def test_system_prompt_unsafe_name_rejected(ws, sources):
     _prompt_source(sources, PROMPT_SOURCE.replace("name: game-master", "name: ../evil"))
-    report = _deploy_sp(ws, sources)
-    assert any("prompt name" in w for w in report["warnings"])
+    with pytest.raises(AgentDeployError):
+        _deploy_sp(ws, sources)
     assert list(ws.iterdir()) == []
 
 
@@ -1144,7 +1153,7 @@ def on_day(monkeypatch):
 
 
 def _rename(sources: Path, name: str) -> None:
-    _prompt_source(sources, PROMPT_SOURCE.replace("name: game-master", f"name: {name}"))
+    _prompt_source(sources, PROMPT_SOURCE.replace("name: game-master", f"name: {name}"), name=f"{name}.md")
 
 
 def _agent(name: str, *, retired: str | None = None, banner: str = BANNER_LINE) -> str:
@@ -1518,7 +1527,7 @@ def test_mcp_servers_and_the_codex_prompt_share_config_toml(ws, sources):
     _prompt_source(sources)
     (ws / ".codex").mkdir()
     (ws / CODEX_REL).write_text("[features]\nx = true\n", encoding="utf-8")
-    manifest = _manifest(system_prompt=SP, mcp_servers={"stardew": {"url": URL}})
+    manifest = _manifest(agent="game-master", mcp_servers={"stardew": {"url": URL}})
     for _ in range(2):
         deploy_instructions(ws, manifest, None, _ws_folders(sources))
         assert tomllib.loads((ws / CODEX_REL).read_text(encoding="utf-8")) == {
@@ -1713,7 +1722,7 @@ def test_system_prompt_agy_symlinked_agent_dir_is_not_written_through(ws, source
 
 def _symlink_error(rel: str) -> str:
     return (
-        f"symlink: {rel} — Duet does not follow symlinks in a workspace folder; "
+        f"symlink: {rel} — Duet does not follow symlinks in a project folder; "
         "the link and what lies behind it were left untouched"
     )
 
@@ -1728,7 +1737,7 @@ def test_errors_empty_without_symlinks(ws, sources):
     _make_skill(sources, "alpha")
     _prompt_source(sources)
     report = deploy_instructions(
-        ws, _manifest(skills=["@Src/alpha"], system_prompt=SP), None, _ws_folders(sources)
+        ws, _manifest(skills=["@Src/alpha"], agent="game-master"), None, _ws_folders(sources)
     )
     assert report["errors"] == []
 
@@ -1740,7 +1749,7 @@ def test_symlinked_claude_dir_is_one_error_and_other_clients_deploy(ws, sources,
     _prompt_source(sources)
 
     report = deploy_instructions(
-        ws, _manifest(skills=["@Src/alpha"], system_prompt=SP), None, _ws_folders(sources)
+        ws, _manifest(skills=["@Src/alpha"], agent="game-master"), None, _ws_folders(sources)
     )
 
     assert list(outside.iterdir()) == []

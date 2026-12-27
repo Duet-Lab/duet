@@ -13,7 +13,7 @@ Updated frontmatter:
 ```yaml
 ---
 folder-type: ticket
-ticket-type: project
+ticket-type: task
 closed: 2026-10-08
 ---
 ```

@@ -177,7 +177,7 @@ def workspace_chain(folder: Path) -> list[Path]:
     """
     root = next((Path(r) for r in get_root_workspace_folders() if is_path_inside(folder, r)), None)
     if root is None:
-        raise IncompleteWalkError(folder, "it is in none of the root workspace folders")
+        raise IncompleteWalkError(folder, "it is in none of the root project folders")
     chain = [root] if _has_manifest(root) else []
     if not chain:
         raise IncompleteWalkError(root, f"this root folder has no {MANIFEST_FILENAME}")

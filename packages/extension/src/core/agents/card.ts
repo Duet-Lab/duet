@@ -22,8 +22,8 @@ import { Readiness } from './wrapperSetting';
  * taken its own request and cannot take the one of a tile pressed next.
  */
 
-export const NOT_A_WORKSPACE = 'Окно не открыто на воркспейсе Duet';
-export const NO_AGENTS = 'В воркспейсе нет агентов';
+export const NOT_A_WORKSPACE = 'Окно не открыто на проекте Duet';
+export const NO_AGENTS = 'В проекте нет агентов';
 
 /** The text after «Чат открылся без агента X:». */
 export function failureText(reason: LaunchFailure): string {
@@ -271,7 +271,7 @@ export class AgentCard {
                 return;
             }
             if (launchFolderNameProblem(workspace)) {
-                refused(`Имя воркспейса «${workspace}» не может быть именем папки запусков чатов`);
+                refused(`Имя проекта «${workspace}» не может быть именем папки запусков чатов`);
                 return;
             }
             const ready = await this.ports.readiness(true);

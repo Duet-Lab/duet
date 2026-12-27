@@ -351,7 +351,7 @@ describe('core/root-workspaces', () => {
       // New-format manifest: no name — it lives in INDEX.md frontmatter.
       expect(data).toEqual({ version: 4, meta: true })
       expect(readFileSync(join(folderPath, 'INDEX.md'), 'utf-8')).toBe(
-        '---\nfolder-type: workspace\nname: NoManifest\n---\n\n# NoManifest\n'
+        '---\nfolder-type: project\nname: NoManifest\n---\n\n# NoManifest\n'
       )
     })
 
@@ -591,7 +591,7 @@ describe('core/root-workspaces', () => {
       const folder = createFolder('Baza')
       addRootWorkspaceFolder(folder)
 
-      expect(readIndex(folder)).toBe('---\nfolder-type: workspace\nname: Baza\n---\n\n# Baza\n')
+      expect(readIndex(folder)).toBe('---\nfolder-type: project\nname: Baza\n---\n\n# Baza\n')
       // First root → meta; the manifest carries no name/icon/ticket_code.
       expect(readManifest(folder)).toEqual({ version: 4, meta: true })
     })
@@ -609,7 +609,7 @@ describe('core/root-workspaces', () => {
       const folder = createFolder('!БАЗА')
       addRootWorkspaceFolder(folder)
 
-      expect(readIndex(folder)).toBe('---\nfolder-type: workspace\nname: "!БАЗА"\n---\n\n# !БАЗА\n')
+      expect(readIndex(folder)).toBe('---\nfolder-type: project\nname: "!БАЗА"\n---\n\n# !БАЗА\n')
     })
 
     it('own INDEX.md with frontmatter: adds only missing fields, keeps existing ones and the body', () => {
@@ -624,7 +624,7 @@ describe('core/root-workspaces', () => {
       addRootWorkspaceFolder(folder)
 
       expect(readIndex(folder)).toBe(
-        `---\nname: Laboratory\ndescription: Research lab\nfolder-type: workspace\n---\n${body}`
+        `---\nname: Laboratory\ndescription: Research lab\nfolder-type: project\n---\n${body}`
       )
       expect(readManifest(folder)).toEqual({ version: 4, meta: true })
     })
@@ -636,7 +636,7 @@ describe('core/root-workspaces', () => {
 
       addRootWorkspaceFolder(folder)
 
-      expect(readIndex(folder)).toBe(`---\nfolder-type: workspace\nname: Plain\n---\n${body}`)
+      expect(readIndex(folder)).toBe(`---\nfolder-type: project\nname: Plain\n---\n${body}`)
     })
 
     it('own INDEX.md with BOM and CRLF: keeps both', () => {
@@ -650,7 +650,7 @@ describe('core/root-workspaces', () => {
       addRootWorkspaceFolder(folder)
 
       expect(readIndex(folder)).toBe(
-        '\ufeff---\r\ndescription: X\r\nfolder-type: workspace\r\nname: Win\r\n---\r\n# Win\r\n'
+        '\ufeff---\r\ndescription: X\r\nfolder-type: project\r\nname: Win\r\n---\r\n# Win\r\n'
       )
     })
 

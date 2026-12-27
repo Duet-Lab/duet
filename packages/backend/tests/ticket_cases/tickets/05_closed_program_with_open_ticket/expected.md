@@ -1,6 +1,6 @@
 ### Tickets of DuetLab (DUE)
 
-**Workspace folder:** `{root}/DuetLab`
+**Project folder:** `{root}/DuetLab`
 
 #### DUEX02 WorkDoctrine
 
@@ -20,6 +20,6 @@ Tickets: 1 in work
 
 1 ticket, including:
 
-* 1 program (DUEX03)
+* 1 initiative (DUEX03)
 
 For more detail: `tickets(code="DUE", shelf="backlog")`, `tickets(code="DUE", shelf="archive")`, `tickets(parent="DUEX02")`, `tickets(number="DUE008")`.

@@ -1,1 +1,1 @@
-new_ticket(name="Work Support 2", ticket_type="program", code="DUE", icon="🧰")
+new_ticket(name="Work Support 2", ticket_type="initiative", code="DUE", icon="🧰")

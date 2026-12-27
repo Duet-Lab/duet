@@ -1,1 +1,1 @@
-new_ticket(name="Desk Window", workspace="DuetDev")
+new_ticket(name="Desk Window", project="DuetDev")

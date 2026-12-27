@@ -1,38 +1,39 @@
 """Orientation service.
 
 Answers one question for an AI agent: given the folders of the window a
-session was opened in, which workspace is it, which ticket, and what must be
+session was opened in, which project is it, which ticket, and what must be
 read first. The answer is Markdown text of three kinds, chosen by what the
 first folder is:
 
-- a workspace folder — the folder that holds `context.json` and is
+- a project folder — the folder that holds `context.json` and is
   registered — its paths on this machine and its entry points. Only the
-  workspace folder itself is a Duet workspace window: a folder inside one
+  project folder itself is a Duet project window: a folder inside one
   (a ticket's folder, a direction without its own manifest) is not, and is
   answered as a folder outside Duet;
-- inside `DuetData/repos` — the repo and the workspaces that declare it;
+- inside `DuetData/repos` — the repo and the projects that declare it;
 - anything else — one line saying the folder is outside Duet.
 
 The other folders of the window (`additional_folders`) are walked in order,
 and the first ticket folder among them — on the shelf of a registered
-workspace — is the window's ticket folder, whoever owns it, and nothing
+project — is the window's ticket folder, whoever owns it, and nothing
 further down the list is looked at. A `ticket` argument wins over the
-window's ticket. Any workspace may work on any ticket; only a first folder
-that is no workspace gets no ticket of work, and the answer says in one
-line to open a workspace instead.
+window's ticket. Any project may work on any ticket; only a first folder
+that is no project gets no ticket of work, and the answer says in one
+line to open a project instead.
 
 A session may also send a reading of its system prompt for calibration; the
 answer then echoes it and, when the key its prompt names matches, adds the
 common reading kept beside that prompt (`_calibration`).
 
-A workspace is chosen by its own folder only, never by a folder inside it
-or by a repo folder (several workspaces may declare the same repo).
+A project is chosen by its own folder only, never by a folder inside it
+or by a repo folder (several projects may declare the same repo).
 Deploying instructions uses the same rule (`resolve_workspace`), applied to
 the first folder of the window.
 """
 
 import functools
 import re
+import tempfile
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -50,7 +51,17 @@ from config import (
 from db import DatabaseManager, Entity
 from normalization import normalize_path
 from paths import is_path_inside
-from services.at_paths import AT_PREFIX, resolve_at_path
+from services.agent_build import (
+    AgentSpec,
+    build_agent_bundle,
+    collect_agent_dependencies,
+    discover_agents,
+    find_agent,
+    parse_agent_file,
+    stage_standalone_skills,
+)
+from services.at_paths import AT_PREFIX
+from services.changeset import Versions, read_versions
 from services.manifest import INHERIT, MANIFEST_FILENAME, Manifest, read_manifest
 from services.resolve_paths import (
     MAX_GROUPING_DEPTH,
@@ -64,17 +75,31 @@ from services.tickets import Result as TicketResult, TicketEnv, run as _run_tick
 from services.tickets.model import TicketError, TicketLookupError, TicketStorageError, parse_number
 from services.tickets.workspaces import WorkspaceDirectory
 from services.tickets.context_text import code
-from services.focus import Context, build_context, focus_folders, render_context
+from services.focus import (
+    Context,
+    _tree,
+    build_context,
+    context_workspace_declarations,
+    focus_folders,
+    render_context,
+)
 from services.tickets.views import find_for_orientation, ticket_orientation
 from services.agent_templates import AgentDeployError, AgentInstallError
-from services.deploy_instructions import deploy_instructions as _deploy_instructions
+from services.deploy_instructions import (
+    _SymlinkGuard,
+    _merge_ref_versions,
+    _prompt_from_agent_build,
+    _read_prompt_state,
+    deploy_agent_environment as _deploy_agent_environment,
+    deploy_instructions as _deploy_instructions,
+)
 from services.tabs.locks import DeployBusy, deploy_lock, deploying
 from services.tabs.store import BASKET, TabError, TabStore
 
 
 TAB_INTRODUCTION = (
-    "Duet wrote this section when it deployed your instructions here, before the thread "
-    "started. It names the folders of this intent on this machine and the files to read first."
+    "Duet wrote this section when it deployed your environment here, before the thread "
+    "started. It names the folders of this workspace on this machine and the files to read first."
 )
 # BB tells every agent to call this tool when its work moves to another repository, and
 # neither Duet nor a plugin can remove that text. It comes first, so name the tool and
@@ -91,31 +116,33 @@ TAB_FOLDER_RULE = (
     "repository you are working in."
 )
 
-OUTSIDE_DUET = "Not a workspace folder: this path is outside Duet."
-INSIDE_REPO = "Not a workspace folder: this path is inside a git-repo."
-INSIDE_WORKTREE = "Not a workspace folder: this path is inside the worktree of a ticket."
+OUTSIDE_DUET = "Not a project folder: this path is outside Duet."
+INSIDE_REPO = "Not a project folder: this path is inside a git-repo."
+INSIDE_WORKTREE = "Not a project folder: this path is inside the worktree of a ticket."
 # `Duet.wt-DUE054`: the worktree of a ticket (`services/tickets/branch_info.py`).
 _TICKET_WORKTREE_RE = re.compile(r"(?P<alias>.+)\.wt-(?P<number>[A-Z]{3}(?:\d{3}|[A-Z]\d{2}))")
 # A ticket folder: `<number>` or `<number>_<name>`.
 _TICKET_FOLDER_RE = re.compile(r"(?P<number>[A-Z]{3}(?:\d{3}|[A-Z]\d{2}))(?:_.*)?")
 OTHER_ROOTS_HEADING = (
-    "**Other root workspaces** (this root workspace is meta: it manages the others):"
+    "**Other root projects** (this root project is meta: it manages the others):"
 )
 NOT_REGISTERED = (
-    "Not a workspace folder: this folder has a manifest or is a root workspace "
-    "folder, but no workspace is registered for it. Run `scan` and call "
+    "Not a project folder: this folder has a manifest or is a root project "
+    "folder, but no project is registered for it. Run `scan` and call "
     "`orientation` again."
 )
 
 # Labels of the folders an orientation answer names, in the order it names
 # them and asks to read their entry points.
-ROOT_LABEL = "root workspace folder"
-TICKETS_WORKSPACE_LABEL = "tickets workspace — the tickets this workspace works on live here"
-OWNER_LABEL = "ticket owner workspace — the ticket of work lives here"
-ADDITIONAL_LABEL = "additional workspace of the ticket"
-ACTIVE_LABEL = "active workspace folder — this session's system prompt and skills are deployed here"
+META_ROOT_LABEL = "meta root project folder"
+ROOT_LABEL = "root project folder"
+TICKETS_PROJECT_LABEL = "tickets project — the tickets this project works on live here"
+TICKETS_WORKSPACE_LABEL = TICKETS_PROJECT_LABEL
+OWNER_LABEL = "ticket owner project — the ticket of work lives here"
+ADDITIONAL_LABEL = "additional project of the ticket"
+ACTIVE_LABEL = "active project folder — this session's system prompt and skills are deployed here"
 ACTIVE_ROOT_LABEL = (
-    "active root workspace folder — this session's system prompt and skills are deployed here"
+    "active root project folder — this session's system prompt and skills are deployed here"
 )
 
 
@@ -184,6 +211,8 @@ class OrientationService:
                 return entity
         return None
 
+    resolve_project = resolve_workspace
+
     def _is_unregistered_workspace_folder(self, path: Path) -> bool:
         """A configured root, or a folder with `context.json`, that the DB doesn't know yet."""
         if any(path == Path(root).resolve() for root in get_root_workspace_folders()):
@@ -238,11 +267,11 @@ class OrientationService:
         calibration = self._calibration(path, key, interpretation)
         return f"{answer}\n\n{calibration}" if calibration else answer
 
-    # === The section of an intent ===
+    # === The section of a workspace ===
 
     def tab_section(self, number: str) -> str:
-        """The section a deployed agent's prompt ends with in the intent of ticket `number`."""
-        return (f"# Intent Tab\n\nYou work in the Intent Tab `{number}`. {TAB_INTRODUCTION}\n\n"
+        """The section a deployed agent's prompt ends with in the workspace of ticket `number`."""
+        return (f"# Workspace\n\nYou work in the Workspace `{number}`. {TAB_INTRODUCTION}\n\n"
                 f"{self.tab_context(number)}\n\n## Your folder\n\n{TAB_FOLDER_RULE}\n")
 
     @_one_registry
@@ -255,6 +284,37 @@ class OrientationService:
         """
         return f"**User:** {code(get_user_name())}\n\n{self._focus(number)}"
 
+    def _meta_root_entities(self, entities: list[Entity]) -> list[Entity]:
+        by_drive = {e.drive_path: e for e in entities if e.parent_id is None and e.meta and e.id is not None}
+        ordered: list[Entity] = []
+        seen: set[int] = set()
+        for folder in get_root_workspace_folders():
+            ent = by_drive.get(normalize_path(Path(folder).name))
+            if ent and ent.id not in seen:
+                ordered.append(ent)
+                seen.add(ent.id)
+        for ent in sorted((e for e in by_drive.values() if e.id not in seen), key=lambda e: e.name):
+            ordered.append(ent)
+        return ordered
+
+    def _meta_root_ids(self, entities: list[Entity], refs: dict[int, WorkspaceRef]) -> list[int]:
+        return [e.id for e in self._meta_root_entities(entities) if e.id in refs]
+
+    def _build_ticket_context(self, number: str) -> Context:
+        entities = self.db.get_workspaces()
+        refs = self._refs_by_id(entities)
+        env = TicketEnv(list(refs.values()), date.today(), get_repos_path())
+        directory = WorkspaceDirectory(env)
+        owner, ticket = find_for_orientation(env, parse_number(number), directory)
+        return build_context(
+            owner,
+            ticket,
+            directory,
+            refs,
+            {e.id: e.parent_id for e in entities},
+            meta_roots=self._meta_root_ids(entities, refs),
+        )
+
     def _focus(self, number: str) -> str:
         entities = self.db.get_workspaces()
         refs = self._refs_by_id(entities)
@@ -265,28 +325,30 @@ class OrientationService:
         except TicketLookupError as error:
             location = f" in {code('@' + error.owner)}" if error.owner else ""
             reason = {
-                "unknown_code": "No registered workspace owns this ticket code.",
-                "duplicate_code": "Multiple workspaces own this ticket code.",
+                "unknown_code": "No registered project owns this ticket code.",
+                "duplicate_code": "Multiple projects own this ticket code.",
                 "missing": f"Ticket {code(number)} not found{location} (checked work, backlog, and archive).",
                 "duplicate": "Multiple folders have this ticket number.",
             }[error.reason]
             return f"**Focus ticket:** {code('@' + number)}\n\n**Errors:**\n\n* {reason}"
-        context = build_context(owner, ticket, directory, refs, {e.id: e.parent_id for e in entities})
+        context = build_context(
+            owner,
+            ticket,
+            directory,
+            refs,
+            {e.id: e.parent_id for e in entities},
+            meta_roots=self._meta_root_ids(entities, refs),
+        )
         return render_context(context, get_duet_data_path())
 
     @_one_registry
     def focus_folders(self, number: str) -> dict:
         """The folders of the focus ticket `number` for a shell: `{folders, errors}`.
 
-        The same context the Intent Tab section is written from. Raises
+        The same context the Workspace section is written from. Raises
         `TicketLookupError` for a ticket that can't be found.
         """
-        entities = self.db.get_workspaces()
-        refs = self._refs_by_id(entities)
-        env = TicketEnv(list(refs.values()), date.today(), get_repos_path())
-        directory = WorkspaceDirectory(env)
-        owner, ticket = find_for_orientation(env, parse_number(number), directory)
-        context = build_context(owner, ticket, directory, refs, {e.id: e.parent_id for e in entities})
+        context = self._build_ticket_context(number)
         return {"folders": focus_folders(context, get_duet_data_path()),
                 "errors": [line.removeprefix("* ") for line in context.errors]}
 
@@ -323,20 +385,19 @@ class OrientationService:
             note = (f"**Note:** the window's ticket folder is `@{window[0]}`, but `ticket` "
                     f"names `{explicit}`; this answer is about `{explicit}`.\n\n")
         index = item.index_path if item.has_index and item.index_path.is_file() else None
-        context = build_context(owner, item, WorkspaceDirectory(env), refs,
-                                {e.id: e.parent_id for e in entities})
+        context = build_context(
+            owner,
+            item,
+            WorkspaceDirectory(env),
+            refs,
+            {e.id: e.parent_id for e in entities},
+            meta_roots=self._meta_root_ids(entities, refs),
+        )
         return _WindowTicket(note + ticket_orientation(env, owner, item), index=index,
                              owner=Path(owner.folder), context=context)
 
     def _outside_line(self, number: str, owner_folder: Path | None = None) -> _WindowTicket:
-        """The one line for a ticket named outside every workspace.
-
-        A repo, a ticket's worktree or a folder outside Duet has no ticket of
-        work; the line says to open a workspace, names the owner, and says
-        where to read its card. `owner_folder` is given for the window's ticket folder; an
-        explicit `ticket` is looked up, and one that can't be found gets the
-        lookup's error.
-        """
+        """The one line for a ticket named outside every project."""
         if owner_folder is None:
             try:
                 owner, item = find_for_orientation(self._ticket_env(date.today()), number)
@@ -351,8 +412,8 @@ class OrientationService:
         found = self.resolve_workspace(str(owner_folder))
         owner_name = found.name if found else Path(owner_folder).name
         return _WindowTicket(
-            f"{where} is no ticket of work here, because this folder is no workspace "
-            f"folder: open a workspace to work on it (its owner workspace is "
+            f"{where} is no ticket of work here, because this folder is no project "
+            f"folder: open a project to work on it (its owner project is "
             f"`@{owner_name}`); `tickets(number=\"{number}\")` gives its card.")
 
     def _window_ticket(self, additional_folders: list[str] | None) -> tuple[str, Path] | None:
@@ -426,7 +487,7 @@ class OrientationService:
     def _calibration(self, path: str, key: str | None, interpretation: str | None) -> str:
         """The calibration block appended to orientation, or "" when there is none.
 
-        A workspace's system prompt may ship a calibration file beside it
+        A project's agent prompt may ship a calibration file beside it
         (`<prompt stem>-calibration.md`): frontmatter `key`, body the common
         reading. The session sends its own reading as `interpretation`, with
         the key its prompt names. The reading is echoed whenever one is sent,
@@ -455,23 +516,17 @@ class OrientationService:
         return block
 
     def _calibration_file(self, path: str) -> tuple[str, str] | None:
-        """(normalized key, body) of the calibration beside the workspace's system prompt.
-
-        The workspace is the one `path` resolves to; its manifest's
-        selected prompt is resolved like any deployment declaration, and the
-        calibration is read from that source on every call, so an edit to it
-        needs no deploy. Anything missing or malformed gives None.
-        """
+        """(normalized key, body) of the calibration beside the project's agent prompt."""
         entity = self.resolve_workspace(path)
         folder = self._resolve_drive_path(entity) if entity else None
         manifest = read_manifest(folder) if folder else None
-        if not (manifest and manifest.prompt_source):
+        if not (manifest and manifest.agent):
             return None
-        prompt = resolve_at_path(
-            manifest.prompt_source, get_repos_path(), self._build_workspace_folders()
-        )
-        if prompt is None:
+        try:
+            spec = find_agent(manifest.agent, self._build_workspace_folders())
+        except AgentDeployError:
             return None
+        prompt = spec.prompt_path
         source = prompt.with_name(f"{prompt.stem}-calibration.md")
         try:
             text = source.read_text(encoding="utf-8")
@@ -508,19 +563,7 @@ class OrientationService:
         return self._render_workspace(entity, ticket)
 
     def _render_workspace(self, entity: Entity, ticket: _WindowTicket | None) -> str:
-        """Answer for a workspace folder: paths of this machine, then entry points.
-
-        The folders are named in reading order: the root workspace; for a
-        workspace with `ticket-code: inherit` (a desk), its tickets workspace;
-        the active workspace itself; the owner of the ticket of work when it is
-        none of these, a ticket of another owner; and the ticket's additional
-        workspaces. Other intermediate parents, desks or workspaces without a
-        code included, are left to the entry points. Repos are listed as the
-        manifest declares them, then those only the additional workspaces
-        bring, at the expected clone path, whether or not the clone exists yet. The ticket
-        code comes in one line, for the ticket tools. A meta root workspace
-        also gets the other root workspaces (`_other_root_lines`).
-        """
+        """Answer for a project folder: paths of this machine, then entry points."""
         chain = self.db.get_entity_chain(entity.id)
         folder = self._resolve_drive_path(entity)
         if folder is None:
@@ -539,22 +582,25 @@ class OrientationService:
             listed.append(_Listed(item, item_folder, [label], step))
 
         root = chain[0]
+        for meta_root in self._meta_root_entities(self.db.get_workspaces()):
+            if meta_root.id != root.id:
+                add(meta_root, self._resolve_drive_path(meta_root), META_ROOT_LABEL, "meta root project")
         if root.id != entity.id:
-            add(root, self._resolve_drive_path(root), ROOT_LABEL, "root workspace")
+            add(root, self._resolve_drive_path(root), ROOT_LABEL, "root project")
         code_line = self._ticket_code_line(entity, manifest, add)
         if root.id == entity.id:
-            add(entity, folder, ACTIVE_ROOT_LABEL, "root workspace")
+            add(entity, folder, ACTIVE_ROOT_LABEL, "root project")
         else:
-            add(entity, folder, ACTIVE_LABEL, "workspace")
+            add(entity, folder, ACTIVE_LABEL, "project")
         if ticket and ticket.owner is not None:
             owner = self.resolve_workspace(str(ticket.owner))
             if owner and all(item.entity.id != owner.id for item in listed):
-                add(owner, ticket.owner, OWNER_LABEL, "ticket owner workspace")
+                add(owner, ticket.owner, OWNER_LABEL, "ticket owner project")
         context = ticket.context if ticket else None
         for node in context.additional if context else []:
             extra = self.resolve_workspace(str(node.folder))
             if extra:
-                add(extra, node.folder, ADDITIONAL_LABEL, "additional workspace")
+                add(extra, node.folder, ADDITIONAL_LABEL, "additional project")
 
         paths = [_duet_data_line()]
         paths += [_path_line(item.entity.name, "; ".join(item.labels), item.folder)
@@ -592,22 +638,18 @@ class OrientationService:
         return "\n\n".join(block for block in blocks if block)
 
     def _ticket_code_line(self, entity: Entity, manifest: Manifest | None, add) -> str:
-        """The `**Ticket code:**` line; for a desk, also lists its tickets workspace.
-
-        The one thing about tickets an agent can't get anywhere else: the tools
-        and their descriptions come with the MCP connection.
-        """
+        """The `**Ticket code:**` line; for a desk, also lists its tickets project."""
         if manifest is None or manifest.ticket_code is None:
             return ""
         if manifest.own_ticket_code:
             return f"**Ticket code:** `{manifest.own_ticket_code}`"
         home, code = self._tickets_workspace(entity)
         if home is not None:
-            add(home, self._resolve_drive_path(home), TICKETS_WORKSPACE_LABEL, "tickets workspace")
-            return (f"**Ticket code:** `{code}`, inherited from `@{home.name}`: this workspace "
+            add(home, self._resolve_drive_path(home), TICKETS_PROJECT_LABEL, "tickets project")
+            return (f"**Ticket code:** `{code}`, inherited from `@{home.name}`: this project "
                     f"works on its tickets")
-        return ("**Ticket code:** Error: this workspace has `ticket-code: inherit`, but no "
-                "workspace above it has a ticket code of its own, so it has no tickets. "
+        return ("**Ticket code:** Error: this project has `ticket-code: inherit`, but no "
+                "project above it has a ticket code of its own, so it has no tickets. "
                 "Ask the user to fix the `ticket-code` in its `INDEX.md`.")
 
     def _other_root_lines(self, meta_root: Entity) -> list[str]:
@@ -657,14 +699,14 @@ class OrientationService:
             if not manifest:
                 continue
             if alias in (manifest.git_repos or {}):
-                declared.append(_path_line(workspace.name, "workspace folder", workspace_folder))
+                declared.append(_path_line(workspace.name, "project folder", workspace_folder))
             elif alias in (manifest.reference_repos or {}):
                 declared.append(
-                    _path_line(workspace.name, "workspace folder, read-only reference",
+                    _path_line(workspace.name, "project folder, read-only reference",
                                workspace_folder)
                 )
         if not declared:
-            declared = ["no workspace declares this repo"]
+            declared = ["no project declares this repo"]
 
         paths = [_duet_data_line()]
         entry_folder = repo_folder
@@ -768,100 +810,420 @@ class OrientationService:
 
     @property
     def tab_store(self) -> TabStore:
-        return TabStore(get_duet_data_path() / "intents" / "bb")
+        return TabStore(get_duet_data_path() / "workspaces" / "bb")
 
-    def deploy_instructions(self, workspace_path: str, ticket: str | None = None) -> dict:
-        """Deploy the legacy or agent instruction components of a workspace.
+    @property
+    def agents_root(self) -> Path:
+        return get_duet_data_path() / "agents"
 
-        `workspace_path` is the workspace folder itself, absolute or as an alpha
-        path (`@DuetDev`). A folder inside a workspace (`@DUE062`, `@DuetDev/notes`),
-        a repo folder, or an alpha path that doesn't resolve deploys nothing.
+    @_one_registry
+    def list_agents(self, ticket: str | None = None) -> list[dict]:
+        """Discover all agents across registered projects, marking UX visibility for `ticket`."""
+        entities = self.db.get_workspaces()
+        refs = self._refs_by_id(entities)
+        project_folders = {ref.name: str(ref.folder) for ref in refs.values()}
+        specs = discover_agents(project_folders, strict=False)
 
-        With `ticket`, the number of a tab, an agent goes into its folder in that
-        tab, created if needed, and the answer has the `path`. Without it, the
-        workspace's own folder is updated and, for an agent, its folders in the
-        tabs on the bar. Tabs in the Basket are updated when they come back.
+        visible_projects: set[str] | None = None
+        if ticket is not None:
+            visible_projects = {e.name for e in entities if e.meta and e.parent_id is None}
+            try:
+                context = self._build_ticket_context(ticket)
+                visible_projects.update(node.name for node in _tree(context.roots)[1])
+            except (TicketError, TicketLookupError):
+                pass
 
-        The prompt in a tab ends with the section of its ticket (`tab_section`);
-        the one in the agent's workspace, which serves windows of any ticket, has
-        none, and its sessions call `orientation`.
+        base = self.agents_root
+        return [
+            {
+                "name": spec.name,
+                "icon": spec.icon,
+                "description": spec.description,
+                "owner_project": spec.owner_project,
+                "bundle": spec.bundle,
+                "path": str(base / spec.name),
+                "source": spec.prompt_ref,
+                "keep_coding_instructions": spec.keep_coding_instructions,
+                "retired": spec.retired,
+                "visible": bool(spec.visible) and (True if visible_projects is None else (spec.owner_project in visible_projects)),
+            }
+            for spec in sorted(specs.values(), key=lambda s: s.name.casefold())
+        ]
 
-        Agent build and installation failures and invalid change files raise AgentDeployError.
-        Returns `{status, mode, notes, deployed, warnings, errors}` or `{status: "unknown", reason}`
-        when the path is no workspace folder (`not_a_workspace_folder`) or it has no
-        readable manifest (`no_workspace_manifest`).
-        """
-        source = self._deploy_source(workspace_path)
-        if isinstance(source, str):
-            return {"status": "unknown", "reason": source}
-        folder, manifest = source
-        ref, store = f"@{manifest.name}", self.tab_store
+    def deploy_instructions(self, target: str, ticket: str | None = None) -> dict:
+        """Deploy a project folder's `context.json`, an instruction bundle, or an agent."""
+        kind, payload = self._classify_deploy_target(target, ticket=ticket)
+        if kind == "unknown":
+            return {"status": "unknown", "reason": payload}
+        if kind == "project":
+            folder, manifest = payload
+            if ticket is not None:
+                raise AgentDeployError(f"@{manifest.name}", "only an agent can be deployed into a workspace tab")
+            try:
+                with deploy_lock(str(folder)):
+                    report = self._deploy_project_folder(folder)
+            except DeployBusy as error:
+                raise AgentInstallError(f"@{manifest.name}", str(error)) from error
+            tab_failures = self._refresh_bar_tabs_for_projects({manifest.name})
+            if tab_failures:
+                raise AgentInstallError(
+                    f"@{manifest.name}",
+                    "; ".join(f"{t}: {getattr(err, 'reason', err)}" for t, err in tab_failures),
+                )
+            return {"status": "ok", **report}
+        if kind == "bundle":
+            ref, bundle_name, _ = payload
+            bundle_ref = f"@{ref.name}/instructions/{bundle_name}"
+            if ticket is not None:
+                raise AgentDeployError(bundle_ref, "a bundle cannot be deployed into a single workspace tab; pass an agent name")
+            return self._deploy_bundle(bundle_ref)
+        return self._deploy_agent_spec(payload, ticket)
+
+    @_one_registry
+    def _classify_deploy_target(self, raw_target: str, *, ticket: str | None = None) -> tuple[str, object]:
+        raw = raw_target.strip()
+        if not raw:
+            return "unknown", "not_a_project_folder"
+        project_folders = self._build_workspace_folders()
+
+        # Bare agent name (e.g. `Genesis` or `News`).
+        if not raw.startswith(AT_PREFIX) and not Path(raw).is_absolute() and "/" not in raw and "\\" not in raw:
+            return "agent", find_agent(raw, project_folders)
+
+        resolved: Path | None = None
+        if raw.startswith(AT_PREFIX):
+            if ticket is not None and "/" not in raw:
+                try:
+                    return "agent", find_agent(raw[1:], project_folders)
+                except AgentDeployError:
+                    pass
+            res = self.resolve_paths([raw])[0]
+            if res.absolute is not None:
+                resolved = res.absolute.resolve()
+            elif "/" not in raw:
+                try:
+                    return "agent", find_agent(raw[1:], project_folders)
+                except AgentDeployError:
+                    return "unknown", "not_a_project_folder"
+        elif Path(raw).is_absolute():
+            resolved = Path(normalize_path(raw)).resolve()
+
+        if resolved is None:
+            return "unknown", "not_a_project_folder"
+
+        entity = self.resolve_workspace(str(resolved))
+        if entity and entity.id:
+            folder = self._resolve_drive_path(entity)
+            manifest = self._deploy_manifest(folder) if folder else None
+            if not (folder and manifest):
+                return "unknown", "no_project_manifest"
+            return "project", (folder, manifest)
+
+        refs = sorted(self._workspace_refs(), key=lambda r: len(r.folder.resolve().parts), reverse=True)
+        for ref in refs:
+            root = ref.folder.resolve()
+            if not is_path_inside(resolved, root):
+                continue
+            rel = resolved.relative_to(root).parts
+            if (
+                len(rel) == 2
+                and rel[0] == "instructions"
+                and rel[1] != "changeset"
+                and resolved.is_dir()
+                and not resolved.is_symlink()
+            ):
+                return "bundle", (ref, normalize_path(rel[1]), resolved)
+            if (
+                len(rel) == 4
+                and rel[0] == "instructions"
+                and rel[2] == "agents"
+                and rel[3].endswith(".md")
+                and resolved.is_file()
+            ):
+                if rel[3].endswith("-calibration.md"):
+                    stem = rel[3][: -len("-calibration.md")]
+                    return "agent", find_agent(stem, project_folders)
+                parsed = parse_agent_file(
+                    resolved,
+                    normalize_path(ref.name),
+                    ref.folder,
+                    normalize_path(rel[1]),
+                    ref.folder / "instructions" / rel[1],
+                )
+                return "agent", find_agent(parsed.name, project_folders)
+            break
+
+        return "unknown", "not_a_project_folder"
+
+    def _deploy_agent_spec(self, spec: AgentSpec, ticket: str | None) -> dict:
+        store = self.tab_store
+        base_target = self._base_agent_folder(spec.name)
+        ref = spec.prompt_ref
         try:
             if ticket is not None:
-                if manifest.deploy_mode != "agent":
-                    raise AgentDeployError(ref, "only an agent can be deployed into a tab")
-                target = self._agent_folder(store, ticket, manifest.name)
-                with deploy_lock(ticket, manifest.name):
-                    report = self._deploy_to(folder, target, ticket, manifest.name)
-                return {"status": "ok", **report, "path": str(target)}
+                tab_target = self._agent_folder(store, ticket, spec.name)
+                with deploy_lock(ticket, spec.name):
+                    if not base_target.is_dir():
+                        with deploy_lock(str(base_target)):
+                            if not base_target.is_dir():
+                                self._deploy_agent_to(spec.name, base_target, None)
+                    report = self._deploy_agent_to(spec.name, tab_target, ticket)
+                return {"status": "ok", **report, "path": str(tab_target), "base_path": str(base_target)}
 
             report, failed, count = None, [], 1
             try:
-                with deploy_lock(str(folder)):
-                    report = self._deploy_to(folder)
+                with deploy_lock(str(base_target)):
+                    report = self._deploy_agent_to(spec.name, base_target, None)
             except (AgentInstallError, DeployBusy) as error:
-                # One folder that can't be written must not leave the others behind.
-                failed.append((folder, error))
-            if manifest.deploy_mode == "agent":
-                # A tab whose first deploy is still running has no folder for the agent yet. Ask about
-                # running deploys first: one that ends in between has left the folder by then.
-                busy = {number: deploying(number, manifest.name) for number in store.numbers()}
-                tabs = [n for n in busy if busy[n] or store.agent_folder(n, manifest.name)]
-                # Side by side, so that a tab that is busy or slow doesn't hold up the others.
+                failed.append((base_target, error))
+
+            busy = {number: deploying(number, spec.name) for number in store.numbers()}
+            tabs = [n for n in busy if busy[n] or store.agent_folder(n, spec.name)]
+            if tabs:
                 with ThreadPoolExecutor(MAX_PARALLEL_DEPLOYS, thread_name_prefix="deploy") as pool:
-                    results = list(pool.map(lambda n: self._deploy_to_tab(store, folder, n, manifest.name), tabs))
+                    results = list(pool.map(lambda n: self._deploy_to_tab(store, n, spec.name), tabs))
                 deployed = [error for error in results if error is not SKIPPED]
                 count += len(deployed)
-                failed += [(store.folder(number) / manifest.name, error) for number, error in zip(tabs, results)
-                           if isinstance(error, Exception)]
+                failed += [
+                    (store.folder(number) / spec.name, error)
+                    for number, error in zip(tabs, results)
+                    if isinstance(error, Exception)
+                ]
         except (DeployBusy, TabError) as error:
             raise AgentInstallError(ref, str(error)) from error
         if failed:
             if count == 1 and isinstance(failed[0][1], AgentDeployError):
                 raise failed[0][1]
-            raise AgentInstallError(f"{ref}/{MANIFEST_FILENAME}", "; ".join(
-                f"{target}: {getattr(error, 'reason', error)}" for target, error in failed))
-        return {"status": "ok", **report}
+            raise AgentInstallError(
+                ref,
+                "; ".join(f"{target}: {getattr(error, 'reason', error)}" for target, error in failed),
+            )
+        return {"status": "ok", **report, "path": str(base_target)}
 
-    def _deploy_to_tab(self, store: TabStore, folder: Path, number: str, agent: str) -> object:
-        """Deploy an agent into a tab if it is used there and the tab is on the bar.
+    def _refresh_bar_tabs_for_projects(
+        self,
+        project_names: set[str],
+        *,
+        skip_agents: set[str] | None = None,
+    ) -> list[tuple[Path, Exception]]:
+        """Redeploy active bar-tab agent environments whose `ContextTree` includes any of `project_names`."""
+        if not project_names:
+            return []
+        store = self.tab_store
+        project_folders = self._build_workspace_folders()
+        specs = discover_agents(project_folders, strict=False)
+        skipped = {name.casefold() for name in (skip_agents or set())}
+        pairs: list[tuple[str, str]] = []
+        for number in store.numbers():
+            try:
+                if store.layout().place(number) == BASKET:
+                    continue
+                context = self._build_ticket_context(number)
+            except (TabError, TicketError, TicketLookupError, TicketStorageError):
+                continue
+            tab_projects = {node.name for node in _tree(context.roots)[1]}
+            if not (tab_projects & project_names):
+                continue
+            for spec_name in specs:
+                if spec_name.casefold() in skipped:
+                    continue
+                if deploying(number, spec_name) or store.agent_folder(number, spec_name):
+                    pairs.append((number, spec_name))
+        if not pairs:
+            return []
+        with ThreadPoolExecutor(MAX_PARALLEL_DEPLOYS, thread_name_prefix="deploy-tab") as pool:
+            results = list(pool.map(lambda p: self._deploy_to_tab(store, p[0], p[1]), pairs))
+        return [
+            (store.folder(number) / agent_name, error)
+            for (number, agent_name), error in zip(pairs, results)
+            if isinstance(error, Exception)
+        ]
 
-        Returns `SKIPPED`, None, or the error, which is this tab's alone.
-        """
+    def _deploy_bundle(self, bundle_ref: str) -> dict:
+        with self.db.snapshot():
+            project_folders = self._build_workspace_folders()
+            repos_path = get_repos_path()
+            specs = discover_agents(project_folders, strict=True)
+            prefix = bundle_ref + "/"
+            seen_cs: set[Path] = set()
+            pre_versions = Versions()
+            _merge_ref_versions(bundle_ref, repos_path, project_folders, pre_versions, seen_cs)
+
+            # Phase 1 (atomic pre-flight): trace transitive partial + module dependencies,
+            # compile every affected agent and bundle module in temporary staging, and validate
+            # every changeset, manifest, and target state BEFORE touching any file on disk.
+            affected_agents: list[AgentSpec] = []
+            for spec in sorted(specs.values(), key=lambda s: s.name.casefold()):
+                static_deps = collect_agent_dependencies(spec, repos_path, project_folders)
+                depends_on_bundle = (
+                    spec.bundle_ref == bundle_ref
+                    or bundle_ref in static_deps
+                    or any(dep.startswith(prefix) for dep in static_deps)
+                )
+                with tempfile.TemporaryDirectory(prefix="duet-dep-") as tmp:
+                    try:
+                        build = build_agent_bundle(spec, repos_path, project_folders, Path(tmp))
+                    except AgentDeployError:
+                        if depends_on_bundle:
+                            raise
+                        continue
+                    if (
+                        depends_on_bundle
+                        or bundle_ref in build.dependencies
+                        or any(dep.startswith(prefix) for dep in build.dependencies)
+                    ):
+                        _prompt_from_agent_build(build, None)
+                        _merge_ref_versions(spec.prompt_ref, repos_path, project_folders, pre_versions, seen_cs)
+                        for mod_ref in spec.modules:
+                            _merge_ref_versions(mod_ref, repos_path, project_folders, pre_versions, seen_cs)
+                        for _, _, banner_ref, _ in build.modules:
+                            _merge_ref_versions(banner_ref, repos_path, project_folders, pre_versions, seen_cs)
+                        base_target = self._base_agent_folder(spec.name)
+                        _read_prompt_state(base_target, _SymlinkGuard(base_target, [], strict=True))
+                        affected_agents.append(spec)
+
+            # Validate all modules inside the bundle itself in standalone skill mode as well.
+            bundle_res = self.resolve_paths([bundle_ref])[0]
+            if bundle_res.absolute and (bundle_res.absolute / "modules").is_dir():
+                mod_refs = [
+                    f"{bundle_ref}/modules/{entry.name}"
+                    for entry in sorted((bundle_res.absolute / "modules").iterdir(), key=lambda p: p.name)
+                    if not entry.name.startswith(".") and entry.is_dir() and not entry.is_symlink()
+                ]
+                if mod_refs:
+                    with tempfile.TemporaryDirectory(prefix="duet-bundle-mods-") as tmp:
+                        staged_mods, _ = stage_standalone_skills(
+                            mod_refs, Path(tmp), repos_path, project_folders, strict=True
+                        )
+                    for _, _, banner_ref, _ in staged_mods:
+                        _merge_ref_versions(banner_ref, repos_path, project_folders, pre_versions, seen_cs)
+
+            affected_names = {s.name.casefold() for s in affected_agents}
+            affected_projects: list[Path] = []
+            skill_affected_projects: set[str] = set()
+            for ref in self._workspace_refs():
+                manifest = read_manifest(ref.folder)
+                if not manifest:
+                    continue
+                uses_agent = manifest.agent is not None and manifest.agent.casefold() in affected_names
+                uses_skill = False
+                if manifest.skills:
+                    direct = any(s == bundle_ref or s.startswith(prefix) for s in manifest.skills)
+                    with tempfile.TemporaryDirectory(prefix="duet-proj-skills-") as tmp:
+                        _, skill_deps = stage_standalone_skills(
+                            manifest.skills, Path(tmp), repos_path, project_folders, strict=False, warnings=[]
+                        )
+                    uses_skill = direct or bundle_ref in skill_deps or any(
+                        dep.startswith(prefix) for dep in skill_deps
+                    )
+                if uses_skill:
+                    skill_affected_projects.add(ref.name)
+                if uses_agent or uses_skill:
+                    read_versions(ref.folder, manifest.name)
+                    for skill_ref in manifest.skills or []:
+                        _merge_ref_versions(skill_ref, repos_path, project_folders, pre_versions, seen_cs)
+                    _read_prompt_state(ref.folder, _SymlinkGuard(ref.folder, []))
+                    affected_projects.append(ref.folder)
+
+            # Pre-validate active bar tabs that host affected agents or inherit affected standalone skills.
+            store = self.tab_store
+            for number in store.numbers():
+                try:
+                    if store.layout().place(number) == BASKET:
+                        continue
+                except TabError:
+                    continue
+                tab_needs_skill_refresh = False
+                if skill_affected_projects:
+                    try:
+                        ctx = self._build_ticket_context(number)
+                        tab_projects = {node.name for node in _tree(ctx.roots)[1]}
+                        tab_needs_skill_refresh = bool(tab_projects & skill_affected_projects)
+                    except (TicketError, TicketLookupError, TicketStorageError):
+                        tab_needs_skill_refresh = False
+                for spec in specs.values():
+                    is_affected_agent = spec.name.casefold() in affected_names
+                    if not (is_affected_agent or tab_needs_skill_refresh):
+                        continue
+                    if not (deploying(number, spec.name) or store.agent_folder(number, spec.name)):
+                        continue
+                    target = self._agent_folder(store, number, spec.name)
+                    _read_prompt_state(target, _SymlinkGuard(target, [], strict=True))
+                    self.tab_section(number)
+                    try:
+                        ctx = self._build_ticket_context(number)
+                        ws_skills, _ = context_workspace_declarations(ctx)
+                    except (TicketError, TicketLookupError):
+                        ws_skills = []
+                    for skill_ref in ws_skills:
+                        _merge_ref_versions(skill_ref, repos_path, project_folders, pre_versions, seen_cs)
+                    if not is_affected_agent:
+                        with tempfile.TemporaryDirectory(prefix="duet-tab-dep-") as tmp:
+                            tab_build = build_agent_bundle(spec, repos_path, project_folders, Path(tmp))
+                            _prompt_from_agent_build(tab_build, None)
+                            _merge_ref_versions(spec.prompt_ref, repos_path, project_folders, pre_versions, seen_cs)
+                            for _, _, banner_ref, _ in tab_build.modules:
+                                _merge_ref_versions(banner_ref, repos_path, project_folders, pre_versions, seen_cs)
+
+        agents_deployed: list[str] = []
+        projects_deployed: list[str] = []
+        warnings: list[str] = []
+        errors: list[str] = []
+        for spec in sorted(affected_agents, key=lambda s: s.name.casefold()):
+            res = self._deploy_agent_spec(spec, None)
+            agents_deployed.append(spec.name)
+            warnings.extend(res.get("warnings", []))
+            errors.extend(res.get("errors", []))
+        for folder in sorted(affected_projects):
+            with deploy_lock(str(folder)):
+                res = self._deploy_project_folder(folder)
+            projects_deployed.append(str(folder))
+            warnings.extend(res.get("warnings", []))
+            errors.extend(res.get("errors", []))
+
+        tab_failures = self._refresh_bar_tabs_for_projects(
+            skill_affected_projects, skip_agents=affected_names
+        )
+        if tab_failures:
+            raise AgentInstallError(
+                bundle_ref,
+                "; ".join(f"{t}: {getattr(err, 'reason', err)}" for t, err in tab_failures),
+            )
+
+        return {
+            "status": "ok",
+            "mode": "bundle",
+            "bundle": bundle_ref,
+            "notes": [],
+            "deployed": {
+                "agents_deployed": agents_deployed,
+                "projects_deployed": projects_deployed,
+            },
+            "warnings": warnings,
+            "errors": errors,
+        }
+
+    def _deploy_to_tab(self, store: TabStore, number: str, agent: str) -> object:
+        """Deploy an agent into a tab if it is used there and the tab is on the bar."""
         try:
             with deploy_lock(number, agent):
-                # Asked under the lock: the tab may be on its way to the bar right now.
                 target = store.agent_folder(number, agent)
                 if not target or store.layout().place(number) == BASKET:
                     return SKIPPED
-                self._deploy_to(folder, target, number, agent)
+                self._deploy_agent_to(agent, target, number)
         except (AgentDeployError, DeployBusy, TabError) as error:
             return error
         return None
 
-    @_one_registry
-    def _deploy_source(self, workspace_path: str) -> tuple[Path, Manifest] | str:
-        """The folder and manifest of the workspace to deploy, or why there is none."""
-        folder_path: str | None = workspace_path
-        if workspace_path.strip().startswith(AT_PREFIX):
-            absolute = self.resolve_paths([workspace_path])[0].absolute
-            folder_path = str(absolute) if absolute is not None else None
-        entity = self.resolve_workspace(folder_path) if folder_path else None
-        if not (entity and entity.id):
-            return "not_a_workspace_folder"
-        folder = self._resolve_drive_path(entity)
-        manifest = self._deploy_manifest(folder) if folder else None
-        return (folder, manifest) if folder and manifest else "no_workspace_manifest"
+    def _base_agent_folder(self, agent: str) -> Path:
+        if not re.fullmatch(r"\w[\w.-]*", agent):
+            raise AgentDeployError(f"agent:{agent}", "the agent's name can't be used as a folder name")
+        root = self.agents_root
+        target = root / agent
+        for path in (root, target):
+            if path.is_symlink():
+                raise AgentDeployError(f"agent:{agent}", f"{path} is a symlink")
+        return target
 
     @staticmethod
     def _deploy_manifest(folder: Path) -> Manifest | None:
@@ -878,36 +1240,52 @@ class OrientationService:
     def _agent_folder(store: TabStore, ticket: str, agent: str) -> Path:
         """Where an agent lives in a tab. Nothing is created here."""
         if not store.exists(ticket):
-            raise AgentDeployError(f"@{agent}", f"{ticket} has no tab on this machine")
+            raise AgentDeployError(f"agent:{agent}", f"{ticket} has no tab on this machine")
         if not re.fullmatch(r"\w[\w.-]*", agent):
-            raise AgentDeployError(f"@{agent}", "the agent's name can't be used as a folder name")
+            raise AgentDeployError(f"agent:{agent}", "the agent's name can't be used as a folder name")
         target = store.folder(ticket) / agent
         for path in (target.parent.parent, target.parent, target):
             if path.is_symlink():
-                raise AgentDeployError(f"@{agent}", f"{path} is a symlink")
+                raise AgentDeployError(f"agent:{agent}", f"{path} is a symlink")
         return target
 
     @_one_registry
-    def _deploy_to(self, folder: Path, target: Path | None = None, ticket: str | None = None,
-                   agent: str | None = None) -> dict:
-        """Build from the sources as they are now and install into one folder. Call under its lock.
-
-        `agent` is the name the target was chosen for. The manifest may have changed since.
-        """
+    def _deploy_project_folder(self, folder: Path) -> dict:
+        """Build from the project's `context.json` as it is now and install into `folder`. Call under its lock."""
         manifest = self._deploy_manifest(folder)
         if not manifest:
-            raise AgentDeployError(str(folder), "the workspace has no readable manifest")
-        if agent is not None and (manifest.deploy_mode != "agent" or manifest.name != agent):
-            raise AgentDeployError(f"@{agent}", f"{folder} no longer holds this agent")
+            raise AgentDeployError(str(folder), "the project has no readable manifest")
+        return _deploy_instructions(folder, manifest, get_repos_path(), self._build_workspace_folders())
+
+    @_one_registry
+    def _deploy_agent_to(self, agent_name: str, target: Path, ticket: str | None) -> dict:
+        """Compile `agent_name` from its bundle and install into `target` (base folder or workspace tab)."""
+        project_folders = self._build_workspace_folders()
+        spec = find_agent(agent_name, project_folders)
         section = None
+        workspace_skills: list[str] | None = None
+        workspace_mcp: dict | None = None
         if ticket is not None:
             try:
                 section = self.tab_section(ticket)
+                try:
+                    context = self._build_ticket_context(ticket)
+                    workspace_skills, workspace_mcp = context_workspace_declarations(context)
+                except (TicketError, TicketLookupError):
+                    workspace_skills, workspace_mcp = [], {}
             except TicketStorageError as exc:
                 raise AgentInstallError(
-                    f"@{manifest.name}", f"could not read the ticket shelves for {ticket}") from exc
-        return _deploy_instructions(folder, manifest, get_repos_path(), self._build_workspace_folders(),
-                                    target, section)
+                    spec.prompt_ref, f"could not read the ticket shelves for {ticket}"
+                ) from exc
+        return _deploy_agent_environment(
+            spec,
+            target,
+            get_repos_path(),
+            project_folders,
+            section=section,
+            workspace_skills=workspace_skills,
+            workspace_mcp_servers=workspace_mcp,
+        )
 
 
 # A deploy into every tab: how many at once, and the mark of a tab that didn't need it.

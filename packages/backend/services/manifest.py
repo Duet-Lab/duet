@@ -1,21 +1,21 @@
-"""Strict reader of a workspace's declarations: `context.json` (v4) and `INDEX.md`.
+"""Strict reader of a project's declarations: `context.json` (v4) and `INDEX.md`.
 
-A workspace is a folder with `context.json`. Its declarations live in two files:
+A project is a folder with `context.json`. Its declarations live in two files:
 
 - `context.json`, schema v4: `meta`, `git_repos`, `reference_repos`,
-  `description`, and the deployment declarations `skills` (a list of
-  @-paths) and `system_prompt` (a single @-path), or an explicit agent workspace.
-  Scanning checks the agent identity; deployment checks its templates. All migration of this file
-  (legacy v1 `business.json` / `stream.json` / `product.json`, v2→v3
-  `git_url` → `git_repos`, v3→v4 drop of `workspace_config`) is owned by Host.
-- the YAML frontmatter of the workspace's `INDEX.md`: `name` (required),
-  `icon`, and `ticket-code` — a three-letter code of the workspace's own
-  tickets (`DUE`), `inherit` (the workspace works on the tickets of its
-  nearest ancestor that has a code of its own), or absent (no tickets).
+  `description`, `mcp_servers`, and the instruction deployment declarations
+  `skills` (a list of @-paths to skill-modules or raw skills) and `agent`
+  (an agent name string such as `"GeneralPurpose"` or `"Midas"`).
+  Retired keys (`workspace_type`, `system_prompt`, `default_agent`, object
+  `agent`) are rejected; unrelated third-party keys are ignored.
+- the YAML frontmatter of the project's `INDEX.md`: `name` (required),
+  `icon`, and `ticket-code` — a three-letter code of the project's own
+  tickets (`DUE`), `inherit` (a desk working on the tickets of its nearest
+  ancestor that has a code of its own), or absent (no tickets).
 
-`name`, `icon` and `ticket_code` are no longer read from `context.json`.
+`name`, `icon` and `ticket_code` are not read from `context.json`.
 Backend never writes `context.json`. In `INDEX.md` it writes one thing: the
-`ticket-code` line of a workspace that has none, when the person assigns a code
+`ticket-code` line of a project that has none, when the person assigns a code
 (`services/navigator.py`). `read_index_header` and `with_ticket_code` serve that.
 """
 
@@ -36,15 +36,16 @@ MANIFEST_FILENAME = "context.json"
 INDEX_FILENAME = "INDEX.md"
 TARGET_VERSION = 4
 
-# A workspace's own ticket code: exactly three uppercase Latin letters (`DUE`).
+# A project's own ticket code: exactly three uppercase Latin letters (`DUE`).
 TICKET_CODE_RE = re.compile(r"[A-Z]{3}")
-# `ticket-code: inherit`: the workspace's tickets are those of its nearest
+# `ticket-code: inherit`: the project's tickets are those of its nearest
 # ancestor with a code of its own.
 INHERIT = "inherit"
 TICKET_CODE_FIELD = "ticket-code"
 # Codes that can't be assigned: a code names a folder in DuetData, and Windows
 # can't create folders with these names.
 RESERVED_TICKET_CODES = frozenset({"CON", "PRN", "AUX", "NUL"})
+_AGENT_NAME_RE = re.compile(r"\w[\w.-]*")
 
 
 @dataclass
@@ -57,27 +58,16 @@ class Manifest:
     reference_repos: dict[str, str] | None = None
     description: str | None = None
     skills: list[str] | None = None
-    system_prompt: str | None = None
+    agent: str | None = None
     # `mcp_servers` as written: the deploy checks the entries, so that one bad
-    # server doesn't take the workspace out of the registry.
+    # server doesn't take the project out of the registry.
     mcp_servers: dict | None = None
     # `ticket-code` as written: a code (`DUE`), `inherit`, or None.
     ticket_code: str | None = None
 
-    # Identity is checked on read; compiling templates is a separate deployment step.
-    deploy_mode: str = "legacy"
-    agent: object = None
-
-    @property
-    def prompt_source(self) -> str | None:
-        if self.deploy_mode == "agent":
-            ref = self.agent.get("sysprompt") if isinstance(self.agent, dict) else None
-            return ref if isinstance(ref, str) else None
-        return self.system_prompt
-
     @property
     def own_ticket_code(self) -> str | None:
-        """The workspace's own ticket code; None for `inherit` or no code."""
+        """The project's own ticket code; None for `inherit` or no code."""
         return self.ticket_code if self.ticket_code and self.ticket_code != INHERIT else None
 
     @property
@@ -245,11 +235,20 @@ def read_manifest(
         # listed to agents in the order keys appeared in the manifest.
         git_repos = dict(git_repos_raw)
 
+    for retired_key, hint in (
+        ("workspace_type", 'workspace_type is retired; agents live in <Project>/instructions/<bundle>/agents/'),
+        ("system_prompt", 'system_prompt is retired; declare "agent": "<AgentName>" instead'),
+        ("default_agent", 'default_agent is not supported; declare "agent": "<AgentName>" instead'),
+    ):
+        if retired_key in data:
+            _record_invalid(errors, manifest_path, folder, hint)
+            return None
+
     skills, ok = _read_at_path_list(data, "skills", errors, manifest_path, folder)
     if not ok:
         return None
 
-    system_prompt, ok = _read_at_path_string(data, "system_prompt", errors, manifest_path, folder)
+    agent, ok = _read_agent_name(data, errors, manifest_path, folder)
     if not ok:
         return None
 
@@ -266,25 +265,6 @@ def read_manifest(
         return None
     name, icon, ticket_code = fields
 
-    # A business workspace cannot silently acquire (or shadow) an agent.
-    kind = data.get("workspace_type", "ordinary")
-    agent = data.get("agent")
-    issue = None
-    if kind not in ("ordinary", "agent"):
-        issue = 'workspace_type must be "ordinary" or "agent"'
-    elif kind == "ordinary":
-        if "agent" in data:
-            issue = 'ordinary workspaces cannot declare agent; use system_prompt or a separate agent workspace'
-    elif "system_prompt" in data or "skills" in data:
-        issue = 'agent workspaces cannot declare system_prompt or top-level skills; put skills under agent'
-    elif not isinstance(agent, dict):
-        issue = 'an agent workspace requires an agent object'
-    elif agent.get("name") != name or agent.get("workspace") != f"@{name}":
-        issue = f'expected agent.name "{name}" and agent.workspace "@{name}" to match INDEX.md'
-    if issue:
-        _record_invalid(errors, manifest_path, folder, issue)
-        return None
-
     return Manifest(
         version=version,
         name=name,
@@ -294,11 +274,9 @@ def read_manifest(
         reference_repos=ref_repos,
         description=description,
         skills=skills,
-        system_prompt=system_prompt,
+        agent=agent,
         mcp_servers=mcp_servers,
         ticket_code=ticket_code,
-        deploy_mode="agent" if kind == "agent" else "legacy",
-        agent=agent,
     )
 
 
@@ -348,25 +326,25 @@ def _read_at_path_list(
     return list(raw), True
 
 
-def _read_at_path_string(
+def _read_agent_name(
     data: dict,
-    key: str,
     errors: list[dict] | None,
     manifest_path: Path,
     folder: Path | str,
 ) -> tuple[str | None, bool]:
-    """Parse an optional single-@-path field (`system_prompt`).
-
-    Shape only — a non-empty string. Returns (value_or_None, ok).
-    """
-    raw = data.get(key)
+    """Parse optional `agent` name string (e.g. `"GeneralPurpose"`)."""
+    raw = data.get("agent")
     if raw is None:
         return None, True
-    if isinstance(raw, str) and raw.strip():
-        return raw, True
+    if isinstance(raw, str):
+        cleaned = raw.strip()
+        if cleaned and _AGENT_NAME_RE.fullmatch(cleaned):
+            return cleaned, True
     _record_invalid(
-        errors, manifest_path, folder,
-        f"`{key}` must be a non-empty string when present",
+        errors,
+        manifest_path,
+        folder,
+        '`agent` must be an agent name string (e.g. "GeneralPurpose"), not an object or alpha path',
     )
     return None, False
 
@@ -387,7 +365,7 @@ def _read_index_fields(
             errors.append({
                 "path": str(index_path),
                 "reason_code": reason_code,
-                "description": f"INDEX.md of the workspace at {folder}: {detail}",
+                "description": f"INDEX.md of the project at {folder}: {detail}",
             })
 
     try:
@@ -395,14 +373,14 @@ def _read_index_fields(
     except FileNotFoundError:
         report("missing_workspace_name",
                "the file is missing; a folder with context.json needs an INDEX.md "
-               "whose frontmatter gives the workspace's `name`")
+               "whose frontmatter gives the project's `name`")
         return None
     except (OSError, UnicodeError, ValueError) as e:
         report("invalid_workspace_index", f"the frontmatter can't be read: {e}")
         return None
     if fields is None:
         report("missing_workspace_name",
-               "no frontmatter; it must give the workspace's `name`")
+               "no frontmatter; it must give the project's `name`")
         return None
 
     name = fields.get("name")

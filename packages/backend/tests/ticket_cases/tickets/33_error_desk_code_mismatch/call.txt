@@ -1,1 +1,1 @@
-tickets(workspace="DuetDev", code="ABC")
+tickets(project="DuetDev", code="ABC")

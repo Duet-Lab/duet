@@ -5,7 +5,7 @@ import { WorkspaceTreeProvider } from './WorkspaceTreeProvider';
 type TreeElement = TreeNode | { id: string };
 
 /**
- * Manages accordion expand/collapse behavior for the workspace tree («Все воркспейсы»).
+ * Manages accordion expand/collapse behavior for the workspace tree («Все проекты»).
  *
  * Invariants:
  * - Only one root workspace can be expanded at a time

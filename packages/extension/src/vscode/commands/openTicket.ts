@@ -54,7 +54,7 @@ export class TicketOpener {
         if (requireCurator) {
             const resolved = await resolveTicketNow(this.runtime.tickets, ownerPath, ticket);
             if (!('place' in resolved) || !await this.runtime.tickets.isRoutineAt(resolved.place.path, WORKSPACE_CURATION)) {
-                throw new Error(`Куратор ${ticketNumber} изменился или перемещён — повторите открытие воркспейса.`);
+                throw new Error(`Куратор ${ticketNumber} изменился или перемещён — повторите открытие проекта.`);
             }
         }
         const active = this.runtime.getActive().find(row => row.ticket === ticketNumber);
@@ -93,9 +93,9 @@ export class TicketOpener {
         const context = await this.runtime.tickets.additionalWorkspaces(ownerPath, place.path);
         const { found, unknown } = additionalWorkspaces(registry, context.addresses ?? []);
         if (context.error) {
-            say(`${ticketNumber}: ${context.error} — окно открыто без дополнительных воркспейсов.`);
+            say(`${ticketNumber}: ${context.error} — окно открыто без дополнительных проектов.`);
         } else if (unknown.length) {
-            say(`${ticketNumber}: не найден воркспейс ${unknown.join(', ')} — окно открыто без него.`);
+            say(`${ticketNumber}: не найден проект ${unknown.join(', ')} — окно открыто без него.`);
         }
 
         const repos = ticketRepos(registry, ownerEntity, found);
@@ -103,7 +103,7 @@ export class TicketOpener {
             && await prepareWorkspaceRepos(owner.name, repos.git, repos.reference, this.paths);
         if (!ready) {
             if (!isSafeRepoName(owner.name)) {
-                say(`Имя воркспейса «${owner.name}» не годится для имени папки — интент не открыт.`);
+                say(`Имя проекта «${owner.name}» не годится для имени папки — окно тикета не открыто.`);
             }
             if (moved) {
                 await this.changed();
@@ -133,7 +133,7 @@ export class TicketOpener {
 
         // Repository preparation can wait on a clone: do not launch an obsolete criterion afterwards.
         if (requireCurator && !await this.runtime.tickets.isRoutineAt(place.path, WORKSPACE_CURATION)) {
-            throw new Error(`Куратор ${ticketNumber} изменился — повторите открытие воркспейса.`);
+            throw new Error(`Куратор ${ticketNumber} изменился — повторите открытие проекта.`);
         }
 
         if (plan.action === 'write') {

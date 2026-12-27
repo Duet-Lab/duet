@@ -58,12 +58,16 @@ ACTIONS = {"tickets": tickets, "new_ticket": new_ticket,
            "move_ticket": move_ticket, "edit_ticket": edit_ticket,
            "add_worktree": add_worktree, "prepare_ticket": prepare_ticket}
 
-# Arguments callers reach for that belong to a different tool.
+# Arguments callers reach for that belong to a different tool or retired ontology.
 _MISPLACED_ARGUMENTS = {
     ("edit_ticket", "status"): "To close, reopen, or shelve a ticket, use `move_ticket`.",
     ("edit_ticket", "shelf"): "To move a ticket to another shelf, use `move_ticket`.",
     ("edit_ticket", "to"): "To move a ticket to another shelf, use `move_ticket`.",
+    ("edit_ticket", "additional_workspaces"): "The argument is now called `additional_projects`.",
     ("new_ticket", "number"): "The number is allocated for you; leave it out.",
+    ("new_ticket", "workspace"): "The argument is now called `project`.",
+    ("new_ticket", "additional_workspaces"): "The argument is now called `additional_projects`.",
+    ("tickets", "workspace"): "The argument is now called `project`.",
     ("move_ticket", "shelf"): "The destination is called `to`.",
     ("add_worktree", "repos"): "One call makes one worktree; call it once per repo.",
     ("add_worktree", "name"): "The branch name is called `branch`.",
@@ -117,8 +121,8 @@ def check_arguments(action: str, arguments: dict) -> None:
         if not _has_type(value, hints[name]):
             raise TicketError(f"`{name}` must be {_describe_type(hints[name])}; got "
                               f"{type(value).__name__}. Nothing was changed.")
-    if "additional_workspaces" in arguments:
-        check_workspace_argument(arguments["additional_workspaces"])
+    if "additional_projects" in arguments:
+        check_project_argument(arguments["additional_projects"])
     signature = inspect.signature(ACTIONS[action])
     missing = [name for name in allowed
                if signature.parameters[name].default is inspect.Parameter.empty
@@ -127,12 +131,15 @@ def check_arguments(action: str, arguments: dict) -> None:
         raise TicketError(f"`{action}` requires `{missing[0]}`. Nothing was changed.")
 
 
-def check_workspace_argument(value: object) -> None:
+def check_project_argument(value: object) -> None:
     """Check raw JSON before FastMCP can coerce strings to lists or null."""
     if value is None or value == "":
         return
     if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
-        raise TicketError('Pass an array of workspace addresses or "" to remove the field.')
+        raise TicketError('Pass an array of project addresses or "" to remove the field.')
+
+
+check_workspace_argument = check_project_argument
 
 
 def _has_type(value, hint) -> bool:

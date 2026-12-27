@@ -1,1 +1,1 @@
-Error: No registered workspace named `@Genesis`. Nothing was changed.
+Error: No registered project named `@Genesis`. Nothing was changed.

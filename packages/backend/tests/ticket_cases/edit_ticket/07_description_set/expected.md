@@ -11,10 +11,10 @@ Updated frontmatter:
 ```yaml
 ---
 folder-type: ticket
-ticket-type: project
+ticket-type: task
 description: Initial shell commit and scaffolding
 opened: 2026-10-01
-additional-workspaces:
+additional-projects:
   - "@DuetDev"
 parent: DUEX01
 ---

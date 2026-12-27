@@ -36,7 +36,7 @@ def _manifest(folder: Path, name: str, ticket_code: str | None = None, **fields)
     (folder / "context.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     code = f"ticket-code: {ticket_code}\n" if ticket_code else ""
     (folder / "INDEX.md").write_text(
-        f"---\nfolder-type: workspace\nname: {json.dumps(name, ensure_ascii=False)}\n{code}---\n",
+        f"---\nfolder-type: project\nname: {json.dumps(name, ensure_ascii=False)}\n{code}---\n",
         encoding="utf-8")
 
 
@@ -143,23 +143,23 @@ class TestTickets:
         res = _one(tree, "@DUE009/INDEX.md")
         assert res.absolute == (tree["lab"] / "work/DUE009_AlphaPaths/INDEX.md").resolve()
         assert res.ticket.state == "active" and res.ticket.letter == ""
-        assert describe_ticket(res.ticket) == "Project DUE009, in work. Owner workspace: DuetLab."
+        assert describe_ticket(res.ticket) == "Task DUE009, in work. Owner project: DuetLab."
 
     def test_ticket_in_archive_month_folder(self, tree: dict) -> None:
         res = _one(tree, "@DUE002")
         assert res.ticket.state == "closed"
         assert res.ticket.archive_month == (2026, 9)
-        assert describe_ticket(res.ticket) == "Project DUE002, closed (archived September 2026). Owner workspace: DuetLab."
+        assert describe_ticket(res.ticket) == "Task DUE002, closed (archived September 2026). Owner project: DuetLab."
 
     def test_ticket_in_backlog_section(self, tree: dict) -> None:
         res = _one(tree, "@DUE008")
         assert res.absolute.name == "DUE008_Blockers"
-        assert describe_ticket(res.ticket) == "Project DUE008, in backlog. Owner workspace: DuetLab."
+        assert describe_ticket(res.ticket) == "Task DUE008, in backlog. Owner project: DuetLab."
 
     def test_program_and_routine_work_types(self, tree: dict) -> None:
-        assert describe_ticket(_one(tree, "@DUEX01").ticket) == "Program DUEX01, in work. Owner workspace: DuetLab."
-        assert describe_ticket(_one(tree, "@DUEX02").ticket).startswith("Program DUEX02, closed (archived")
-        assert describe_ticket(_one(tree, "@DUEA01").ticket) == "Routine DUEA01, in work. Owner workspace: DuetLab."
+        assert describe_ticket(_one(tree, "@DUEX01").ticket) == "Initiative DUEX01, in work. Owner project: DuetLab."
+        assert describe_ticket(_one(tree, "@DUEX02").ticket).startswith("Initiative DUEX02, closed (archived")
+        assert describe_ticket(_one(tree, "@DUEA01").ticket) == "Routine DUEA01, in work. Owner project: DuetLab."
 
     def test_missing_file_inside_ticket(self, tree: dict) -> None:
         res = _one(tree, "@DUE009/новое/отчёт.md")
@@ -172,7 +172,7 @@ class TestTickets:
         _manifest(tree["game"], "Stardew_Valley", ticket_code="VAL")
         res = _one(tree, "@VAL001")
         assert res.error is None
-        assert describe_ticket(res.ticket) == "Project VAL001, closed (archived September 2026). Owner workspace: Stardew_Valley."
+        assert describe_ticket(res.ticket) == "Task VAL001, closed (archived September 2026). Owner project: Stardew_Valley."
 
     def test_ticket_not_found_in_owner(self, tree: dict) -> None:
         res = _one(tree, "@DUE099")
@@ -193,7 +193,7 @@ class TestTickets:
         lines = out.split("\n")
         assert lines[0] == "### @DUE002"
         assert lines[2] == f"`{tree['lab'] / 'archive' / '202609' / 'DUE002_DuetChat'}`"
-        assert lines[4] == "Project DUE002, closed (archived September 2026). Owner workspace: DuetLab."
+        assert lines[4] == "Task DUE002, closed (archived September 2026). Owner project: DuetLab."
 
 
 class TestTicketCodes:
@@ -202,7 +202,7 @@ class TestTicketCodes:
     def test_unregistered_code_points_to_index(self, tree: dict) -> None:
         res = _one(tree, "@VAL001")
         assert res.error_code == "ticket_code_unregistered"
-        assert "no workspace has ticket code VAL" in res.error
+        assert "no project has ticket code VAL" in res.error
         assert "is in Stardew_Valley" in res.error
         assert "`ticket-code: VAL` to the frontmatter of" in res.error
         assert str(tree["game"] / "INDEX.md") in res.error
@@ -222,7 +222,7 @@ class TestTicketCodes:
     def test_unregistered_code_and_no_folder(self, tree: dict) -> None:
         res = _one(tree, "@ZZZ001")
         assert res.error_code == "ticket_code_unregistered"
-        assert "No workspace has a ticket folder ZZZ001_*" in res.error
+        assert "No project has a ticket folder ZZZ001_*" in res.error
 
     def test_code_declared_twice_is_refused(self, tree: dict) -> None:
         _manifest(tree["sub"], "Subjectum", ticket_code="DUE")

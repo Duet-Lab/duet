@@ -4,14 +4,14 @@
 
 **Index:** `@DUEX07/INDEX.md`
 
-Program in work of DuetLab. No parent.
+Initiative in work of DuetLab. No parent.
 
 Frontmatter written to INDEX.md:
 
 ```yaml
 ---
 folder-type: ticket
-ticket-type: program
+ticket-type: initiative
 icon: 🧰
 opened: 2026-10-08
 parent: null

@@ -23,9 +23,9 @@ if TYPE_CHECKING:
 
 def workspace_index(name: str | None, icon: str | None = None,
                     ticket_code: str | None = None, description: str | None = None,
-                    body: str = "") -> str:
-    """The text of a workspace's `INDEX.md`: frontmatter with its fields, then `body`."""
-    lines = ["---", "folder-type: workspace"]
+                    body: str = "", folder_type: str = "project") -> str:
+    """The text of a project's `INDEX.md`: frontmatter with its fields, then `body`."""
+    lines = ["---", f"folder-type: {folder_type}"]
     if name is not None:
         lines.append(f"name: {json.dumps(name, ensure_ascii=False)}")
     if icon is not None:

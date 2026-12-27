@@ -98,12 +98,12 @@ export class BinActions {
     async create(): Promise<void> {
         const owner = this.bin.homeWorkspace();
         if (!owner?.absolute_path) {
-            say(this.bin.homeProblem() ?? 'В этом окне нет воркспейса с тикетами — новый тикет создать негде.');
+            say(this.bin.homeProblem() ?? 'В этом окне нет проекта с тикетами — новый тикет создать негде.');
             return;
         }
         // Known before anything is made: the window of the ticket could not be opened
         if (!isSafeRepoName(owner.name)) {
-            say(`Имя воркспейса «${owner.name}» не годится для имени папки — тикет не создан.`);
+            say(`Имя проекта «${owner.name}» не годится для имени папки — тикет не создан.`);
             return;
         }
         // Offered once: a box closed by Escape must not bring the name back later
@@ -160,14 +160,14 @@ export class BinActions {
     private async doCreate(owner: TicketOwner, name: string): Promise<void> {
         const ownerPath = owner.absolute_path!;
         if (this.bin.homeWorkspace()?.absolute_path !== ownerPath) {
-            say('Пока вводилось название, у окна сменился воркспейс — тикет не создан.');
+            say('Пока вводилось название, у окна сменился проект — тикет не создан.');
             return;
         }
         // The server is asked with the window's workspace: it takes the code of the tickets workspace
         // and writes `additional-workspaces` when the window's workspace is a desk
         const workspace = this.bin.windowWorkspace();
         if (!workspace) {
-            say('В этом окне нет воркспейса с тикетами — новый тикет создать негде.');
+            say('В этом окне нет проекта с тикетами — новый тикет создать негде.');
             return;
         }
         let ticket: NewTicket;

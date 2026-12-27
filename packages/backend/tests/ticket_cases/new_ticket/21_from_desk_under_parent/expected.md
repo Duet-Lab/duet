@@ -4,7 +4,7 @@
 
 **Index:** `@DUE037/INDEX.md`
 
-Project in work of DuetLab. Parent: DUEX02 WorkDoctrine.
+Task in work of DuetLab. Parent: DUEX02 WorkDoctrine.
 
 DuetDev inherits the tickets of DuetLab, so the ticket was created there, under the code DUE.
 
@@ -13,7 +13,7 @@ Frontmatter written to INDEX.md:
 ```yaml
 ---
 folder-type: ticket
-ticket-type: project
+ticket-type: task
 opened: 2026-10-08
 parent: DUEX02
 ---

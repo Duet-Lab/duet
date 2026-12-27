@@ -14,8 +14,8 @@ from services.tickets.model import (
     TicketError,
     TicketOwner,
     check_same_owner,
+    find_project,
     find_ticket,
-    find_workspace,
     group_numbers,
     inherited_line,
     load_owner,
@@ -27,19 +27,19 @@ from services.tickets.model import (
     resolve_owner,
 )
 
-from services.tickets.frontmatter import ADDITIONAL_WORKSPACES
-from services.tickets.workspaces import WorkspaceDirectory, effective_workspaces
+from services.tickets.frontmatter import ADDITIONAL_PROJECTS
+from services.tickets.workspaces import ProjectDirectory, effective_projects
 from services.tickets.context_text import additional_lines, address_issue, issue_line
 
 UNSORTED = "Unsorted"
 
 
-def tickets(env: TicketEnv, workspace: str = "", code: str = "", number: str | list[str] = "",
+def tickets(env: TicketEnv, project: str = "", code: str = "", number: str | list[str] = "",
             parent: str = "", shelf: str = "") -> str:
-    """List a workspace's tickets. See the `tickets` MCP tool for the output format.
+    """List a project's tickets. See the `tickets` MCP tool for the output format.
 
-    A workspace with `ticket-code: inherit` lists the tickets of the
-    workspace it inherits them from, and the answer says so. `number` is a
+    A project with `ticket-code: inherit` lists the tickets of the
+    project it inherits them from, and the answer says so. `number` is a
     lookup and stands alone. `parent` and `shelf` are filters and combine.
     Conflicting arguments are rejected rather than ignored.
     """
@@ -53,17 +53,17 @@ def tickets(env: TicketEnv, workspace: str = "", code: str = "", number: str | l
                               "`number` to look up specific tickets, or `parent` and "
                               "`shelf` to list them.")
         if isinstance(number, list):
-            return _lookup_batch(env, number, code, workspace)
-        return _lookup(env, number, code, workspace, {})
+            return _lookup_batch(env, number, code, project)
+        return _lookup(env, number, code, project, {})
     if isinstance(number, list):
         raise TicketError("`number` is an empty list. Pass at least one ticket number.")
     if parent and parent.lower() != "unsorted":
         group = parse_number(parent)
         owner = resolve_owner(workspaces, code=group[:3])
-        check_same_owner(workspaces, owner, group, code, workspace)
-        _mark_inherited(workspaces, owner, workspace)
+        check_same_owner(workspaces, owner, group, code, project)
+        _mark_inherited(workspaces, owner, project)
         return _with_inherited(owner, _render_group(owner, group, repos, shelf))
-    owner = resolve_owner(workspaces, code, workspace)
+    owner = resolve_owner(workspaces, code, project)
     if parent:
         return _with_inherited(owner, _render_group(owner, None, repos, shelf))
     if shelf:
@@ -71,10 +71,10 @@ def tickets(env: TicketEnv, workspace: str = "", code: str = "", number: str | l
     return _render_overview(owner, repos)
 
 
-def _mark_inherited(workspaces: list[WorkspaceRef], owner: TicketOwner, workspace: str) -> None:
-    """Remember that `workspace` asked for the owner's tickets by inheriting them."""
-    if workspace:
-        ref = find_workspace(workspaces, workspace)
+def _mark_inherited(workspaces: list[WorkspaceRef], owner: TicketOwner, project: str) -> None:
+    """Remember that `project` asked for the owner's tickets by inheriting them."""
+    if project:
+        ref = find_project(workspaces, project)
         if Path(ref.folder) != owner.folder:
             owner.inherited_by = ref.name
 
@@ -84,25 +84,25 @@ def _with_inherited(owner: TicketOwner, text: str) -> str:
 
 
 def _lookup(env: TicketEnv, raw: str, code: str,
-            workspace: str, loaded: dict[str, TicketOwner]) -> str:
+            project: str, loaded: dict[str, TicketOwner]) -> str:
     """Look up one ticket. `loaded` caches owners so a batch reads each one once."""
     workspaces, repos = env.workspaces, env.repos
     number = parse_number(raw)
     if code and code != number[:3]:
         # Checked before resolving, so an unknown `code` isn't reported as a missing ticket.
         raise TicketError(f"{number} doesn't match ticket code {code}. A ticket number "
-                          f"already identifies its workspace; omit `code` and `workspace`.")
+                          f"already identifies its project; omit `code` and `project`.")
     if number[:3] not in loaded:
         loaded[number[:3]] = resolve_owner(workspaces, code=number[:3])
     owner = loaded[number[:3]]
-    check_same_owner(workspaces, owner, number, code, workspace)
+    check_same_owner(workspaces, owner, number, code, project)
     ticket = find_ticket(owner, number)
     record(ticket, repos)
     return _render_ticket(env, owner, ticket)
 
 
 def _lookup_batch(env: TicketEnv, numbers: list[str],
-                  code: str, workspace: str) -> str:
+                  code: str, project: str) -> str:
     """Look up several tickets. One failure doesn't affect the others.
 
     Each number gets its own section; one that can't be resolved gets an
@@ -115,7 +115,7 @@ def _lookup_batch(env: TicketEnv, numbers: list[str],
     for raw in numbers:
         label = str(raw).strip().lstrip("@")
         try:
-            sections.append(_lookup(env, raw, code, workspace, loaded))
+            sections.append(_lookup(env, raw, code, project, loaded))
         except TicketError as error:
             failed.append(label)
             sections.append(f"### {label}\n\nError: {error}")
@@ -191,7 +191,7 @@ def _render_overview(owner: TicketOwner, repos: Path | None) -> str:
     heading = f"### Tickets of {owner.name} ({owner.code})"
     if owner.inherited_by:
         heading += f", inherited by {owner.inherited_by}"
-    lines = [heading, "", f"**Workspace folder:** `{owner.folder}`", ""]
+    lines = [heading, "", f"**Project folder:** `{owner.folder}`", ""]
     open_shelves = ("work", "backlog")
     backlog_groups: list[str] = []
     for number in group_numbers(owner):
@@ -242,8 +242,8 @@ def _render_archive_summary(owner: TicketOwner) -> list[str]:
     """Summarize the archive: its size, and what the sections above don't show.
 
     The lines under the count are deliberately not a breakdown that adds up:
-    closed projects of a program are already counted in that program's own
-    section, so only closed programs, closed routines, and closed projects
+    closed tasks of an initiative are already counted in that initiative's own
+    section, so only closed initiatives, closed routines, and closed tasks
     with no parent are named here. "including" says so.
     """
     archived = [t for t in owner.tickets if t.shelf == "archive"]
@@ -251,7 +251,7 @@ def _render_archive_summary(owner: TicketOwner) -> list[str]:
     if not archived:
         return lines + ["No tickets."]
     notable: list[str] = []
-    for ticket_type in ("program", "routine"):
+    for ticket_type in ("initiative", "routine"):
         of_type = [t for t in archived if t.ticket_type == ticket_type]
         if of_type:
             by_close_date = sorted(
@@ -259,9 +259,9 @@ def _render_archive_summary(owner: TicketOwner) -> list[str]:
             names = ", ".join(t.number for t in by_close_date[-5:])
             suffix = ", 5 most recent" if len(of_type) > 5 else ""
             notable.append(f"* {pluralize(len(of_type), ticket_type)} ({names}{suffix})")
-    orphans = [t for t in archived if t.ticket_type == "project" and t.parent is None]
+    orphans = [t for t in archived if t.ticket_type == "task" and t.parent is None]
     if orphans:
-        word = "project" if len(orphans) == 1 else "projects"
+        word = "task" if len(orphans) == 1 else "tasks"
         notable.append(f"* {len(orphans)} {word} without a parent")
     count = pluralize(len(archived), "ticket")
     return lines + ([f"{count}, including:", "", *notable] if notable else [f"{count}."])
@@ -305,7 +305,7 @@ def _render_group(owner: TicketOwner, number: str | None, repos: Path | None,
     else:
         group = find_ticket(owner, number)
         if not group.is_group and not items:
-            raise TicketError(f"{group.title} is a project with no tickets under it. "
+            raise TicketError(f"{group.title} is a task with no tickets under it. "
                               f'Use `tickets(number="{number}")` to see the ticket itself.')
         title = f"{group.title} ({group.shelf})" if group.shelf != "work" else group.title
     lines = [f"### {title} — {owner.name} ({owner.code})", "", *note]
@@ -332,7 +332,7 @@ def _render_ticket(env: TicketEnv, owner: TicketOwner, ticket: Ticket) -> str:
     repos = env.repos
     lines = [f"### {ticket.title}", "",
              f"{ticket.ticket_type.capitalize()}, {STATE_LABELS[ticket.shelf]}. "
-             f"Owner workspace: {owner.name} ({owner.code}).", "",
+             f"Owner project: {owner.name} ({owner.code}).", "",
              *location_lines(ticket, repos), ""]
     if ticket.read_error:
         lines.append(f"{INDEX_FILENAME} could not be read ({ticket.read_error}), "
@@ -342,7 +342,7 @@ def _render_ticket(env: TicketEnv, owner: TicketOwner, ticket: Ticket) -> str:
     elif not ticket.frontmatter.present and not ticket.frontmatter.unclosed:
         lines.append(f"{INDEX_FILENAME} has no frontmatter.")
     for key in ticket.frontmatter.keys():
-        if key in BRANCH_FIELDS or key == ADDITIONAL_WORKSPACES:
+        if key in BRANCH_FIELDS or key == ADDITIONAL_PROJECTS:
             continue
         values = ticket.frontmatter.get_list(key)
         text = ", ".join(values) if values else "none"
@@ -361,20 +361,20 @@ def _render_ticket(env: TicketEnv, owner: TicketOwner, ticket: Ticket) -> str:
 
 
 def _additional_lines(env: TicketEnv, owner: TicketOwner, ticket: Ticket) -> list[str]:
-    """The additional workspaces in effect, their source, and what is wrong with them."""
-    result = effective_workspaces(ticket, owner)
+    """The additional projects in effect, their source, and what is wrong with them."""
+    result = effective_projects(ticket, owner)
     lines = additional_lines(result, ticket.number)
     if result.issue and ticket.has_index and not ticket.read_error:
         lines.append(issue_line(result.issue))
     addresses = result.addresses or []
-    for address, (_, problem) in zip(addresses, WorkspaceDirectory(env).check(addresses)):
+    for address, (_, problem) in zip(addresses, ProjectDirectory(env).check(addresses)):
         if problem:
             lines.append(issue_line(address_issue(result.source, address, problem)))
     return lines
 
 
 def find_for_orientation(env: TicketEnv, raw: str,
-                         directory: WorkspaceDirectory | None = None) -> tuple[TicketOwner, Ticket]:
+                         directory: ProjectDirectory | None = None) -> tuple[TicketOwner, Ticket]:
     """The owner and the ticket a number names, for `orientation`."""
     number = parse_number(raw)
     if directory is None:
@@ -387,16 +387,16 @@ def find_for_orientation(env: TicketEnv, raw: str,
 
 
 def ticket_orientation(env: TicketEnv, owner: TicketOwner, ticket: Ticket) -> str:
-    """The section `orientation` adds for a ticket: where it is, its workspace, its branches."""
+    """The section `orientation` adds for a ticket: where it is, its project, its branches."""
     lines = [f"**Ticket:** `@{ticket.number}` {ticket.name or ticket.number} — "
              f"{ticket.ticket_type}, {STATE_LABELS[ticket.shelf]}. "
-             f"Owner workspace: {owner.name}.", ""]
+             f"Owner project: {owner.name}.", ""]
     if additional := _additional_lines(env, owner, ticket):
         lines += [*additional, ""]
     lines += [f"**Folder:** `{ticket.folder}`", ""]
     if ticket.read_error:
         return "\n".join(lines + [f"{INDEX_FILENAME} could not be read ({ticket.read_error}), "
-                                  f"so its workspaces and branches are unknown."])
+                                  f"so its projects and branches are unknown."])
     branch = block_lines(ticket.number, ticket.branches, env.repos)
     if not branch or not ticket.branches.active:
         branch = ["No branch: work on this ticket goes to `main` in the main clones "

@@ -8,13 +8,14 @@ from dataclasses import dataclass, field
 
 import yaml
 
-ADDITIONAL_WORKSPACES = "additional-workspaces"
+ADDITIONAL_PROJECTS = "additional-projects"
+ADDITIONAL_WORKSPACES = ADDITIONAL_PROJECTS
 
 # Canonical field order, used to place a field that isn't in the file yet.
 FIELD_ORDER = (
     "folder-type", "ticket-type", "routine-type", "icon", "description",
     "opened", "closed", "reopened", "renamed-from", "renamed",
-    ADDITIONAL_WORKSPACES, "parent",
+    ADDITIONAL_PROJECTS, "parent",
     # Written only by the branch operations (`services/tickets/branches.py`).
     "git-branch-name", "git-branch-repos", "git-parked-branches",
 )
@@ -113,14 +114,16 @@ class Frontmatter:
         suffix = fragment[len(consumed):].partition("\n")[0]
         return _Field(data[key], start, last + 1, suffix if "#" in suffix else "")
 
-    def additional_workspaces(self) -> list[str] | None:
-        field = self._field(ADDITIONAL_WORKSPACES)
+    def additional_projects(self) -> list[str] | None:
+        field = self._field(ADDITIONAL_PROJECTS)
         if field is None:
             return None
         value = field.value
         if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
-            raise FieldError(f"Expected an array of strings in {ADDITIONAL_WORKSPACES}.")
+            raise FieldError(f"Expected an array of strings in {ADDITIONAL_PROJECTS}.")
         return value
+
+    additional_workspaces = additional_projects
 
     def scalar_field(self, key: str) -> str | None:
         field = self._field(key)

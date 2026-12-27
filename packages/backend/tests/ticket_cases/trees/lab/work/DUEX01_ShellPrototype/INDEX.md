@@ -1,6 +1,6 @@
 ---
 folder-type: ticket
-ticket-type: program
+ticket-type: initiative
 icon: 🐚
 description: New Duet shell prototype
 opened: 2026-10-01

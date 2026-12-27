@@ -22,7 +22,7 @@ const UNSEEN_READ_MS = 300;
  * «Корзина» view — all tickets of one workspace from `work/` and `backlog/`,
  * laid out by `core/intents/binTree.ts`. Its home is the tickets workspace of
  * the first folder (`core/workspaces.ts:binHome`) — in a ticket window, the
- * owner of the ticket; a workspace picked in «Все воркспейсы» is shown for a
+ * owner of the ticket; a workspace picked in «Все проекты» is shown for a
  * while instead. The view is for managing
  * the backlog and the order: a click on a row only selects it, and switching
  * to a window is the job of the «Активная Работа» view alone.
@@ -166,7 +166,7 @@ export class BinProvider implements vscode.TreeDataProvider<BinNode>, vscode.Tre
             item.id = this.rowId(node);
             item.iconPath = rowIcon('');
             item.contextValue = 'bin-group';
-            // A click on the name does nothing; the node is toggled by its arrow, as in «Все воркспейсы»
+            // A click on the name does nothing; the node is toggled by its arrow, as in «Все проекты»
             item.command = { command: 'duet.selectNode', title: 'Select' };
             return item;
         }
@@ -189,7 +189,7 @@ export class BinProvider implements vscode.TreeDataProvider<BinNode>, vscode.Tre
         // Menu when-clauses stand on these: the buttons differ by shelf and vanish for an open ticket
         item.contextValue = open ? 'ticket-open' : `ticket-${ticket.shelf}`;
         item.tooltip = ticket.path;
-        // A click selects the row and does not toggle the node — that is the arrow's job, as in «Все воркспейсы».
+        // A click selects the row and does not toggle the node — that is the arrow's job, as in «Все проекты».
         // The command also shows the ticket in «Рабочая папка»; it never switches windows
         item.command = { command: 'duet.bin.select', title: 'Select', arguments: [node] };
         return item;

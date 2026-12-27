@@ -102,11 +102,11 @@ class TabsService:
             raise TabError(str(error)) from error
 
     def open_ticket(self, existing: object = None, workspace: object = None, new: object = None,
-                    home: object = False, instead: object = None) -> dict:
+                    home: object = False, instead: object = None, project: object = None) -> dict:
         """Find or create a ticket for the navigator and bring its tab back if it has one.
 
-        Exactly one of: `existing`, a ticket number; `workspace` with `new`, the
-        name of a ticket to create; `workspace` with `home`, for its Curator. A
+        Exactly one of: `existing`, a ticket number; `project` (or `workspace`) with `new`, the
+        name of a ticket to create; `project` (or `workspace`) with `home`, for its Curator. A
         ticket without a tab is returned with `tab: null`: the shell makes the
         BB section first and then calls `create`.
 
@@ -114,16 +114,19 @@ class TabsService:
         tab takes its place, or just replaces it when it is on the bar already.
         """
         instead = _new_intent(instead)
-        texts = [value for value in (existing, workspace, new) if value is not None]
+        if project is not None and workspace is not None:
+            raise TabError("pass only one of `project` and `workspace`")
+        chosen = project if project is not None else workspace
+        texts = [value for value in (existing, chosen, new) if value is not None]
         ways = [existing is not None, new is not None, home is True]
         if (not all(isinstance(value, str) for value in texts) or ways.count(True) != 1
-                or (workspace is None) != (existing is not None)):
-            raise TabError("pass `existing`, or `workspace` with either `new` or `home: true`")
+                or (chosen is None) != (existing is not None)):
+            raise TabError("pass `existing`, or `project` with either `new` or `home: true`")
         env = self._orientation.ticket_env()
         if new is not None:
-            return self._opened(navigator.create(env, workspace, new), instead, created=True)
+            return self._opened(navigator.create(env, chosen, new), instead, created=True)
         return self._opened(navigator.take(env, existing) if existing is not None
-                            else navigator.open_home(env, workspace), instead)
+                            else navigator.open_home(env, chosen), instead)
 
     def _opened(self, ticket: dict, instead: str | None = None, created: bool = False) -> dict:
         """The answer for a ticket that has been found, taken into work, or created.
@@ -253,10 +256,10 @@ class TabsService:
 
     def _deploy(self, agent: str, number: str) -> str | None:
         try:
-            report = self._orientation.deploy_instructions(f"@{agent}", number)
+            report = self._orientation.deploy_instructions(agent, number)
         except AgentDeployError as error:
             return str(error)
-        return None if report["status"] == "ok" else f"@{agent} is not an agent Duet knows: {report['reason']}"
+        return None if report["status"] == "ok" else f"{agent} is not an agent Duet knows: {report['reason']}"
 
     def _locate(self, number: str) -> Path:
         """The ticket's folder right now. It takes no lock, so it may look in the middle of a move.

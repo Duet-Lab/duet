@@ -136,7 +136,7 @@ def make_desk(root: Path, parent: str) -> WorkspaceRef:
     desk.mkdir()
     (desk / "context.json").write_text('{\n  "version": 4\n}\n', encoding="utf-8")
     (desk / "INDEX.md").write_text(
-        f"---\nfolder-type: workspace\nname: {DESK}\nticket-code: inherit\n---\n",
+        f"---\nfolder-type: project\nname: {DESK}\nticket-code: inherit\n---\n",
         encoding="utf-8")
     return WorkspaceRef(DESK, desk, parent=parent)
 
@@ -350,20 +350,20 @@ class TestWordRule:
 
 class TestNumbers:
     def test_one_past_the_highest(self) -> None:
-        assert next_number("DUE", "project", ["DUE004", "DUE022", "DUE017"]) == "DUE023"
+        assert next_number("DUE", "task", ["DUE004", "DUE022", "DUE017"]) == "DUE023"
 
     def test_first(self) -> None:
-        assert next_number("DUE", "project", []) == "DUE001"
+        assert next_number("DUE", "task", []) == "DUE001"
 
     def test_each_ticket_type_has_its_own_sequence(self) -> None:
         taken = ["DUE007", "DUEX03", "DUEA01", "MET512"]
-        assert next_number("DUE", "project", taken) == "DUE008"
-        assert next_number("DUE", "program", taken) == "DUEX04"
+        assert next_number("DUE", "task", taken) == "DUE008"
+        assert next_number("DUE", "initiative", taken) == "DUEX04"
         assert next_number("DUE", "routine", taken) == "DUEA02"
 
     def test_returns_none_when_exhausted(self) -> None:
-        assert next_number("DUE", "project", ["DUE999"]) is None
-        assert next_number("DUE", "program", ["DUEX99"]) is None
+        assert next_number("DUE", "task", ["DUE999"]) is None
+        assert next_number("DUE", "initiative", ["DUEX99"]) is None
 
 
 @pytest.fixture
@@ -383,12 +383,12 @@ def write_workspace(folder: Path, name: str, ticket_code: str | None = None) -> 
     (folder / "context.json").write_text('{"version": 4}', encoding="utf-8")
     code = f"ticket-code: {ticket_code}\n" if ticket_code else ""
     (folder / "INDEX.md").write_text(
-        f"---\nfolder-type: workspace\nname: {name}\n{code}---\n", encoding="utf-8")
+        f"---\nfolder-type: project\nname: {name}\n{code}---\n", encoding="utf-8")
     return folder
 
 
 class TestWorkspaces:
-    """The three rules: tickets workspace, owner, and the workspace of a ticket."""
+    """The three rules: tickets project, owner, and the additional projects of a ticket."""
 
     @pytest.fixture
     def tree(self, lab: Path, tmp_path: Path) -> dict:
@@ -406,82 +406,82 @@ class TestWorkspaces:
         return run(action, tree["workspaces"], DEFAULT_TODAY, **arguments)
 
     def test_owner_by_name_or_code_is_the_same_listing(self, tree: dict) -> None:
-        assert self.run(tree, "tickets", workspace="DuetLab") == \
+        assert self.run(tree, "tickets", project="DuetLab") == \
             self.run(tree, "tickets", code="DUE")
 
     def test_desk_lists_inherited_tickets(self, tree: dict) -> None:
-        result = self.run(tree, "tickets", workspace="DuetDev")
+        result = self.run(tree, "tickets", project="DuetDev")
         assert not result.is_error
         assert result.text.startswith("### Tickets of DuetLab (DUE), inherited by DuetDev\n")
         assert "`DUE008` CoreProtocols" in result.text
 
     def test_desk_filters_say_the_tickets_are_inherited(self, tree: dict) -> None:
         for arguments in ({"shelf": "backlog"}, {"parent": "DUEX01"}, {"parent": "unsorted"}):
-            result = self.run(tree, "tickets", workspace="DuetDev", **arguments)
+            result = self.run(tree, "tickets", project="DuetDev", **arguments)
             assert not result.is_error, arguments
             assert result.text.startswith(
                 "Tickets of DuetLab (DUE), inherited by DuetDev.\n\n"), arguments
 
     def test_desk_looks_up_inherited_numbers(self, tree: dict) -> None:
-        result = self.run(tree, "tickets", workspace="DuetDev", number="DUE008")
+        result = self.run(tree, "tickets", project="DuetDev", number="DUE008")
         assert not result.is_error
-        assert "Owner workspace: DuetLab (DUE)." in result.text
+        assert "Owner project: DuetLab (DUE)." in result.text
 
     def test_number_of_another_owner_is_refused(self, tree: dict) -> None:
         write_workspace(tree["genesis"], "Genesis", "GEN")
-        result = self.run(tree, "tickets", workspace="Genesis", number="DUE008")
+        result = self.run(tree, "tickets", project="Genesis", number="DUE008")
         assert result.is_error and "belongs to DuetLab, not to the tickets of Genesis" \
             in result.text
 
     def test_code_against_desk_is_refused(self, tree: dict) -> None:
-        result = self.run(tree, "tickets", workspace="DuetDev", code="GEN")
+        result = self.run(tree, "tickets", project="DuetDev", code="GEN")
         assert result.is_error
         assert "DuetDev's tickets are those of DuetLab (DUE)" in result.text
 
     def test_workspace_without_code_has_no_tickets(self, tree: dict) -> None:
-        result = self.run(tree, "tickets", workspace="Genesis")
+        result = self.run(tree, "tickets", project="Genesis")
         assert result.is_error
         assert "Genesis has no tickets" in result.text and "ticket-code: inherit" in result.text
 
     def test_inherit_without_coded_ancestor_is_an_error(self, tree: dict) -> None:
         write_workspace(tree["genesis"], "Genesis", "inherit")
-        result = self.run(tree, "tickets", workspace="Genesis")
+        result = self.run(tree, "tickets", project="Genesis")
         assert result.is_error
-        assert "Genesis has `ticket-code: inherit`, but no workspace above it" in result.text
+        assert "Genesis has `ticket-code: inherit`, but no project above it" in result.text
 
     def test_inherit_skips_ancestors_that_inherit_too(self, tree: dict) -> None:
         inner = write_workspace(tree["desk"] / "Inner", "Inner", "inherit")
         tree["workspaces"].append(WorkspaceRef("Inner", inner, parent="DuetDev"))
-        result = self.run(tree, "tickets", workspace="Inner")
+        result = self.run(tree, "tickets", project="Inner")
         assert result.text.startswith("### Tickets of DuetLab (DUE), inherited by Inner\n")
 
     def test_new_ticket_from_desk_opens_in_the_desk(self, tree: dict) -> None:
-        result = self.run(tree, "new_ticket", name="Desk Window", workspace="DuetDev")
+        result = self.run(tree, "new_ticket", name="Desk Window", project="DuetDev")
         assert not result.is_error, result.text
         index = tree["lab"] / "work" / "DUE037_DeskWindow" / "INDEX.md"
-        assert 'additional-workspaces:\n  - "@DuetDev"\nparent: null\n' in index.read_text(encoding="utf-8")
-        assert result.tickets[0]["additional_workspaces"] == ["@DuetDev"]
+        assert 'additional-projects:\n  - "@DuetDev"\nparent: null\n' in index.read_text(encoding="utf-8")
+        assert result.tickets[0]["additional_projects"] == ["@DuetDev"]
         assert result.tickets[0]["owner"] == str(tree["lab"])
 
     def test_new_ticket_from_desk_under_a_parent(self, tree: dict) -> None:
         result = self.run(tree, "new_ticket", name="Thesaurus", parent="DUEX02",
-                          workspace="DuetDev")
+                          project="DuetDev")
         assert not result.is_error, result.text
         index = tree["lab"] / "work" / "DUE037_Thesaurus" / "INDEX.md"
-        assert "additional-workspaces:" not in index.read_text(encoding="utf-8")
-        assert result.tickets[0]["additional_workspaces"] is None
+        assert "additional-projects:" not in index.read_text(encoding="utf-8")
+        assert result.tickets[0]["additional_projects"] is None
 
     def test_new_ticket_with_parent_of_another_owner_is_refused(self, tree: dict) -> None:
         write_workspace(tree["genesis"], "Genesis", "GEN")
         result = self.run(tree, "new_ticket", name="Probe", parent="DUEX02",
-                          workspace="Genesis")
+                          project="Genesis")
         assert result.is_error and "belongs to DuetLab" in result.text
 
     def test_new_ticket_in_owner_gets_no_workspaces(self, tree: dict) -> None:
-        result = self.run(tree, "new_ticket", name="Probe", workspace="DuetLab")
+        result = self.run(tree, "new_ticket", name="Probe", project="DuetLab")
         index = tree["lab"] / "work" / "DUE037_Probe" / "INDEX.md"
-        assert "additional-workspaces:" not in index.read_text(encoding="utf-8")
-        assert result.tickets[0]["additional_workspaces"] is None
+        assert "additional-projects:" not in index.read_text(encoding="utf-8")
+        assert result.tickets[0]["additional_projects"] is None
 
     def test_tickets_workspace_skips_a_desk_in_between(self, tree: dict) -> None:
         """A desk inside a desk works on the tickets of the nearest coded ancestor."""
@@ -495,12 +495,12 @@ class TestWorkspaces:
 
     @pytest.mark.parametrize("value", [["@Genesis"], ["@DuetDev", "@Genesis"], [], ""])
     def test_workspace_lists_do_not_change_ownership(self, tree: dict, value) -> None:
-        result = self.run(tree, "edit_ticket", ticket="DUE008", additional_workspaces=value)
+        result = self.run(tree, "edit_ticket", ticket="DUE008", additional_projects=value)
         assert not result.is_error, result.text
-        assert result.tickets[0]["additional_workspaces"] == (None if value == "" else value)
+        assert result.tickets[0]["additional_projects"] == (None if value == "" else value)
         lookup = self.run(tree, "tickets", number="DUE008")
-        assert "Owner workspace: DuetLab" in lookup.text
-        assert ("**Additional workspaces:**" in lookup.text) == bool(value)
+        assert "Owner project: DuetLab" in lookup.text
+        assert ("**Additional projects:**" in lookup.text) == bool(value)
 
     @pytest.mark.parametrize("value", [["@DuetDev/"], ["DuetDev"], ["@DuetDev", "@DuetDev"],
                                        ["@Unknown"], ["@DUE008"], ["@DuetLab"], ["@DuetDev", "@DuetLab"], ["@.."], "[]", "null", [1]])
@@ -508,16 +508,14 @@ class TestWorkspaces:
         before = tree_of(tree["lab"])
         for action, args in [("new_ticket", dict(name="Probe", code="DUE")),
                              ("edit_ticket", dict(ticket="DUE008", name="Changed"))]:
-            assert self.run(tree, action, additional_workspaces=value, **args).is_error
+            assert self.run(tree, action, additional_projects=value, **args).is_error
             assert tree_of(tree["lab"]) == before
 
-    def test_agent_can_request_a_number_but_not_be_context(self, tree: dict) -> None:
+    def test_retired_agent_manifest_is_rejected_as_context(self, tree: dict) -> None:
         (tree["desk"] / "context.json").write_text(
             '{"version":4,"workspace_type":"agent","agent":{"workspace":"@DuetDev","name":"DuetDev"}}', encoding="utf-8")
-        created = self.run(tree, "new_ticket", workspace="DuetDev", name="")
-        assert created.tickets[0]["additional_workspaces"] is None
-        assert "inherits the tickets" in created.text
-        assert self.run(tree, "edit_ticket", ticket="DUE008", additional_workspaces=["@DuetDev"]).is_error
+        assert self.run(tree, "new_ticket", project="DuetDev", name="").is_error
+        assert self.run(tree, "edit_ticket", ticket="DUE008", additional_projects=["@DuetDev"]).is_error
 
     def test_edit_tracks_own_list_not_the_current_parent_value(self, tree):
         def change(number, **fields):
@@ -528,25 +526,25 @@ class TestWorkspaces:
         def lookup():
             return self.run(tree, "tickets", number="DUE008").text
 
-        change("DUEX02", additional_workspaces=["@DuetDev"])
+        change("DUEX02", additional_projects=["@DuetDev"])
         assert "inherited from `@DUEX02`" in lookup()
-        fixed = change("DUE008", additional_workspaces=["@DuetDev"])
-        assert fixed.tickets[0]["additional_workspaces"] == ["@DuetDev"]
-        change("DUEX02", additional_workspaces=[])
-        assert "**Additional workspaces:** `@DuetDev`." in lookup()
-        change("DUE008", additional_workspaces="")
-        assert "**Additional workspaces:**" not in lookup()
-        change("DUEX01", additional_workspaces=["@DuetDev"])
+        fixed = change("DUE008", additional_projects=["@DuetDev"])
+        assert fixed.tickets[0]["additional_projects"] == ["@DuetDev"]
+        change("DUEX02", additional_projects=[])
+        assert "**Additional projects:** `@DuetDev`." in lookup()
+        change("DUE008", additional_projects="")
+        assert "**Additional projects:**" not in lookup()
+        change("DUEX01", additional_projects=["@DuetDev"])
         change("DUE008", parent="DUEX01")
         assert "inherited from `@DUEX01`" in lookup()
 
     def test_bad_header_cannot_be_replaced_or_inherited(self, tree):
         path = tree["lab"] / "work" / "DUE008_CoreProtocols" / "INDEX.md"
-        path.write_text("---\nparent: DUEX02\nadditional-workspaces: []\n", encoding="utf-8")
+        path.write_text("---\nparent: DUEX02\nadditional-projects: []\n", encoding="utf-8")
         before = path.read_bytes()
         result = self.run(tree, "tickets", number="DUE008")
-        assert result.tickets[0]["additional_workspaces"] is None and "Unclosed frontmatter" in result.text
-        refused = self.run(tree, "edit_ticket", ticket="DUE008", additional_workspaces=[])
+        assert result.tickets[0]["additional_projects"] is None and "Unclosed frontmatter" in result.text
+        refused = self.run(tree, "edit_ticket", ticket="DUE008", additional_projects=[])
         assert refused.is_error and str(path) in refused.text
         assert path.read_bytes() == before
 
@@ -556,39 +554,39 @@ class TestWorkspaces:
         refs = tree["workspaces"]
         refs.append(WorkspaceRef(name, folder))
         decomposed = unicodedata.normalize("NFD", "@" + name)
-        result = self.run(tree, "edit_ticket", ticket="DUE008", additional_workspaces=[decomposed])
-        assert result.tickets[0]["additional_workspaces"] == ["@" + name]
-        assert self.run(tree, "edit_ticket", ticket="DUE008", additional_workspaces=[decomposed, "@" + name]).is_error
+        result = self.run(tree, "edit_ticket", ticket="DUE008", additional_projects=[decomposed])
+        assert result.tickets[0]["additional_projects"] == ["@" + name]
+        assert self.run(tree, "edit_ticket", ticket="DUE008", additional_projects=[decomposed, "@" + name]).is_error
         repos = tmp_path / "repos"
         (repos / name).mkdir(parents=True)
         assert run("edit_ticket", refs, DEFAULT_TODAY, repos=repos,
-                   ticket="DUE008", additional_workspaces=[decomposed]).is_error
+                   ticket="DUE008", additional_projects=[decomposed]).is_error
         refs.append(WorkspaceRef(name, tmp_path / "other"))
-        assert self.run(tree, "edit_ticket", ticket="DUE008", additional_workspaces=[decomposed]).is_error
+        assert self.run(tree, "edit_ticket", ticket="DUE008", additional_projects=[decomposed]).is_error
 
     def test_edit_preserves_independent_comments(self, tree):
         index = tree["lab"] / "work" / "DUE008_CoreProtocols" / "INDEX.md"
-        index.write_text('---\nadditional-workspaces: ["@DuetDev"] # choice\n  # outside\nparent: DUEX02\n---', encoding="utf-8")
-        result = self.run(tree, "edit_ticket", ticket="DUE008", additional_workspaces=[])
+        index.write_text('---\nadditional-projects: ["@DuetDev"] # choice\n  # outside\nparent: DUEX02\n---', encoding="utf-8")
+        result = self.run(tree, "edit_ticket", ticket="DUE008", additional_projects=[])
         assert not result.is_error, result.text
-        assert index.read_text(encoding="utf-8") == '---\nadditional-workspaces: [] # choice\n  # outside\nparent: DUEX02\n---'
+        assert index.read_text(encoding="utf-8") == '---\nadditional-projects: [] # choice\n  # outside\nparent: DUEX02\n---'
 
     def test_replacing_a_list_preserves_other_bytes(self, tree: dict) -> None:
         index = tree["lab"] / "work" / "DUE008_CoreProtocols" / "INDEX.md"
         start = "\ufeff---  \r\nopened: 2026-01-01\r\n# before\r\n"
         end = "# after\r\nparent: DUEX02\r\ngit-branch-name: DUE008_Name\r\n--- \r\n# Notes\n"
-        index.write_bytes((start + 'additional-workspaces: [\r\n  "@Genesis",\r\n\r\n  "@DuetDev"\r\n]\r\n' + end).encode())
+        index.write_bytes((start + 'additional-projects: [\r\n  "@Genesis",\r\n\r\n  "@DuetDev"\r\n]\r\n' + end).encode())
         index.chmod(0o640)
-        result = self.run(tree, "edit_ticket", ticket="DUE008", additional_workspaces=["@DuetDev"])
+        result = self.run(tree, "edit_ticket", ticket="DUE008", additional_projects=["@DuetDev"])
         assert not result.is_error, result.text
-        assert index.read_bytes() == (start + 'additional-workspaces:\r\n  - "@DuetDev"\r\n' + end).encode()
+        assert index.read_bytes() == (start + 'additional-projects:\r\n  - "@DuetDev"\r\n' + end).encode()
         assert index.stat().st_mode & 0o777 == mode_here(0o640)
 
     def test_records_carry_owner_and_workspaces(self, tree: dict) -> None:
         result = self.run(tree, "tickets", number=["DUE004", "DUE008"])
         by_number = {t["number"]: t for t in result.tickets}
-        assert by_number["DUE004"]["additional_workspaces"] == ["@DuetDev"]
-        assert by_number["DUE008"]["additional_workspaces"] is None
+        assert by_number["DUE004"]["additional_projects"] == ["@DuetDev"]
+        assert by_number["DUE008"]["additional_projects"] is None
         assert {t["owner"] for t in result.tickets} == {str(tree["lab"])}
 
     def test_old_argument_names_are_unknown(self, tree: dict) -> None:
@@ -801,18 +799,18 @@ class TestMcpBoundary:
 
         monkeypatch.setattr(mcp_handler, "_orientation_service", Service())
         before = tree_of(lab)
-        for bad in [{"additional_workspaces": "[]"}, {"additional_workspaces": "null"}, {"default_workspace": ""},
-                    {"default_workspace": None, "additional_workspaces": []}]:
+        for bad in [{"additional_projects": "[]"}, {"additional_projects": "null"}, {"default_workspace": ""},
+                    {"default_workspace": None, "additional_projects": []}]:
             assert tools("new_ticket", {"code": "DUE", "name": "", **bad}).isError
             assert tools("edit_ticket", {"ticket": "DUE008", **bad}).isError
             assert tree_of(lab) == before
-        tools("new_ticket", {"name": "", "code": "DUE", "additional_workspaces": ["@DuetDev"]})
+        tools("new_ticket", {"name": "", "code": "DUE", "additional_projects": ["@DuetDev"]})
         index = lab / "work" / "DUE037" / "INDEX.md"
         assert '  - "@DuetDev"' in index.read_text(encoding="utf-8")
-        tools("edit_ticket", {"ticket": "DUE037", "additional_workspaces": []})
-        assert "additional-workspaces: []" in index.read_text(encoding="utf-8")
-        tools("edit_ticket", {"ticket": "DUE037", "additional_workspaces": ""})
-        assert "additional-workspaces:" not in index.read_text(encoding="utf-8")
+        tools("edit_ticket", {"ticket": "DUE037", "additional_projects": []})
+        assert "additional-projects: []" in index.read_text(encoding="utf-8")
+        tools("edit_ticket", {"ticket": "DUE037", "additional_projects": ""})
+        assert "additional-projects:" not in index.read_text(encoding="utf-8")
 
     def test_schema_is_strict_and_annotated(self) -> None:
         tools = {t.name: t for t in asyncio.run(mcp.list_tools())}
@@ -934,8 +932,8 @@ class TestTools:
         Scanner(db, repos_path=builder.get_repos_path()).scan()
 
         service = OrientationService(db)
-        listing = service.ticket_action("tickets", workspace="DuetDev")
+        listing = service.ticket_action("tickets", project="DuetDev")
         assert listing.text.startswith("### Tickets of DuetLab (DUE), inherited by DuetDev")
-        created = service.ticket_action("new_ticket", name="Desk Probe", workspace="DuetDev")
+        created = service.ticket_action("new_ticket", name="Desk Probe", project="DuetDev")
         assert not created.is_error, created.text
-        assert created.tickets[0]["additional_workspaces"] == ["@DuetDev"]
+        assert created.tickets[0]["additional_projects"] == ["@DuetDev"]

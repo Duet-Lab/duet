@@ -58,7 +58,7 @@
     },
     {
       "label": "CRLF line endings",
-      "head": "---\r\nfolder-type: workspace\r\nname: DuetDev\r\n---\r\n",
+      "head": "---\r\nfolder-type: project\r\nname: DuetDev\r\n---\r\n",
       "name": "DuetDev"
     },
     {

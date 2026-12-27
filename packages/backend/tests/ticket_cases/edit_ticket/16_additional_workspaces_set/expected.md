@@ -4,17 +4,17 @@
 
 **Index:** `@DUE008/INDEX.md`
 
-* Additional workspaces set to @DuetDev
+* Additional projects set to @DuetDev
 
 Updated frontmatter:
 
 ```yaml
 ---
 folder-type: ticket
-ticket-type: project
+ticket-type: task
 description: Agenda and reply conventions
 opened: 2026-10-01
-additional-workspaces:
+additional-projects:
   - "@DuetDev"
 parent: DUEX02
 ---

@@ -22,13 +22,13 @@ def test_workspace_inheritance(tmp_path, case):
         refs.append(WorkspaceRef(name, write_workspace(tmp_path / name, name, "inherit"), "O"))
     for folder, fields in {
         "work/ABC001": case["child"],
-        "work/ABCX01": 'additional-workspaces: ["@A", "@B"]',
-        "archive/a/b/c/ABCX02": 'additional-workspaces: ["@B", "@A"]',
+        "work/ABCX01": 'additional-projects: ["@A", "@B"]',
+        "archive/a/b/c/ABCX02": 'additional-projects: ["@B", "@A"]',
         "backlog/a/ABCX03": "parent: ABC001",
-        "work/ABCX04": "additional-workspaces: []",
-        "archive/ABCX04": "additional-workspaces: []",
+        "work/ABCX04": "additional-projects: []",
+        "archive/ABCX04": "additional-projects: []",
         "work/ABCX05": None,
-        "work/ABCX06": "parent: ABCX01\nadditional-workspaces: null",
+        "work/ABCX06": "parent: ABCX01\nadditional-projects: null",
     }.items():
         path = refs[0].folder / folder
         path.mkdir(parents=True)
@@ -40,7 +40,7 @@ def test_workspace_inheritance(tmp_path, case):
     assert result.source == case["source"]
     lookup = run("tickets", refs, date.today(), number="ABC001")
     record = lookup.tickets[0]
-    assert record["additional_workspaces"] == case.get("own")
-    assert ("**Additional workspaces:**" in lookup.text) == (case["effective"] != [])
+    assert record["additional_projects"] == case.get("own")
+    assert ("**Additional projects:**" in lookup.text) == (case["effective"] != [])
     if "error" in case:
         assert case["error"] in lookup.text

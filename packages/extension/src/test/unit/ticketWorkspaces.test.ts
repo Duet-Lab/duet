@@ -27,12 +27,12 @@ describe('shared ticket files and inheritance', () => {
     it.each(cases)('$case', async sample => {
         const mem = createMemFs({
             '/O/work/ABC001/INDEX.md': index(sample.child),
-            '/O/work/ABCX01/INDEX.md': index('additional-workspaces: ["@A", "@B"]'),
-            '/O/archive/a/b/c/ABCX02/INDEX.md': index('additional-workspaces: ["@B", "@A"]'),
+            '/O/work/ABCX01/INDEX.md': index('additional-projects: ["@A", "@B"]'),
+            '/O/archive/a/b/c/ABCX02/INDEX.md': index('additional-projects: ["@B", "@A"]'),
             '/O/backlog/a/ABCX03/INDEX.md': index('parent: ABC001'),
-            '/O/work/ABCX04/INDEX.md': index('additional-workspaces: []'),
-            '/O/archive/ABCX04/INDEX.md': index('additional-workspaces: []'),
-            '/O/work/ABCX06/INDEX.md': index('parent: ABCX01\nadditional-workspaces: null')
+            '/O/work/ABCX04/INDEX.md': index('additional-projects: []'),
+            '/O/archive/ABCX04/INDEX.md': index('additional-projects: []'),
+            '/O/work/ABCX06/INDEX.md': index('parent: ABCX01\nadditional-projects: null')
         }, ['/O/work/ABCX05']);
         const own = parseTicketFrontmatter(index(sample.child));
         if ('own' in sample) {
@@ -56,7 +56,7 @@ describe('shared ticket files and inheritance', () => {
         const files: Record<string, string> = {};
         for (let i = 1; i < 22; ++i) {
             const number = (n: number) => 'ABC' + String(n).padStart(3, '0');
-            files['/O/work/' + number(i) + '/INDEX.md'] = index(i === 21 ? 'additional-workspaces: ["@B"]' : 'parent: ' + number(i + 1));
+            files['/O/work/' + number(i) + '/INDEX.md'] = index(i === 21 ? 'additional-projects: ["@B"]' : 'parent: ' + number(i + 1));
         }
         const reader = new TicketReader(createMemFs(files).fs);
         expect(await reader.additionalWorkspaces('/O', '/O/work/ABC001')).toEqual({ addresses: ['@B'], source: 'ABC021' });

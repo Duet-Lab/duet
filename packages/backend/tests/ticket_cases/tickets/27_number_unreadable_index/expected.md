@@ -1,6 +1,6 @@
 ### DUE008 CoreProtocols
 
-Project, in work. Owner workspace: DuetLab (DUE).
+Task, in work. Owner project: DuetLab (DUE).
 
 **Folder:** `{root}/DuetLab/work/DUE008_CoreProtocols`
 
@@ -8,4 +8,4 @@ Project, in work. Owner workspace: DuetLab (DUE).
 
 INDEX.md could not be read (not valid UTF-8), so its frontmatter is unknown.
 
-**Additional workspaces:** unknown.
+**Additional projects:** unknown.

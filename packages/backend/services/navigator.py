@@ -1,10 +1,10 @@
-"""The navigator's service: look at a workspace's tickets, give it a code, open a ticket.
+"""The navigator's service: look at a project's tickets, give it a code, open a ticket.
 
 Plain functions without HTTP. A function that can't do what it was asked raises
 `TicketError`, and then nothing was changed, unless the message says otherwise.
 
-- `board`: what a workspace shows and what can be done there; writes nothing.
-- `assign_code`: write the `ticket-code` of a workspace that has none.
+- `board`: what a project shows and what can be done there; writes nothing.
+- `assign_code`: write the `ticket-code` of a project that has none.
 - `take`, `create`, `open_home`: the three ways to a focus ticket. Each returns
   the ticket as `model.ticket_record` describes one.
 
@@ -12,7 +12,7 @@ All of them block on the drive, which may be a cloud one: call them from a
 worker thread. Locks: every check that decides a write runs under the same hold
 of `disk_lock` as the write. The scan after a new code runs outside it.
 
-Whose tickets a workspace works on is read from the disk. The registry may be
+Whose tickets a project works on is read from the disk. The registry may be
 older, and the ticket service goes by it, so nothing is created or opened until
 the two agree.
 """
@@ -40,18 +40,29 @@ from services.resolve_paths import WorkspaceRef
 from services.tickets.branches import take_ticket, ticket_lock
 from services.tickets.frontmatter import FieldError
 from services.tickets.model import (
-    Ticket, TicketEnv, TicketError, TicketOwner, disk_lock, find_workspace, load_owner,
-    owners_with_codes, parse_number, ticket_record, tickets_workspace,
+    Ticket, TicketEnv, TicketError, TicketOwner, disk_lock, find_project, load_owner,
+    owners_with_codes, parse_number, ticket_record, tickets_project,
 )
 from services.tickets.naming import to_pascal_case
-from services.tickets.workspaces import workspace_name
+from services.tickets.workspaces import project_name
 from services.tickets.writes import CreatedTicket, create_ticket, move_plain, write_index
 
 logger = logging.getLogger("duet")
 
 # `routine-type` of the routine that curates a business or a desk: its home ticket.
-CURATION = "workspace-curation"
+CURATION = "project-curation"
 OPEN_SHELVES = ("work", "backlog")
+_UNSET = object()
+
+
+def _chosen_project(project: object, workspace: object) -> tuple[str, object]:
+    if project is not _UNSET and workspace is not _UNSET:
+        raise TicketError("pass only one of `project` and `workspace`. Nothing was changed.")
+    if project is not _UNSET:
+        return "project", project
+    if workspace is not _UNSET:
+        return "workspace", workspace
+    return "project", ""
 
 
 def _check_strings(**arguments: object) -> None:
@@ -65,39 +76,16 @@ def _check_strings(**arguments: object) -> None:
 # === Looking ===
 
 
-def board(env: TicketEnv, workspace: str) -> dict:
-    """What the navigator shows for a workspace: whose tickets it has and what can be done.
-
-    Returns:
-        `{workspace, owner, code, tickets, actions, inherit_from, scan_error}`:
-
-        - `owner`: `{name, folder}` of the workspace whose shelves hold the
-          tickets — itself, or for a desk the owner of its code; None without a code;
-        - `code`: the owner's code, or None;
-        - `tickets`: the owner's tickets in work, then in backlog, by number.
-          Each is `ticket_record` plus `ticket_type`, `icon`, `description`,
-          `parent` and `error` (why its `INDEX.md` can't be read, or None);
-        - `actions`: with a code `new` and `home`, or nothing while there is a
-          `scan_error`; without a code `own`, and `inherit` when a workspace
-          above has a code of its own;
-        - `inherit_from`: `{name, folder, code}` of that workspace, or None;
-        - `scan_error`: None, or why nothing can be created here yet: the
-          registry doesn't name this owner, and `assign_code` with the same owner
-          or code only scans; or the owner is uncertain.
-
-        The owner is found on disk, as the functions that write will check it. An
-        uncertain one is the registry's.
-
-    Raises:
-        TicketError: the workspace or its declarations can't be read, or its
-            `ticket-code` has to be fixed by hand.
-    """
-    _check_strings(workspace=workspace)
-    ref = find_workspace(env.workspaces, workspace)
-    manifest = _check_identity(ref)
+def board(env: TicketEnv, project: object = _UNSET, *, workspace: object = _UNSET) -> dict:
+    """What the navigator shows for a project: whose tickets it has and what can be done."""
+    arg_name, raw = _chosen_project(project, workspace)
+    _check_strings(**{arg_name: raw})
+    ref = find_project(env.workspaces, raw)
+    _check_identity(ref)
     if _declared_code(Path(ref.folder)) is None:
         above = _nearest_owner(env, ref)
-        return {"workspace": ref.name, "owner": None, "code": None, "tickets": [],
+        return {"project": ref.name, "workspace": ref.name,
+                "owner": None, "code": None, "tickets": [],
                 "actions": ["own", "inherit"] if above else ["own"],
                 "inherit_from": above, "scan_error": None}
     try:
@@ -105,21 +93,15 @@ def board(env: TicketEnv, workspace: str) -> dict:
         scan_error = _registry_gap(env, ref, owner)
     except TicketError as error:
         # Uncertain is enough to look at the tickets, though not to write any.
-        registered, code = tickets_workspace(env.workspaces, ref)
+        registered, code = tickets_project(env.workspaces, ref)
         owner = {"name": registered.name, "folder": str(registered.folder), "code": code}
         scan_error = str(error)
     _check_one_owner(env, owner)
     loaded = _load(ref, owner)
     tickets = sorted((t for t in loaded.tickets if t.shelf in OPEN_SHELVES),
                      key=lambda t: (OPEN_SHELVES.index(t.shelf), t.number))
-    if scan_error:
-        actions = []
-    elif loaded.inherited_by and manifest.deploy_mode == "agent":
-        # An agent's installation can't be one of a ticket's workspaces, so it has no home ticket.
-        actions = ["new"]
-    else:
-        actions = ["new", "home"]
-    return {"workspace": ref.name,
+    actions = [] if scan_error else ["new", "home"]
+    return {"project": ref.name, "workspace": ref.name,
             "owner": {"name": owner["name"], "folder": owner["folder"]}, "code": owner["code"],
             "tickets": [_board_entry(t, env.repos) for t in tickets],
             "actions": actions, "inherit_from": None, "scan_error": scan_error}
@@ -149,7 +131,7 @@ def _owner_on_disk(env: TicketEnv, ref: WorkspaceRef) -> dict | None:
         return {"name": ref.name, "folder": str(ref.folder), "code": declared}
     owner = _nearest_owner(env, ref, chain)
     if owner is None:
-        raise TicketError(f"{ref.name} has `{TICKET_CODE_FIELD}: {INHERIT}`, but no workspace above "
+        raise TicketError(f"{ref.name} has `{TICKET_CODE_FIELD}: {INHERIT}`, but no project above "
                           f"it has a ticket code of its own. Nothing was changed.")
     return owner
 
@@ -161,7 +143,7 @@ def _registry_gap(env: TicketEnv, ref: WorkspaceRef, owner: dict) -> str | None:
     a change, it would put a ticket on the shelves of the previous owner.
     """
     try:
-        registered = tickets_workspace(env.workspaces, ref)[0].name
+        registered = tickets_project(env.workspaces, ref)[0].name
     except TicketError:
         registered = None
     if registered != owner["name"]:
@@ -183,13 +165,13 @@ def _load(ref: WorkspaceRef, owner: dict) -> TicketOwner:
     return loaded
 
 
-def _confirmed_owner(env: TicketEnv, workspace: str) -> tuple[WorkspaceRef, TicketOwner]:
-    """The chosen workspace and its owner, confirmed to be the ones a ticket will go to.
+def _confirmed_owner(env: TicketEnv, project: str) -> tuple[WorkspaceRef, TicketOwner]:
+    """The chosen project and its owner, confirmed to be the ones a ticket will go to.
 
     Call under `disk_lock`, right before the write. The tickets are read first,
     which takes long on a cloud drive; the checks come after that.
     """
-    ref = find_workspace(env.workspaces, workspace)
+    ref = find_project(env.workspaces, project)
     owner = _owner_on_disk(env, ref)
     if owner is None:
         raise TicketError(f"{ref.name} has no tickets: it has no `{TICKET_CODE_FIELD}`. Nothing "
@@ -208,36 +190,20 @@ def _confirmed_owner(env: TicketEnv, workspace: str) -> tuple[WorkspaceRef, Tick
 # === Assigning a ticket code ===
 
 
-def assign_code(read_env: Callable[[], TicketEnv], entities: EntitiesService, workspace: str,
-                own: str = "", inherit: str = "") -> dict:
-    """Give a workspace without a `ticket-code` a code of its own, or make it a desk.
-
-    Pass exactly one: `own`, a free three-letter code, or `inherit`, the name of
-    the workspace whose tickets it will work on, as the person saw it. Only a
-    missing field is written; a code is never changed or removed here.
-
-    `read_env` reads the registry as it is at the moment of the call. It is called
-    again after the scan, so the answer describes what came of the assignment.
-
-    Repeating a call that already wrote the code writes nothing and only scans.
-
-    Returns:
-        `board` of the workspace. If the scan failed, `scan_error` says why, the
-        owner is still the one chosen here, and there are no `actions`.
-
-    Raises:
-        TicketError: refused, and nothing was changed; or the code was written
-            but the board can't be read, and the message says so.
-    """
-    _check_strings(workspace=workspace, own=own, inherit=inherit)
+def assign_code(read_env: Callable[[], TicketEnv], entities: EntitiesService,
+                project: object = _UNSET, own: str = "", inherit: str = "", *,
+                workspace: object = _UNSET) -> dict:
+    """Give a project without a `ticket-code` a code of its own, or make it a desk."""
+    arg_name, raw = _chosen_project(project, workspace)
+    _check_strings(**{arg_name: raw, "own": own, "inherit": inherit})
     if bool(own) == bool(inherit):
         raise TicketError("pass either `own`, a ticket code, or `inherit`, the name of the "
-                          "workspace whose tickets to use. Nothing was changed.")
+                          "project whose tickets to use. Nothing was changed.")
     value = own or INHERIT
     if own:
         _check_code_form(own)
     env = read_env()
-    ref = find_workspace(env.workspaces, workspace)
+    ref = find_project(env.workspaces, raw)
     index = Path(ref.folder) / INDEX_FILENAME
     with disk_lock():
         _check_identity(ref)
@@ -274,16 +240,16 @@ def _manifest(folder: Path) -> Manifest:
     manifest = read_manifest(folder, errors)
     if manifest is None:
         reason = errors[-1]["description"] if errors else f"no context.json at {folder}"
-        raise TicketError(f"can't read the declarations of a workspace: {reason}. Nothing was "
+        raise TicketError(f"can't read the declarations of a project: {reason}. Nothing was "
                           f"changed.")
     return manifest
 
 
 def _check_identity(ref: WorkspaceRef) -> Manifest:
-    """Refuse if the folder no longer holds the workspace the person chose."""
+    """Refuse if the folder no longer holds the project the person chose."""
     manifest = _manifest(Path(ref.folder))
     if not _is_named(ref, manifest.name):
-        raise TicketError(f"the workspace at `{ref.folder}` is named {manifest.name}, not {ref.name} "
+        raise TicketError(f"the project at `{ref.folder}` is named {manifest.name}, not {ref.name} "
                           f"as in the registry. Nothing was changed. Run `scan` and choose again.")
     return manifest
 
@@ -377,12 +343,12 @@ def _check_still_nearest(env: TicketEnv, ref: WorkspaceRef, chain: list[Path], n
     wanted = normalize_path(named.strip().removeprefix("@"))
     nearest = _nearest_owner(env, ref, chain)
     if nearest is None:
-        raise TicketError(f"no workspace above {ref.name} has a ticket code of its own. "
+        raise TicketError(f"no project above {ref.name} has a ticket code of its own. "
                           f"Nothing was changed.")
     name, code = nearest["name"], nearest["code"]
     if normalize_path(name) != wanted:
         raise TicketError(f"{ref.name} would inherit the tickets of {name} ({code}), not of "
-                          f"{wanted}: {name} is the nearest workspace above it with a code of "
+                          f"{wanted}: {name} is the nearest project above it with a code of "
                           f"its own. Nothing was changed.")
     _check_one_owner(env, nearest)
 
@@ -404,7 +370,7 @@ def _check_own_code(ref: WorkspaceRef, code: str) -> None:
     try:
         folders = find_workspace_folders()
     except (IncompleteWalkError, ConfigError) as error:
-        raise TicketError(f"can't look through all workspaces, so it's unknown whether the code "
+        raise TicketError(f"can't look through all projects, so it's unknown whether the code "
                           f"{code} is free: {error}. Nothing was changed. Try again once the "
                           f"folder is available.") from error
     names: dict[Path, str] = {}
@@ -443,7 +409,7 @@ def _check_own_code(ref: WorkspaceRef, code: str) -> None:
             desks = ", ".join(f"{names[desk]} (tickets of {names[owner]})"
                               for desk, owner in moved.items())
             raise TicketError(f"with a code of its own, {ref.name} would take over desks of another "
-                              f"workspace{when}: {desks}. Nothing was changed. Ask the user what "
+                              f"project{when}: {desks}. Nothing was changed. Ask the user what "
                               f"should become of them.")
 
 
@@ -496,7 +462,7 @@ def _scan_for(entities: EntitiesService, index: Path, value: str) -> str | None:
             return None
         paths = {str(index), str(index.with_name("context.json"))}
         reasons = [e["description"] for e in result["errors"] if e["path"] in paths]
-        return "; ".join(reasons) or "the scan finished without finding this workspace"
+        return "; ".join(reasons) or "the scan finished without finding this project"
     except Exception as error:
         logger.exception("The scan after assigning a ticket code failed")
         return str(error) or type(error).__name__
@@ -514,14 +480,16 @@ def take(env: TicketEnv, number: str) -> dict:
     return ticket_record(take_ticket(env, parse_number(number)), env.repos)
 
 
-def create(env: TicketEnv, workspace: str, name: str) -> dict:
-    """Create a project in work, without a parent. From a desk it lists that desk.
+def create(env: TicketEnv, project: object = _UNSET, name: str = "", *,
+           workspace: object = _UNSET) -> dict:
+    """Create a task in work, without a parent. From a desk it lists that desk.
 
     Returns `ticket_record` of the new ticket. Not idempotent.
     """
-    _check_strings(workspace=workspace, name=name)
+    arg_name, raw = _chosen_project(project, workspace)
+    _check_strings(**{arg_name: raw, "name": name})
     with disk_lock():
-        ref, owner = _confirmed_owner(env, workspace)
+        ref, owner = _confirmed_owner(env, raw)
         return ticket_record(_create(env, ref, owner, name).ticket, env.repos)
 
 
@@ -529,17 +497,17 @@ def _create(env: TicketEnv, ref: WorkspaceRef, owner: TicketOwner, name: str, **
     """Create a ticket of the owner that has just been confirmed, or none.
 
     `create_ticket` looks for the owner itself, and to it a manifest that fails to
-    be read looks like a workspace without a code: the search would go on upward,
+    be read looks like a project without a code: the search would go on upward,
     to another business. With the code it refuses instead.
     """
-    return create_ticket(env, name, workspace=ref.name, code=owner.code, **fields)
+    return create_ticket(env, name, project=ref.name, code=owner.code, **fields)
 
 
-def open_home(env: TicketEnv, workspace: str) -> dict:
+def open_home(env: TicketEnv, project: object = _UNSET, *, workspace: object = _UNSET) -> dict:
     """Open the Curator of a business or a desk, creating it the first time.
 
-    The Curator is a routine of the class `workspace-curation` on the owner's
-    shelves, told apart by its own `additional-workspaces`: a business's has
+    The Curator is a routine of the class `project-curation` on the owner's
+    shelves, told apart by its own `additional-projects`: a business's has
     none, a desk's has that desk alone. Of several, the first by number in work
     is opened, otherwise the first in backlog, which goes to work.
 
@@ -549,25 +517,26 @@ def open_home(env: TicketEnv, workspace: str) -> dict:
         TicketError: the Curator is only in the archive, or a routine can't be
             read, so it's unknown whether it is the Curator.
     """
-    _check_strings(workspace=workspace)
+    arg_name, raw = _chosen_project(project, workspace)
+    _check_strings(**{arg_name: raw})
     locked = None
     while True:
         # The order of locks: a ticket's own, then `disk_lock`.
         with ticket_lock(locked) if locked else nullcontext(), disk_lock():
-            owner, curator = _curator(env, workspace)
+            owner, curator = _curator(env, raw)
             if curator.shelf != "backlog":
                 return ticket_record(curator, env.repos)
             if not curator.branches.active or curator.number == locked:
-                # Chosen and moved under one hold, so it is still this workspace's Curator.
+                # Chosen and moved under one hold, so it is still this project's Curator.
                 move_plain(env, owner, curator, "work")
                 return ticket_record(curator, env.repos)
         # Branch fields: a branch operation may be running. Wait for it and choose again.
         locked = curator.number
 
 
-def _curator(env: TicketEnv, workspace: str) -> tuple[TicketOwner, Ticket]:
-    """Choose the Curator of a workspace, or create it. Call under `disk_lock`."""
-    ref, owner = _confirmed_owner(env, workspace)
+def _curator(env: TicketEnv, project: str) -> tuple[TicketOwner, Ticket]:
+    """Choose the Curator of a project, or create it. Call under `disk_lock`."""
+    ref, owner = _confirmed_owner(env, project)
     desk = ref.name if owner.inherited_by else None
     found = [t for shelf in OPEN_SHELVES for t in _curators(owner, shelf, desk)]
     if found:
@@ -577,11 +546,9 @@ def _curator(env: TicketEnv, workspace: str) -> tuple[TicketOwner, Ticket]:
             f"the Curator of {ref.name}, {closed[0].title}, is in the archive. Nothing was "
             f'changed. Reopen it with `move_ticket(ticket="{closed[0].number}", to="work")` '
             f"and try again.")
-    # The desk is named explicitly, so an agent's installation is refused instead
-    # of getting a Curator that looks like the business's own.
     created = _create(env, ref, owner, to_pascal_case(ref.name) + "Curation",
                       ticket_type="routine", routine_type=CURATION,
-                      additional_workspaces=[f"@{ref.name}"] if desk else None)
+                      additional_projects=[f"@{ref.name}"] if desk else None)
     return created.owner, created.ticket
 
 
@@ -603,11 +570,11 @@ def _curators(owner: TicketOwner, shelf: str, desk: str | None) -> list[Ticket]:
             # Case doesn't matter, as in the Extension: a person may have typed the value.
             if (ticket.frontmatter.scalar_field("routine-type") or "").lower() != CURATION:
                 continue
-            own = ticket.own_additional_workspaces() or []
+            own = ticket.own_additional_projects() or []
         except FieldError as error:
             raise TicketError(f"can't read `{ticket.index_path}` ({error}), so it's unknown "
                               f"whether {ticket.title} is the Curator. Nothing was changed. "
                               f"Ask the user to fix the file.") from error
-        if [workspace_name(address) for address in own] == wanted:
+        if [project_name(address) for address in own] == wanted:
             found.append(ticket)
     return found

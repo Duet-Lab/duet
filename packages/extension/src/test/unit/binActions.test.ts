@@ -40,8 +40,8 @@ const C = `${F}/backlog/OTHA01_Curator`;
 const workspace = (id: string, name: string, absolute_path: string, ticket_code: string | null = null): WorkspaceEntity => ({
     id, name, absolute_path, path: name, type: 'workspace', icon: null, parent_id: null, meta: false, git_repos: null, ticket_code
 });
-const curator = '---\nticket-type: routine\nroutine-type: workspace-curation\n---\n';
-const deskCurator = '---\nticket-type: routine\nroutine-type: workspace-curation\nadditional-workspaces:\n  - "@Desk"\n---\n';
+const curator = '---\nticket-type: routine\nroutine-type: project-curation\n---\n';
+const deskCurator = '---\nticket-type: routine\nroutine-type: project-curation\nadditional-projects:\n  - "@Desk"\n---\n';
 
 /**
  * Stands in for the Duet server: makes and moves ticket folders in the same

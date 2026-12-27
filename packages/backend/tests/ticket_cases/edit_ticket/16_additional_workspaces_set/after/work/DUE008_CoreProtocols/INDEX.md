@@ -1,9 +1,9 @@
 ---
 folder-type: ticket
-ticket-type: project
+ticket-type: task
 description: Agenda and reply conventions
 opened: 2026-10-01
-additional-workspaces:
+additional-projects:
   - "@DuetDev"
 parent: DUEX02
 ---

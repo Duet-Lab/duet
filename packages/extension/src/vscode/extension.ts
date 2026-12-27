@@ -96,7 +96,7 @@ export async function activate(context: vscode.ExtensionContext) {
     chatChooser = new ChatChooser(context, () => intentsRuntime, agentCard);
     context.subscriptions.push(chatChooser);
 
-    // Row decorations: grey separators of «Все воркспейсы», window colours of active intents.
+    // Row decorations: grey separators of «Все проекты», window colours of active intents.
     // Registered here, not with the backend-dependent views: «Активная Работа» needs it with the backend down.
     context.subscriptions.push(
         vscode.window.registerFileDecorationProvider(new TreeDecorationProvider())
@@ -359,7 +359,7 @@ function registerBinView(
     // inherits tickets from nobody says so instead of showing an empty bin
     const showTitle = () => {
         view.title = binTitle(provider.shownWorkspace()?.name);
-        view.description = provider.isForeignWorkspace() ? 'другой воркспейс' : '';
+        view.description = provider.isForeignWorkspace() ? 'другой проект' : '';
         view.message = provider.shownWorkspace() ? undefined : provider.homeProblem() ?? undefined;
     };
     showTitle();

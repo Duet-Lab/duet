@@ -159,15 +159,37 @@ async def duet_data_path_handler(request: Request) -> JSONResponse:
     return JSONResponse({"path": get_duet_data_path_str()})
 
 
-async def workspaces_handler(request: Request) -> JSONResponse:
-    """GET /workspaces - Get all registered workspaces.
+async def projects_handler(request: Request) -> JSONResponse:
+    """GET /projects - Get all registered projects."""
+    projects = await asyncio.to_thread(get_entities_service().publish_projects)
+    return JSONResponse({"projects": projects})
 
-    Also refreshes the `workspaces.json` cache for the file-watching clients (Host,
-    Extension). Off the event loop: descriptions are read from INDEX.md files on
-    cloud drives, and the cache write may wait for a scan's.
-    """
+
+async def workspaces_handler(request: Request) -> JSONResponse:
+    """GET /workspaces - Compatibility endpoint returning registered projects."""
     workspaces = await asyncio.to_thread(get_entities_service().publish_workspaces)
     return JSONResponse({"workspaces": workspaces})
+
+
+async def agents_handler(request: Request) -> JSONResponse:
+    """GET /agents - Discover instruction-bundle agents (optional ?ticket=DUE118 filter)."""
+    ticket_param = request.query_params.get("ticket")
+    ticket: str | None = None
+    if ticket_param is not None:
+        try:
+            ticket = parse_number(ticket_param)
+        except (TicketError, AttributeError):
+            return JSONResponse(
+                {"error": "'ticket' must be a ticket number", "code": "BAD_REQUEST"},
+                status_code=400,
+            )
+    try:
+        agents = await anyio.to_thread.run_sync(get_orientation_service().list_agents, ticket)
+    except TicketStorageError as error:
+        return JSONResponse({"error": str(error), "code": "UNAVAILABLE"}, status_code=503)
+    except AgentDeployError as error:
+        return JSONResponse({"error": str(error), "code": error.code}, status_code=error.status)
+    return JSONResponse({"agents": agents})
 
 
 async def run_scan_with_cache() -> dict:
@@ -222,10 +244,14 @@ async def deploy_instructions_handler(request: Request) -> JSONResponse:
             status_code=400,
         )
 
-    workspace_path = body.get("workspace_path")
-    if not isinstance(workspace_path, str) or not workspace_path.strip():
+    target = None
+    for key in ("agent", "target", "project_path", "workspace_path"):
+        if key in body:
+            target = body.get(key)
+            break
+    if not isinstance(target, str) or not target.strip():
         return JSONResponse(
-            {"error": "'workspace_path' must be the path of one workspace", "code": "BAD_REQUEST"},
+            {"error": "'target' (or 'agent' / 'project_path') must be a non-empty string", "code": "BAD_REQUEST"},
             status_code=400,
         )
 
@@ -250,7 +276,7 @@ async def deploy_instructions_handler(request: Request) -> JSONResponse:
     try:
         # Off the event loop: a deploy reads cloud drives and may wait for another one.
         result = await anyio.to_thread.run_sync(
-            get_orientation_service().deploy_instructions, workspace_path, ticket)
+            get_orientation_service().deploy_instructions, target, ticket)
     except AgentDeployError as e:
         return JSONResponse({"error": str(e), "code": e.code}, status_code=e.status)
     except ConfigError as e:
@@ -402,21 +428,27 @@ def _tab_routes() -> list[Route]:
             raise TabError("`addresses` must be a list of alpha paths")
         return {"paths": get_orientation_service().locate_paths(addresses)}
 
-    def board(workspace) -> dict:
-        return navigator.board(get_orientation_service().ticket_env(), _text(workspace))
+    def board(project=None, workspace=None) -> dict:
+        if (project is None) == (workspace is None):
+            raise TabError("pass `project` (or `workspace`)")
+        chosen = _text(project if project is not None else workspace)
+        return navigator.board(get_orientation_service().ticket_env(), chosen)
 
-    def assign_code(workspace, own="", inherit="") -> dict:
+    def assign_code(project=None, workspace=None, own="", inherit="") -> dict:
+        if (project is None) == (workspace is None):
+            raise TabError("pass `project` (or `workspace`)")
+        chosen = _text(project if project is not None else workspace)
         return navigator.assign_code(get_orientation_service().ticket_env, get_entities_service(),
-                                     _text(workspace), _text(own), _text(inherit))
+                                     chosen, _text(own), _text(inherit))
 
     def open_ticket(**fields) -> dict:
         return get_tabs_service().open_ticket(**fields)
 
     return [
-        Route("/navigator/board", _local_json(board, ("workspace",)), methods=["POST"]),
-        Route("/navigator/assign-code", _local_json(assign_code, ("workspace",), ("own", "inherit")),
+        Route("/navigator/board", _local_json(board, (), ("project", "workspace")), methods=["POST"]),
+        Route("/navigator/assign-code", _local_json(assign_code, (), ("project", "workspace", "own", "inherit")),
               methods=["POST"]),
-        Route("/navigator/open", _local_json(open_ticket, (), ("existing", "workspace", "new", "home", "instead")),
+        Route("/navigator/open", _local_json(open_ticket, (), ("existing", "project", "workspace", "new", "home", "instead")),
               methods=["POST"]),
         Route("/tabs", _local_json(list_tabs, threads=4), methods=["GET"]),
         Route("/tabs/new-intent", _local_json(new_intent, threads=4), methods=["POST"]),
@@ -547,7 +579,9 @@ def create_app() -> Starlette:
         Route("/health", health_handler, methods=["GET"]),
         Route("/stop", stop_handler, methods=["POST"]),
         Route("/duet-data-path", duet_data_path_handler, methods=["GET"]),
+        Route("/projects", projects_handler, methods=["GET"]),
         Route("/workspaces", workspaces_handler, methods=["GET"]),
+        Route("/agents", agents_handler, methods=["GET"]),
         Route("/scan", scan_handler, methods=["POST"]),
         Route("/deploy-instructions", deploy_instructions_handler, methods=["POST"]),
         Route("/tickets/{action}", tickets_handler, methods=["POST"]),

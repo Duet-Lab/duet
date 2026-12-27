@@ -78,7 +78,8 @@ const MAX_PARENT_CHAIN = 16;
 /** How deep below `archive/` a ticket is looked for: up to three grouping folders, `archive/a/b/c/<ticket>`. */
 const ARCHIVE_DEPTH = ARCHIVE_GROUP_DEPTH + 1;
 
-const ADDITIONAL_WORKSPACES = 'additional-workspaces';
+export const ADDITIONAL_PROJECTS = 'additional-projects';
+const ADDITIONAL_WORKSPACES = ADDITIONAL_PROJECTS;
 const separator = /^---[ \t]*$/;
 const fieldStart = /^([A-Za-z][\w-]*)[ \t]*:(.*)$/;
 
@@ -247,8 +248,8 @@ export class TicketReader {
             const front = await this.checkedFrontmatter(path.join(place.path, 'INDEX.md'));
             return {
                 ...place, number: parsed.number, name: spaceIntentName(parsed.rest), ...front,
-                // As for the Backend, a plain number is a project whatever its header says.
-                ticketType: ticketTypeOfNumber(parsed.number) ?? 'project'
+                // As for the Backend, a plain number is a task whatever its header says.
+                ticketType: ticketTypeOfNumber(parsed.number) ?? 'task'
             };
         }));
         return pickRoutine(tickets, routineType);
@@ -277,7 +278,7 @@ export class TicketReader {
         const front = await this.checkedFrontmatter(path.join(ticketPath, 'INDEX.md'));
         const number = parseTicketFolderName(path.basename(ticketPath))?.number;
         return isOwnRoutine({
-            ...front, path: ticketPath, ticketType: number ? ticketTypeOfNumber(number) ?? 'project' : front.ticketType
+            ...front, path: ticketPath, ticketType: number ? ticketTypeOfNumber(number) ?? 'task' : front.ticketType
         }, routineType);
     }
 
@@ -462,18 +463,19 @@ export class TicketReader {
 }
 
 /**
- * The ticket type a ticket number carries in its letter: `X` a program, `A` a
+ * The ticket type a ticket number carries in its letter: `X` an initiative, `A` a
  * routine; null for a plain number. The Backend types tickets by the same
  * letter, so a ticket whose frontmatter says something else — a wrong
  * `ticket-type`, a missing `INDEX.md` — is the same thing to both.
  */
 export function ticketTypeOfNumber(number: string): string | null {
     const letter = number.charAt(3);
-    return letter === 'X' ? 'program' : letter === 'A' ? 'routine' : null;
+    return letter === 'X' ? 'initiative' : letter === 'A' ? 'routine' : null;
 }
 
-/** `routine-type` of the routine that curates a workspace; its chat is the workspace's Curator. */
-export const WORKSPACE_CURATION = 'workspace-curation';
+/** `routine-type` of the routine that curates a project; its chat is the project's Curator. */
+export const PROJECT_CURATION = 'project-curation';
+export const WORKSPACE_CURATION = PROJECT_CURATION;
 
 /** What the choice of a routine looks at: the ticket's type and its own `additional-workspaces`. */
 type RoutineFields = Pick<TicketFrontmatter, 'ticketType' | 'routineType' | 'additionalWorkspaces' | 'additionalWorkspacesError'>;

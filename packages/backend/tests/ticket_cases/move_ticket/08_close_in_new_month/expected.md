@@ -11,10 +11,10 @@ Updated frontmatter:
 ```yaml
 ---
 folder-type: ticket
-ticket-type: project
+ticket-type: task
 opened: 2026-10-01
 closed: 2026-11-03
-additional-workspaces:
+additional-projects:
   - "@DuetDev"
 parent: DUEX01
 ---

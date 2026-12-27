@@ -1,13 +1,13 @@
 ### DUEX02 WorkDoctrine
 
-Program, in work. Owner workspace: DuetLab (DUE).
+Initiative, in work. Owner project: DuetLab (DUE).
 
 **Folder:** `{root}/DuetLab/work/DUEX02_WorkDoctrine`
 
 **Index:** `@DUEX02/INDEX.md`
 
 * folder-type: ticket
-* ticket-type: program
+* ticket-type: initiative
 * description: Folder-based workflow conventions
 * opened: 2026-10-01
 * parent: none

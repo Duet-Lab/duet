@@ -173,7 +173,7 @@ describe('WorkspacePanelProvider', () => {
         const roots = provider.getChildren() as Array<{ kind: string; message?: string }>;
         expect(roots).toHaveLength(1);
         expect(roots[0].kind).toBe('info');
-        expect(roots[0].message).toContain('не воркспейс');
+        expect(roots[0].message).toContain('не проект');
     });
 
     it('rebuilds from a fresh list of workspaces', () => {

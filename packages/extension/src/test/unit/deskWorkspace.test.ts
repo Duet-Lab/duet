@@ -147,7 +147,7 @@ describe('DUE063: the rules of resolution', () => {
     });
 
     it('keeps arrays intact and ignores the legacy field', () => {
-        expect(parseTicketFrontmatter('---\nadditional-workspaces: ["@Team, Inc.", "@Desk"]\n---\n').additionalWorkspaces)
+        expect(parseTicketFrontmatter('---\nadditional-projects: ["@Team, Inc.", "@Desk"]\n---\n').additionalWorkspaces)
             .toEqual(['@Team, Inc.', '@Desk']);
         expect(parseTicketFrontmatter('---\nworkspaces: ["@Desk"]\n---\n').additionalWorkspaces).toBeNull();
     });
@@ -316,7 +316,7 @@ describe('DUE063: the second folder follows the ticket', () => {
 
 describe('DUE063: the curation window is found on the workspace\'s own shelves only', () => {
     it('DuetDev inherits the tickets of DuetLab but not its curator', async () => {
-        const curator = '---\nticket-type: routine\nroutine-type: workspace-curation\n---\n';
+        const curator = '---\nticket-type: routine\nroutine-type: project-curation\n---\n';
         const mem = createMemFs({ [`${LAB}/work/DUEA01_Curator/INDEX.md`]: curator }, [DEV]);
         const reader = new TicketReader(mem.fs);
         expect(await reader.findRoutine(DEV, WORKSPACE_CURATION)).toBeNull();
@@ -324,7 +324,7 @@ describe('DUE063: the curation window is found on the workspace\'s own shelves o
     });
 
     it('DUE102: the button of DuetDev still opens the desk\'s window when DuetLab holds a Curator of the desk', async () => {
-        const deskCurator = '---\nticket-type: routine\nroutine-type: workspace-curation\nadditional-workspaces: ["@DuetDev"]\n---\n';
+        const deskCurator = '---\nticket-type: routine\nroutine-type: project-curation\nadditional-projects: ["@DuetDev"]\n---\n';
         const mem = createMemFs({ [`${LAB}/work/DUEA02_DuetDevCuration/INDEX.md`]: deskCurator }, [DEV]);
         const reader = new TicketReader(mem.fs);
         expect(await reader.findRoutine(DEV, WORKSPACE_CURATION)).toBeNull();
@@ -350,7 +350,7 @@ describe('DUE063: the first folder counts only when it is the folder of a regist
         expect(bin.windowWorkspace()).toBeNull();
         await actions.create();
         expect(create).not.toHaveBeenCalled();
-        expect(vscode.window.showWarningMessage).toHaveBeenCalledWith(expect.stringContaining('нет воркспейса'));
+        expect(vscode.window.showWarningMessage).toHaveBeenCalledWith(expect.stringContaining('нет проекта'));
         bin.dispose(); board.dispose();
 
         const mem = createMemFs(workspaceFiles(LAB, { name: 'DuetLab', ticketCode: 'DUE' }), [AREA]);
@@ -398,7 +398,7 @@ function binWindow(folders: string[], own: Record<string, unknown> | null, works
         const owner = ownerEntity.absolute_path!;
         const code = ownerEntity.ticket_code!;
         const folder = `${code}002_${name.replace(/\s+/g, '')}`;
-        const field = named.name !== ownerEntity.name ? `additional-workspaces: ["@${named.name}"]\n` : '';
+        const field = named.name !== ownerEntity.name ? `additional-projects: ["@${named.name}"]\n` : '';
         await mem.fs.mkdir(`${owner}/work/${folder}`, { recursive: true });
         await mem.fs.writeFile(`${owner}/work/${folder}/INDEX.md`, `---\nticket-type: project\n${field}---\n`, 'utf8');
         return { number: `${code}002`, shelf: 'work' as const, folder, path: `${owner}/work/${folder}` };
@@ -492,14 +492,14 @@ describe('TicketOpener builds the window around the owner of the ticket', () => 
     });
 
     it('with @DuetDev: DuetLab, the ticket, DuetDev, the repos of DuetDev; the marker names the owner', async () => {
-        const { mem, runtime, open } = opener('---\nticket-type: project\nadditional-workspaces: ["@DuetDev"]\n---\n');
+        const { mem, runtime, open } = opener('---\nticket-type: project\nadditional-projects: ["@DuetDev"]\n---\n');
         await open();
         expect(folders(mem)).toEqual([LAB, T, DEV, '../../repos/Duet.git', '../../repos/duet-work.git']);
         expect(runtime.reserve).toHaveBeenCalledWith(expect.objectContaining({ workspace: 'DuetLab', workspacePath: LAB, ticket: 'DUE070' }));
     });
 
     it('a workspace of another business joins the window like a desk', async () => {
-        const { mem, open } = opener('---\nticket-type: project\nadditional-workspaces: ["@Inner", "@Genesis"]\n---\n');
+        const { mem, open } = opener('---\nticket-type: project\nadditional-projects: ["@Inner", "@Genesis"]\n---\n');
         await open();
         expect(folders(mem).slice(0, 4)).toEqual([LAB, T, INNER, GEN]);
         expect(vscode.window.showWarningMessage).not.toHaveBeenCalled();
@@ -509,10 +509,10 @@ describe('TicketOpener builds the window around the owner of the ticket', () => 
         const { mem, runtime, open } = opener('---\nparent: DUEX01\n---\n');
         const program = LAB + '/work/DUEX01';
         await mem.fs.mkdir(program);
-        await mem.fs.writeFile(program + '/INDEX.md', '---\nadditional-workspaces: ["@Inner", "@DuetDev"]\n---\n', 'utf8');
+        await mem.fs.writeFile(program + '/INDEX.md', '---\nadditional-projects: ["@Inner", "@DuetDev"]\n---\n', 'utf8');
         await open();
         expect(folders(mem).slice(0, 4)).toEqual([LAB, T, INNER, DEV]);
-        await mem.fs.writeFile(program + '/INDEX.md', '---\nadditional-workspaces: ["@DuetDev", "@Inner"]\n---\n', 'utf8');
+        await mem.fs.writeFile(program + '/INDEX.md', '---\nadditional-projects: ["@DuetDev", "@Inner"]\n---\n', 'utf8');
         const active = vi.spyOn(runtime, 'getActive').mockReturnValue([{ ticket: 'DUE070', workspaceFile: '/active' } as never]);
         await open();
         expect(folders(mem).slice(0, 4)).toEqual([LAB, T, INNER, DEV]);
@@ -522,7 +522,7 @@ describe('TicketOpener builds the window around the owner of the ticket', () => 
     });
 
     it('an unknown name is left out and named; the rest of the window is there', async () => {
-        const { mem, open } = opener('---\nticket-type: project\nadditional-workspaces: ["@Nowhere", "@DuetDev"]\n---\n');
+        const { mem, open } = opener('---\nticket-type: project\nadditional-projects: ["@Nowhere", "@DuetDev"]\n---\n');
         await open();
         expect(folders(mem).slice(0, 3)).toEqual([LAB, T, DEV]);
         expect(vscode.window.showWarningMessage).toHaveBeenCalledWith(expect.stringContaining('@Nowhere'));

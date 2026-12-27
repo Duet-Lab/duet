@@ -8,12 +8,12 @@ Seven sidebar views, top to bottom, each with its own visibility gate:
 
 | View | ID | Purpose | Provider | Data source |
 |------|-----|---------|----------|-------------|
-| Активная Работа | `duet.intents` | The windows Duet opened in this program, in one list: workspace windows and the active intents of every workspace — tickets that have a window open. One click switches to the window | `IntentsProvider.ts` | window markers in `DuetData/intents/<program>/` — no Backend |
+| Активная Работа | `duet.intents` | The windows Duet opened in this program, in one list: workspace windows and the active intents of every project — tickets that have a window open. One click switches to the window | `IntentsProvider.ts` | window markers in `DuetData/intents/<program>/` — no Backend |
 | Корзина | `duet.bin` | All tickets of one workspace from `work/` and `backlog/` — the owner in a ticket window, the tickets workspace of the first folder in any other; opens an intent, moves a ticket between the two, keeps their order. Never switches windows | `BinProvider.ts` | ticket folders of that workspace on disk + window markers |
 | Рабочая папка | `duet.work` | The files of one ticket, as Explorer shows the folder of a project: the ticket of the window, or another ticket of any workspace picked in Корзина. Rows by the alphabet with pinned ones first, what is expanded remembered per ticket, files hidden as Explorer hides them | `work/WorkView.ts` | the ticket folder on disk + the files of the view — no Backend |
 | DUET (status) | `duet.status` | Shown when backend not ready — welcome message or spinner | Stub `TreeDataProvider` (empty array) | — |
-| ВОРКСПЕЙС | `duet.context` | **Deprecated, hidden by default** (`"visibility": "hidden"`; shown again from the «…» menu of the panel). Show where the window stands: the root workspace, the workspace of the window (its first folder), the workspaces directly under it | `WorkspacePanelProvider.ts` | `GET /workspaces` (`WorkspaceEntity[]`, the list «Все воркспейсы» already holds) |
-| Все воркспейсы | `duet.contexts` | Full forest of root workspaces and descendants for navigation | `WorkspaceTreeProvider.ts` | `GET /workspaces` (`WorkspaceEntity[]`) |
+| ПРОЕКТ | `duet.context` | **Deprecated, hidden by default** (`"visibility": "hidden"`; shown again from the «…» menu of the panel). Show where the window stands: the root project, the project of the window (its first folder), the projects directly under it | `WorkspacePanelProvider.ts` | `GET /projects` (`GET /workspaces`, `WorkspaceEntity[]`, the list «Все проекты» already holds) |
+| Все проекты | `duet.contexts` | Full forest of root projects and descendants for navigation | `WorkspaceTreeProvider.ts` | `GET /projects` (`GET /workspaces`, `WorkspaceEntity[]`) |
 
 ### Visibility
 
@@ -21,7 +21,7 @@ Seven sidebar views, top to bottom, each with its own visibility gate:
 |------|-----------------------------------|
 | Активная Работа, Рабочая папка | `duet.hasPointer` — as soon as the DuetData path is known, Backend or not |
 | DUET (status) | `!duet.ready` |
-| Корзина, ВОРКСПЕЙС, Все воркспейсы | `duet.hasPointer && duet.ready` |
+| Корзина, ПРОЕКТ, Все проекты | `duet.hasPointer && duet.ready` |
 
 Context keys:
 
@@ -39,13 +39,13 @@ Context keys:
 |------|------|---------|
 | DUET (status) | `duet.initializing` | `$(sync~spin) Подключение к backend…` |
 | DUET (status) | default | "Установите и запустите Duet Host" + reload button |
-| ВОРКСПЕЙС | default (no folder open) | "Нет открытой папки" + open folder button |
+| ПРОЕКТ | default (no folder open) | "Нет открытой папки" + open folder button |
 
 «Активная Работа», Корзина and «Рабочая папка» have no welcome content: an empty one is empty, without text.
 
 ## Активная Работа — active intents
 
-An *intent* is a ticket of a workspace; it is *active* while a window of this program is open on it. Closing the window pauses the intent; nothing is written into the ticket. The view also lists the windows of workspaces, so it is the one place to switch between everything Duet opened. How the windows find each other: [COMPONENT.md → Intents](COMPONENT.md#intents).
+An *intent* is a ticket of a project; it is *active* while a window of this program is open on it. «Intent» is the Extension's code name for a ticket's workspace window; in Duet's ontology an Intent is only the замысел of a work, kept in `Intent.md`. Closing the window pauses the intent; nothing is written into the ticket. The view also lists the windows of workspaces, so it is the one place to switch between everything Duet opened. How the windows find each other: [COMPONENT.md → Intents](COMPONENT.md#intents).
 
 ### Row
 
@@ -60,7 +60,7 @@ Both intent views build a row the same way (`core/intents/naming.ts:rowText`, `v
 
 | Part | Where | Rule |
 |------|-------|------|
-| Icon | the row's icon place, at the left edge | The emoji drawn as a small picture. In «Активная Работа», by three steps: the ticket's own emoji — `icon` in the frontmatter of its `INDEX.md`; else the emoji of its parent ticket, the nearest one up the `parent` chain that has an icon; else the emoji of the workspace that owns it, from its `INDEX.md`. For a workspace row, the emoji of the workspace. In Корзина: the ticket's own emoji or nothing — no inheritance there. A row without an emoji gets an empty picture, so all names start in one column |
+| Icon | the row's icon place, at the left edge | The emoji drawn as a small picture. In «Активная Работа», by three steps: the ticket's own emoji — `icon` in the frontmatter of its `INDEX.md`; else the emoji of its parent ticket, the nearest one up the `parent` chain that has an icon; else the emoji of the project that owns it, from its `INDEX.md`. For a workspace row, the emoji of the workspace. In Корзина: the ticket's own emoji or nothing — no inheritance there. A row without an emoji gets an empty picture, so all names start in one column |
 | Name | label | The intent name, or the workspace name |
 | Number | in front of the name, «Активная Работа» only: `2: Intent Switcher` | The first nine rows, counted from 1 in shown order — windows of workspaces and of intents alike, the way the editor numbers its tabs. It is the digit of the shortcut that switches to the row: Cmd+1 … Cmd+9. The number is the place of the row, not a property of the window: after a drag, or when a window opens or closes, the rows take new numbers, in every window. Rows past the ninth carry none. In the row of the current window the backdrop lies under the number too |
 | Tag | description — the tree draws it smaller, after the name | The ticket number; `ws` for a workspace row. A ticket number in front, of uneven width, would push the names out of line and leave the icon no place |
@@ -84,8 +84,8 @@ The rules that follow from it. Font colour: every row of «Активная Ра
 | Behavior | Why it matters |
 |----------|----------------|
 | At the very top of the Duet side bar; the title holds the name «Активная Работа» and three buttons — «новый тикет», refresh and the title bar tabs (`○` off, `●` on, `⚠` to finish an operation cut short; shown where the program can be patched) — nothing else | The switcher is the first thing in the bar; the tabs are another view of its rows, so their switch is here |
-| «Новый тикет» (`+`, shown once Backend has answered) asks one thing — the name, in an input box — then makes the next ticket in the home of Корзина — the tickets workspace of the first folder, the owner in a ticket window — in `work/` and opens its window, where the notepad is waiting. The button sends the server only the name and the window's workspace; the server takes the code of the tickets workspace and, when the first folder is an ordinary desk of that workspace, writes the desk address as the only item in `additional-workspaces`, so the desk joins the window of the ticket. The number is never asked for: it is the next project number of that workspace. The typed name becomes the folder name after the number in strict PascalCase — `ui research` and `UI research` both give `DUE023_UiResearch`; Cyrillic stays Cyrillic. Enter on an empty box makes a ticket with the bare number; Escape makes nothing. Parent, a move, a rename are not asked — an agent does them later | Adding a ticket is starting active work on it, so the button is here and not in Корзина. One question keeps it one gesture; one strict rule gives the same name however carelessly it was typed |
-| Flat list from the markers of this program's windows: workspace windows and the active intents of all workspaces, in the order set by dragging. A new window, of a workspace or of an intent, always takes the last place, and the place is remembered; dragging changes it — as tabs in a browser. A window closed and opened again comes back to the place it had | One list to switch between everything that is open. Decided by the user: a workspace window is a tab like any other — the view shows open windows |
+| «Новый тикет» (`+`, shown once Backend has answered) asks one thing — the name, in an input box — then makes the next ticket in the home of Корзина — the tickets project of the first folder, the owner in a ticket window — in `work/` and opens its window, where the notepad is waiting. The button sends the server only the name and the window's project; the server takes the code of the tickets project and, when the first folder is an ordinary desk of that project, writes the desk address as the only item in `additional-projects`, so the desk joins the window of the ticket. The number is never asked for: it is the next task number of that project. The typed name becomes the folder name after the number in strict PascalCase — `ui research` and `UI research` both give `DUE023_UiResearch`; Cyrillic stays Cyrillic. Enter on an empty box makes a ticket with the bare number; Escape makes nothing. Parent, a move, a rename are not asked — an agent does them later | Adding a ticket is starting active work on it, so the button is here and not in Корзина. One question keeps it one gesture; one strict rule gives the same name however carelessly it was typed |
+| Flat list from the markers of this program's windows: workspace windows and the active intents of all projects, in the order set by dragging. A new window, of a workspace or of an intent, always takes the last place, and the place is remembered; dragging changes it — as tabs in a browser. A window closed and opened again comes back to the place it had | One list to switch between everything that is open. Decided by the user: a workspace window is a tab like any other — the view shows open windows |
 | A workspace window is listed whether it was opened by its workspace file or as a plain folder; it is not mentioned in Корзина — it is opened from «Все воркспейсы» | The bin is the work of a workspace, not the workspace |
 | One click switches to the window of the row. Only this view switches | Switching is the purpose of the view |
 | Cmd+1 … Cmd+9 switch to the row that shows this number now — a workspace window or an intent; the same switch as the click, from wherever the focus is: an editor, the terminal, a web panel. A digit no row carries, and the digit of the current window, do nothing. Declared by the extension (macOS), active wherever Duet is set up (`duet.hasPointer`); they take these keys from the editor's «focus editor group N» | Going to an intent without the mouse and without looking for its row. The number in the row and the key are one number, counted anew from the shown rows each time (`intents/active.ts:numberedRows`), so they cannot disagree |
@@ -100,9 +100,9 @@ The rules that follow from it. Font colour: every row of «Активная Ра
 
 ## Корзина — the tickets of the window's workspace
 
-A separate collapsible view under «Активная Работа». At startup it shows its home (`core/workspaces.ts:binHome`): in a ticket window, the workspace that owns the ticket, as its workspace file names it; in any other window, the tickets workspace of the first folder when that folder is the folder of a registered workspace — the window of DuetDev (`ticket-code: inherit`) shows the tickets of DuetLab. A first folder that is not a workspace folder gives no home: the bin is empty under the bare title «Корзина». Selecting a workspace in «Все воркспейсы» previews its tickets without changing the window and empties «Рабочая папка» until a ticket is selected. The title names the shown workspace — «Корзина DuetLab» (`intents/naming.ts:binTitle`) — and the muted description «другой воркспейс» appears when it differs from the home. Preview is not kept between restarts; a repeated click on the selected workspace previews it again after a return. A first folder without `ticket-code` has no tickets, and the initial bin is empty; a first folder with `inherit` and no ancestor with a code of its own shows that message in the bin instead of rows. Another workspace may still be previewed.
+A separate collapsible view under «Активная Работа». At startup it shows its home (`core/workspaces.ts:binHome`): in a ticket window, the project that owns the ticket, as its workspace file names it; in any other window, the tickets workspace of the first folder when that folder is the folder of a registered workspace — the window of DuetDev (`ticket-code: inherit`) shows the tickets of DuetLab. A first folder that is not a workspace folder gives no home: the bin is empty under the bare title «Корзина». Selecting a workspace in «Все воркспейсы» previews its tickets without changing the window and empties «Рабочая папка» until a ticket is selected. The title names the shown project — «Корзина DuetLab» (`intents/naming.ts:binTitle`) — and the muted description «другой воркспейс» appears when it differs from the home. Preview is not kept between restarts; a repeated click on the selected workspace previews it again after a return. A first folder without `ticket-code` has no tickets, and the initial bin is empty; a first folder with `inherit` and no ancestor with a code of its own shows that message in the bin instead of rows. Another workspace may still be previewed.
 
-Both refresh buttons, in Корзина and «Рабочая папка», restore the same binding: Корзина shows its home; Work is empty in a workspace window and shows the window's own ticket in a ticket window. The selection left in «Все воркспейсы» does not undo this return. Files, editor tabs, pins and remembered expansion are not deleted or reset. The rows follow the shown workspace's folder through file events, including a folder outside the workspace; changing the preview replaces its watchers. A hidden bin stays hidden and does not read merely because a workspace is selected.
+Both refresh buttons, in Корзина and «Рабочая папка», restore the same binding: Корзина shows its home; Work is empty in a workspace window and shows the window's own ticket in a ticket window. The selection left in «Все воркспейсы» does not undo this return. Files, editor tabs, pins and remembered expansion are not deleted or reset. The rows follow the shown project's folder through file events, including a folder outside the workspace; changing the preview replaces its watchers. A hidden bin stays hidden and does not read merely because a workspace is selected.
 
 All existing ticket actions remain available; opening, moving, copying and reordering act on the shown ticket's workspace. «Новый тикет» in «Активная Работа» still creates in the home of the bin. Neither a late read nor a drag begun in an earlier preview can replace or modify the new preview.
 
@@ -110,7 +110,7 @@ The bin is for managing the backlog and the order of work. It never switches win
 
 ### Tree shape
 
-Built by `core/intents/binTree.ts:buildBinTree`. A *container* is a routine or a program. A number with a letter types the ticket (`DUEA01` a routine, `DUEX01` a program), as on the Backend; `ticket-type` in `INDEX.md` decides only for a number without one.
+Built by `core/intents/binTree.ts:buildBinTree`. A *container* is a routine or an initiative. A number with a letter types the ticket (`DUEA01` a routine, `DUEX01` an initiative), as on the Backend; `ticket-type` in `INDEX.md` decides only for a number without one.
 
 ```
 КОРЗИНА
@@ -130,12 +130,12 @@ Built by `core/intents/binTree.ts:buildBinTree`. A *container* is a routine or a
 
 | Rule | Detail |
 |------|--------|
-| Root order | containers, «Unsorted», root «Backlog». Containers stand in the remembered order, routines and programs mixed as the user put them; those the order does not hold come after — routines, then programs, each by number |
+| Root order | containers, «Unsorted», root «Backlog». Containers stand in the remembered order, routines and initiatives mixed as the user put them; those the order does not hold come after — routines, then initiatives, each by number |
 | Under a container | its tickets from `work/`, then a «Backlog» node with its tickets from `backlog/` |
-| Container of a ticket | the nearest routine or program up the `parent` chain of `INDEX.md`; an empty value and `null` mean «no parent» |
-| «Unsorted» | tickets whose parent is not in `work/` or `backlog/` of this workspace, or whose chain has no container, or whose `INDEX.md` cannot be read; the same shape as a container group |
+| Container of a ticket | the nearest routine or initiative up the `parent` chain of `INDEX.md`; an empty value and `null` mean «no parent» |
+| «Unsorted» | tickets whose parent is not in `work/` or `backlog/` of this project, or whose chain has no container, or whose `INDEX.md` cannot be read; the same shape as a container group |
 | Containers stand flat | a container's own `parent` is ignored |
-| Where a container group stands | in the root while the container lies in `work/` or at least one of its tickets does — a program does not hide in the backlog while its ticket is in work; otherwise the whole group, in the same shape, goes under the root «Backlog» |
+| Where a container group stands | in the root while the container lies in `work/` or at least one of its tickets does — an initiative does not hide in the backlog while its ticket is in work; otherwise the whole group, in the same shape, goes under the root «Backlog» |
 | A container from `work/` | always in the root, even when empty |
 | Empty «Backlog», empty «Unsorted» | not shown |
 | Order inside a group | the remembered order; tickets it does not hold come after, by number |
@@ -146,9 +146,9 @@ Built by `core/intents/binTree.ts:buildBinTree`. A *container* is a routine or a
 | Behavior | Why it matters |
 |----------|----------------|
 | Collapsed by default (`"visibility": "collapsed"`) | It should take the least room. The default applies where VS Code has no saved state for the view; after that the view stays as the user left it — an extension cannot collapse a view |
-| Each time the view becomes visible: containers and «Unsorted» expanded, every «Backlog» collapsed | A known starting shape. VS Code has no «collapse this node»; the shape is restored by giving the rows new ids, on becoming visible or changing the shown workspace — never on a data refresh, or a «Backlog» opened to pull a ticket out would shut in mid-gesture |
+| Each time the view becomes visible: containers and «Unsorted» expanded, every «Backlog» collapsed | A known starting shape. VS Code has no «collapse this node»; the shape is restored by giving the rows new ids, on becoming visible or changing the shown project — never on a data refresh, or a «Backlog» opened to pull a ticket out would shut in mid-gesture |
 | Becoming visible is all the extension learns: it cannot tell expanding the view from coming back to the Duet side bar | So the shape is restored on both |
-| A ticket with an open window stays in its place and its text takes the colour of that window; there is no other mark | The bin is the full list of the workspace's work; being open is told by the colour, the same colour the row has in «Активная Работа» |
+| A ticket with an open window stays in its place and its text takes the colour of that window; there is no other mark | The bin is the full list of the project's work; being open is told by the colour, the same colour the row has in «Активная Работа» |
 | The name of the ticket the current window is opened on stands on a backdrop — the same one as in its row of «Активная Работа»; without «🔴». In a workspace window no row has it | The colour tells which tickets are open, the backdrop tells which of them is this window. One sign for the current window wherever its row is shown (`rowLook.ts:rowLabel`) |
 | A click on any row only selects it; nodes are toggled by the arrow, as in «Все воркспейсы» | A click is the start of managing a row — selecting, dragging; a jump to another window would break it. Opening is a deliberate act with a button |
 | A click on a ticket row — also a click on the row already selected, Enter and the space bar — shows that ticket in «Рабочая папка»; so do the keys that move the focus: the arrows, Home, End, PageUp, PageDown, on macOS Ctrl+N and Ctrl+P. Rows of groups, a right click, a drag and a vanished selection show nothing | The row carries the command `duet.bin.select`; the keys are bound to «move the focus, then run that command for the focused row» (`runCommands`). The selection event is not the signal: it is silent on a second click and comes empty every time the bin is shown |
@@ -159,8 +159,8 @@ Built by `core/intents/binTree.ts:buildBinTree`. A *container* is a routine or a
 | A ticket from `work/` without an open window has a third button — «to the backlog». A ticket with an open window has no buttons | An empty «Backlog» is not shown, so a drop target may be missing |
 | A container row is a ticket with the same buttons; moving a container to the backlog does not touch its tickets | Containers are tickets too |
 | A ticket is dragged only inside its group: between its «Backlog» and its work (the folder moves) and to reorder its tickets. Up — before the target, down — after it. A drop on the header puts the ticket first in work; on «Backlog» from work — first in the backlog, from the backlog — last in work | The tree reports only the row a drop landed on |
-| A routine or a program is dragged to change its place among the containers of its level — those of the root, or those under the root «Backlog»; its folder never moves. A drop on a row inside another container counts as a drop on that container; on «Unsorted» or past the rows — last; on the root «Backlog» from inside it — first | The order of programs and routines is the top level of the order of work. One sequence for both kinds: a program may stand before a routine |
-| Not dragged: tickets between programs, a container between the root and the root «Backlog», a ticket with an open window into «Backlog», the rows «Unsorted» and «Backlog», rows between the two views | Each would change more than an order: a ticket in another program means another `parent` in its `INDEX.md`, which the extension only reads |
+| A routine or an initiative is dragged to change its place among the containers of its level — those of the root, or those under the root «Backlog»; its folder never moves. A drop on a row inside another container counts as a drop on that container; on «Unsorted» or past the rows — last; on the root «Backlog» from inside it — first | The order of programs and routines is the top level of the order of work. One sequence for both kinds: a program may stand before a routine |
+| Not dragged: tickets between initiatives, a container between the root and the root «Backlog», a ticket with an open window into «Backlog», the rows «Unsorted» and «Backlog», rows between the two views | Each would change more than an order: a ticket in another program means another `parent` in its `INDEX.md`, which the extension only reads |
 | A refused drop is told in one line | The tree cannot forbid a drop in advance: a forbidden target is highlighted like an allowed one |
 | Before any action the disk is read; the tree never shows a result ahead of the disk | The folders may have been moved by an agent or by sync |
 
@@ -224,7 +224,7 @@ Decided by Andrei, 2026-10-06, in place of the free arrangement of rows the view
 | Only pinned rows have an order of their own: a pinned row is dragged next to another pinned row of its kind. Everything else stands by the alphabet and cannot be put anywhere | The order a person sets is small and deliberate; a file an agent makes always lands where the alphabet puts it |
 | The root of a ticket starts with three pinned files: `INDEX.md`, `AGENDA.md`, `Notepad.md`, in that sequence. No other folder starts with pins. The three can be unpinned and reordered like any pin | The files a ticket is entered through stand first |
 | A pin is a name in a folder. It follows a rename made through the view; a rename made past the view leaves the new name unpinned. A pinned name that is not on the disk is not shown and stays pinned: a file that comes back under it is pinned again | The view does not guess that two names are one file |
-| The pins belong to the ticket and lie in the folder of the workspace that owns it, so they are the same in every window, program and machine. A change written elsewhere moves the rows here and touches nothing expanded | — |
+| The pins belong to the ticket and lie in the folder of the project that owns it, so they are the same in every window, program and machine. A change written elsewhere moves the rows here and touches nothing expanded | — |
 | «Сбросить закрепления папки» — on a folder whose pins were changed — returns it to the pins it starts with and leaves the folders below alone; «Сбросить закрепления верхнего уровня» under «…» does the same for the root. No question asked | The root has no row to click |
 | A pins file that cannot be read, or was written by a newer Duet, is never replaced: the rows are shown by the last pins read well (else by default, with a warning), and whatever would change them is refused with the reason | Lost pins are not shown as none |
 | A file of the earlier model — a free arrangement, a list of names per folder — is read as «no pins»: the folder stands by the alphabet with the pins it starts with, and the file is replaced by the first change of pins | The free arrangement no longer exists; nothing is migrated and nothing is deleted |
@@ -293,9 +293,9 @@ Everything is in the context menu of a row; the title has no create buttons. The
 
 ## Все воркспейсы — forest navigation
 
-Selecting a real workspace previews its Корзина and clears Work; an arrow only expands or collapses the tree. The two explicit open buttons first look for the workspace's Curator among the immediate `work/` and `backlog/` tickets of its own shelves — never through `inherit`, so DuetDev opens its own window and not the curation of DuetLab: both `ticket-type: routine` and `routine-type: workspace-curation` in INDEX.md are required, and the ticket's own `additional-workspaces` must be empty or absent: a Curator that lists a desk there is the desk's, and the button of the business passes over it. Of several the first by number in `work/` opens, else the first by number in `backlog/`. A found Curator opens through the normal ticket path (including backlog → work and focusing an already open window); with none, the workspace opens in its own window — itself, its tickets workspace when it inherits one, its repos, and the roots for a meta workspace. An unreadable shelf or header, or a damaged `additional-workspaces` of a Curator, is an error, not "none". Merely selecting a workspace never launches its Curator; switching an existing «Активная Работа» row is unchanged.
+Selecting a real project previews its Корзина and clears Work; an arrow only expands or collapses the tree. The two explicit open buttons first look for the project's Curator among the immediate `work/` and `backlog/` tickets of its own shelves — never through `inherit`, so DuetDev opens its own window and not the curation of DuetLab: both `ticket-type: routine` and `routine-type: project-curation` in INDEX.md are required, and the ticket's own `additional-projects` must be empty or absent: a Curator that lists a desk there is the desk's, and the button of the business passes over it. Of several the first by number in `work/` opens, else the first by number in `backlog/`. A found Curator opens through the normal ticket path (including backlog → work and focusing an already open window); with none, the project opens in its own window — itself, its tickets project when it inherits one, its repos, and the roots for a meta project. An unreadable shelf or header, or a damaged `additional-projects` of a Curator, is an error, not "none". Merely selecting a project never launches its Curator; switching an existing «Активная Работа» row is unchanged.
 
-Full forest of root workspaces and descendants, accordion pattern, alias-based highlighting.
+Full forest of root projects and descendants, accordion pattern, alias-based highlighting.
 
 ### Behavioral contracts
 
@@ -311,7 +311,7 @@ Full forest of root workspaces and descendants, accordion pattern, alias-based h
 | Icons: emoji from manifest in label (e.g. `🔬 МетаЛаб`) | Custom icons from manifests, no ThemeIcon |
 | Description: `[git]` marker for workspaces with git products (non-empty `git_repos`); otherwise empty | Show role at a glance, no «мета-воркспейс» / «воркспейс» decoration |
 | **Chain highlighting**: 🟠 for active node + all ancestors | User sees path to current work |
-| A workspace is current only when its folder is the first folder of the window; a first folder that is a ticket folder or a subfolder of a workspace marks nobody, not even its root; a repo folder marks nobody | One repo may be declared by several workspaces, so a repo cannot say which of them the window belongs to; the first folder is what identifies the window |
+| A workspace is current only when its folder is the first folder of the window; a first folder that is a ticket folder or a subfolder of a project marks nobody, not even its root; a repo folder marks nobody | One repo may be declared by several workspaces, so a repo cannot say which of them the window belongs to; the first folder is what identifies the window |
 | Toggle button (fold icon) | Single button to expand/collapse all |
 | Click = select, arrow = toggle | User can select without collapsing |
 
@@ -356,7 +356,7 @@ Shows where the window stands in the tree of workspaces: the root workspace, the
 | Settings via submenu (not QuickPick) — «Настройки воркспейса» | Faster access, no intermediate dialog |
 | Nodes always expanded | The panel should show the whole path at a glance |
 | The workspace of the window = the workspace of its first folder (`core/workspaces.ts:windowWorkspace`) | Same rule as the 🟠 marker in «Все воркспейсы» and the deploy of instructions: the first folder gives a session its prompt and skills. A repo folder, the tickets workspace of a desk, the owner in a desk ticket window, the roots in a meta window never choose |
-| Single info node «Первая папка окна — не воркспейс» when the first folder is not the folder of a registered workspace (its path equal to one in the registry) | A window opened on a repo, on a ticket folder or on any other folder inside a workspace has no Duet workspace: the nearest workspace up the tree is never taken for it |
+| Single info node «Первая папка окна — не воркспейс» when the first folder is not the folder of a registered workspace (its path equal to one in the registry) | A window opened on a repo, on a ticket folder or on any other folder inside a project has no Duet project: the nearest project up the tree is never taken for it |
 | Labels: emoji prefix from the workspace icon (e.g. `🎭 DuetLab`) | Visual parity with «Все воркспейсы» — same `icon` field of `/workspaces` |
 | Tooltip: description (manifest `description`, else README first sentence), then the folder path | The panel names the workspace; the meaning is one hover away |
 
@@ -368,10 +368,10 @@ Built by `core/tree/workspacePanel.ts:buildWorkspacePanel` from `WorkspaceEntity
 |------|------|----------|
 | root | root of the parent chain of the window's workspace | the window's workspace |
 | current | the workspace of the first folder | the workspaces directly under it |
-| child | `parent_id` = the current workspace | none (deeper levels are in «Все воркспейсы») |
+| child | `parent_id` = the current project | none (deeper levels are in «Все воркспейсы») |
 | `info` | fallback when the first folder is not a workspace | none |
 
-Intermediate parents between the root and the current workspace are not shown. When the current workspace is itself a root, it is the root and its children hang directly under it.
+Intermediate parents between the root and the current project are not shown. When the current project is itself a root, it is the root and its children hang directly under it.
 
 ## Новый чат — the Claude card of the chat chooser (DUE051, DUE069)
 
@@ -428,7 +428,7 @@ Claude
 | Not launched: a line in the error style «Обычный чат открылся без подтверждения обёртки: <reason>» with «Открыть журнал», the reasons as for a tile; when the open command failed, «Не удалось открыть вкладку Claude: <message>» | The tab may be open, but nothing proves that no other request was taken by it |
 | Unconfirmed: a line in the warning style «Не удалось подтвердить запуск обычного чата» with «Открыть журнал» | The wrapper took the request and did not say how it ended |
 | The request cannot be put into the launches folder: «Не удалось положить запрос на запуск обычного чата: …», and no tab opens | As for a tile |
-| With the wrapper not ready (not installed, another program in the setting, a remote window, not a Duet workspace), no request: the tab opens, and the link waits only until the open command of the Claude extension ends, at most 15 s. A failure is «Не удалось открыть вкладку Claude: <message>»; a command still running at 15 s is the warning «Команда открытия вкладки Claude не завершилась за 15 с», and the card is free again | No wrapper takes requests then, and a command that never returns must not block the card until a reload |
+| With the wrapper not ready (not installed, another program in the setting, a remote window, not a Duet project), no request: the tab opens, and the link waits only until the open command of the Claude extension ends, at most 15 s. A failure is «Не удалось открыть вкладку Claude: <message>»; a command still running at 15 s is the warning «Команда открытия вкладки Claude не завершилась за 15 с», and the card is free again | No wrapper takes requests then, and a command that never returns must not block the card until a reload |
 
 ## Вкладки в заголовке — the title bar (DUE070)
 

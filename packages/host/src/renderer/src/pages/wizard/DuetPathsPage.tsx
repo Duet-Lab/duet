@@ -470,23 +470,22 @@ export function DuetPathsPage({
       <div className="bg-card rounded-xl border border-border p-6 space-y-4">
         <h3 className="text-lg font-medium text-foreground flex items-center gap-2">
           <FolderOpen size={20} />
-          Корневые воркспейсы
+          Корневые проекты
         </h3>
         <p className="text-xs text-muted-foreground">
-          Top-level папки на Google Drive — каждая со своим{' '}
+          Top-level папки в облачном хранилище — каждая со своим{' '}
           <code className="text-[11px] bg-muted px-1 rounded">context.json</code>. В папке без него
-          Host создаст воркспейс:{' '}
+          Host создаст проект:{' '}
           <code className="text-[11px] bg-muted px-1 rounded">context.json</code> и имя папки во{' '}
           <code className="text-[11px] bg-muted px-1 rounded">INDEX.md</code>. Первый в списке —
-          мета-воркспейс (системный, например{' '}
-          <code className="text-[11px] bg-muted px-1 rounded">!БАЗА</code>), он отмечен короной;
+          мета-проект (системный, например{' '}
+          <code className="text-[11px] bg-muted px-1 rounded">Nexus</code>), он отмечен короной;
           чтобы сменить его, перетащите другую папку наверх.
         </p>
 
         {rootWorkspaces.length === 0 && (
           <p className="text-sm text-muted-foreground">
-            Ни одного воркспейса не добавлено. Добавьте корневые папки воркспейсов из облачного
-            хранилища.
+            Ни одного проекта не добавлено. Добавьте корневые папки проектов из облачного хранилища.
           </p>
         )}
 
@@ -514,7 +513,7 @@ export function DuetPathsPage({
                   папки на первую позицию (Host атомарно обновит meta-флаг на диске). */}
               <div
                 className="h-6 w-6 flex-shrink-0 flex items-center justify-center"
-                title={i === 0 ? 'Мета-воркспейс (первая позиция)' : undefined}
+                title={i === 0 ? 'Мета-проект (первая позиция)' : undefined}
               >
                 {i === 0 && <Crown size={14} className="text-amber-500" />}
               </div>
@@ -522,9 +521,7 @@ export function DuetPathsPage({
                 <div className="text-sm font-medium text-foreground">
                   {entry.resolved.split(/[\\/]/).pop()}
                   {i === 0 && (
-                    <span className="ml-2 text-[11px] text-amber-600 font-normal">
-                      мета-воркспейс
-                    </span>
+                    <span className="ml-2 text-[11px] text-amber-600 font-normal">мета-проект</span>
                   )}
                 </div>
                 <div className="text-xs text-muted-foreground truncate" title={entry.resolved}>
@@ -545,16 +542,16 @@ export function DuetPathsPage({
 
         <Button variant="outline" size="sm" onClick={handleAddFolder}>
           <Plus size={16} />
-          Добавить воркспейс
+          Добавить проект
         </Button>
 
         {folderError && <p className="text-xs text-red-500 break-words">{folderError}</p>}
 
-        {/* Per-workspace migration errors — все красные (поломка данных) */}
+        {/* Per-project migration errors — все красные (поломка данных) */}
         {migrationStatus && migrationStatus.workspaceErrors.length > 0 && (
           <div className="space-y-1 pt-2 border-t border-border">
             <p className="text-xs font-medium text-red-600">
-              Ошибки по воркспейсам ({migrationStatus.workspaceErrors.length})
+              Ошибки по проектам ({migrationStatus.workspaceErrors.length})
             </p>
             <ul className="space-y-1">
               {migrationStatus.workspaceErrors.map((err, i) => (

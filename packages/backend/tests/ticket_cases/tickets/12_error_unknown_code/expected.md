@@ -1,1 +1,1 @@
-Error: no workspace has ticket code ABC. Workspaces with ticket codes: DuetLab (DUE).
+Error: no project has ticket code ABC. Projects with ticket codes: DuetLab (DUE).

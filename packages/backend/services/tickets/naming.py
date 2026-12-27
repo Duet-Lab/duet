@@ -10,7 +10,7 @@ from __future__ import annotations
 import unicodedata
 
 # The character after the ticket code determines the ticket type.
-TICKET_TYPE_BY_LETTER = {"": "project", "X": "program", "A": "routine"}
+TICKET_TYPE_BY_LETTER = {"": "task", "X": "initiative", "A": "routine"}
 LETTER_BY_TICKET_TYPE = {ticket_type: letter for letter, ticket_type in TICKET_TYPE_BY_LETTER.items()}
 
 

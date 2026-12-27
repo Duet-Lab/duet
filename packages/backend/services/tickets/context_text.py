@@ -3,7 +3,7 @@
 import re
 import unicodedata
 
-from services.tickets.frontmatter import ADDITIONAL_WORKSPACES
+from services.tickets.frontmatter import ADDITIONAL_PROJECTS
 from services.tickets.workspaces import EffectiveWorkspaces, Issue
 
 
@@ -32,7 +32,7 @@ def additional_lines(result: EffectiveWorkspaces, number: str) -> list[str]:
     items = "unknown" if result.addresses is None else ", ".join(map(code, result.addresses))
     if result.source and result.source != number:
         items += f" (inherited from {code('@' + result.source)})"
-    return [f"**Additional workspaces:** {items}."]
+    return [f"**Additional projects:** {items}."]
 
 
 def issue_line(issue: Issue) -> str:
@@ -40,4 +40,4 @@ def issue_line(issue: Issue) -> str:
 
 
 def address_issue(source: str, address: str, problem: str) -> Issue:
-    return Issue(source, ADDITIONAL_WORKSPACES, f"{problem.rstrip('.')} {code(address)}.")
+    return Issue(source, ADDITIONAL_PROJECTS, f"{problem.rstrip('.')} {code(address)}.")

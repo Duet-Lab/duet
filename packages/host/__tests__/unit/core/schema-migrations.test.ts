@@ -511,7 +511,7 @@ describe('core/schema-migrations', () => {
       expect(existsSync(join(root, 'business.json'))).toBe(false)
       const ctx = JSON.parse(readFileSync(join(root, 'context.json'), 'utf-8'))
       expect(ctx).toEqual({ version: 4, meta: true })
-      expect(readIndex(root)).toBe('---\nfolder-type: workspace\nname: БАЗА\n---\n\n# БАЗА\n')
+      expect(readIndex(root)).toBe('---\nfolder-type: project\nname: БАЗА\n---\n\n# БАЗА\n')
     })
 
     it('migrates business.json without root → context.json v4 without meta; name/icon → INDEX.md', () => {
@@ -523,7 +523,7 @@ describe('core/schema-migrations', () => {
       const ctx = JSON.parse(readFileSync(join(root, 'context.json'), 'utf-8'))
       expect(ctx).toEqual({ version: 4 })
       expect(readIndex(root)).toBe(
-        '---\nfolder-type: workspace\nname: МетаЛаб\nicon: 🧪\nticket-code: MLB\n---\n\n# МетаЛаб\n'
+        '---\nfolder-type: project\nname: МетаЛаб\nicon: 🧪\nticket-code: MLB\n---\n\n# МетаЛаб\n'
       )
     })
 
@@ -541,7 +541,7 @@ describe('core/schema-migrations', () => {
       expect(workspaceErrors).toEqual([])
       expect(JSON.parse(readFileSync(join(root, 'context.json'), 'utf-8'))).toEqual({ version: 4 })
       expect(readIndex(root)).toBe(
-        '---\nname: FromIndex\ndescription: Lab\nfolder-type: workspace\nicon: 🧪\n---\n# Body\n'
+        '---\nname: FromIndex\ndescription: Lab\nfolder-type: project\nicon: 🧪\n---\n# Body\n'
       )
     })
 
@@ -660,7 +660,7 @@ describe('core/schema-migrations', () => {
       expect(migratedCount).toBe(1)
       const ctx = JSON.parse(readFileSync(join(root, 'context.json'), 'utf-8'))
       expect(ctx).toEqual({ version: 4 })
-      expect(readIndex(root)).toBe('---\nfolder-type: workspace\nname: NewRoot\n---\n\n# NewRoot\n')
+      expect(readIndex(root)).toBe('---\nfolder-type: project\nname: NewRoot\n---\n\n# NewRoot\n')
     })
 
     it('self-heal keeps an existing INDEX.md body and adds only missing frontmatter fields', () => {
@@ -670,7 +670,7 @@ describe('core/schema-migrations', () => {
 
       loadOrUpgradeManifests([root])
 
-      expect(readIndex(root)).toBe('---\nfolder-type: workspace\nname: Own\n---\n# Own\n\nText.\n')
+      expect(readIndex(root)).toBe('---\nfolder-type: project\nname: Own\n---\n# Own\n\nText.\n')
       expect(JSON.parse(readFileSync(join(root, 'context.json'), 'utf-8'))).toEqual({ version: 4 })
     })
 

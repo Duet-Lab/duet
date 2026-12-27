@@ -63,9 +63,6 @@ class Studio:
         ManifestBuilder.workspace(self.lab, "Lab", ticket_code="DUE")
         ManifestBuilder.workspace(self.shell, "Shell", ticket_code="inherit")
         ManifestBuilder.workspace(self.lab / "Meta", "Meta", ticket_code="inherit")
-        ManifestBuilder.workspace(self.lab / "Bot", "Bot", ticket_code="inherit",
-                                  workspace_type="agent",
-                                  agent={"name": "Bot", "workspace": "@Bot"})
         ManifestBuilder.workspace(self.concept, "Concept")
         ManifestBuilder.workspace(self.onto, "Onto")
         self.db = db
@@ -83,7 +80,7 @@ class Studio:
     def ticket(self, folder: str, *fields: str) -> Path:
         path = self.lab / folder
         path.mkdir(parents=True)
-        kind = {"A": "routine", "X": "program"}.get(path.name[3], "project")
+        kind = {"A": "routine", "X": "initiative"}.get(path.name[3], "task")
         lines = ["---", "folder-type: ticket", f"ticket-type: {kind}", *fields, "---", "", "# T", ""]
         (path / "INDEX.md").write_text("\n".join(lines), encoding="utf-8")
         return path
@@ -98,12 +95,12 @@ def studio(tmp_path: Path, db: DatabaseManager, monkeypatch: pytest.MonkeyPatch)
     return Studio(tmp_path, db, monkeypatch)
 
 
-CURATOR = "routine-type: workspace-curation"
+CURATOR = "routine-type: project-curation"
 
 
 def for_desk(*names: str) -> str:
     listed = ", ".join(f'"@{n}"' for n in names)  # Python 3.10 can't nest the quotes.
-    return f"additional-workspaces: [{listed}]"
+    return f"additional-projects: [{listed}]"
 
 
 class TestBoard:
@@ -121,8 +118,8 @@ class TestBoard:
         assert [(t["number"], t["shelf"]) for t in seen["tickets"]] == [
             ("DUE003", "work"), ("DUEX01", "work"), ("DUE001", "backlog")]
         now, big, later = seen["tickets"]
-        assert (now["description"], now["ticket_type"], now["error"]) == ("Doing it", "project", None)
-        assert big["ticket_type"] == "program"
+        assert (now["description"], now["ticket_type"], now["error"]) == ("Doing it", "task", None)
+        assert big["ticket_type"] == "initiative"
         assert (later["icon"], later["parent"]) == ("🌱", "DUEX01")
         assert studio.files() == before
 
@@ -132,7 +129,6 @@ class TestBoard:
         assert seen["owner"]["name"] == "Lab" and seen["workspace"] == "Shell"
         assert [t["number"] for t in seen["tickets"]] == ["DUE003"]
         assert seen["actions"] == ["new", "home"]
-        assert navigator.board(studio.env, "Bot")["actions"] == ["new"]
 
     def test_without_a_code_it_offers_to_assign_one(self, studio: Studio) -> None:
         seen = navigator.board(studio.env, "Onto")
@@ -183,7 +179,7 @@ class TestAssignCode:
         assert (seen["owner"]["name"], seen["code"]) == ("Concept", "CNL")
         assert 'ticket-code: "inherit"\n' in (studio.onto / "INDEX.md").read_text(encoding="utf-8")
         created = navigator.create(studio.env, "Onto", "First words")
-        assert created["number"] == "CNL001" and created["additional_workspaces"] == ["@Onto"]
+        assert created["number"] == "CNL001" and created["additional_projects"] == ["@Onto"]
 
     @pytest.mark.parametrize("how, reason", [
         ({"own": "DUE"}, "taken by Lab"),
@@ -192,8 +188,8 @@ class TestAssignCode:
         ({"own": "inherit"}, "three uppercase"),
         ({"own": "CON"}, "Windows"), ({"own": "PRN"}, "Windows"),
         ({"own": "AUX"}, "Windows"), ({"own": "NUL"}, "Windows"),
-        ({"inherit": "Lab"}, "no workspace above"),
-        ({"inherit": "Nobody"}, "no workspace above"),
+        ({"inherit": "Lab"}, "no project above"),
+        ({"inherit": "Nobody"}, "no project above"),
         ({}, "either"), ({"own": "CNL", "inherit": "Lab"}, "either"),
     ])
     def test_refusals_write_nothing(self, studio: Studio, how: dict, reason: str) -> None:
@@ -766,10 +762,10 @@ class TestCreate:
     def test_a_business_and_a_desk(self, studio: Studio) -> None:
         own = navigator.create(studio.env, "Lab", "bus tickets")
         assert (own["number"], own["name"], own["shelf"]) == ("DUE001", "BusTickets", "work")
-        assert own["additional_workspaces"] is None
+        assert own["additional_projects"] is None
         desk = navigator.create(studio.env, "Shell", "Чат")
         assert (desk["number"], desk["owner"]) == ("DUE002", str(studio.lab))
-        assert desk["additional_workspaces"] == ["@Shell"]
+        assert desk["additional_projects"] == ["@Shell"]
 
     def test_no_code_no_ticket(self, studio: Studio) -> None:
         with pytest.raises(TicketError, match="has no tickets"):
@@ -867,12 +863,12 @@ class TestOpenHome:
     def test_the_first_time_creates_and_later_returns(self, studio: Studio) -> None:
         lab = navigator.open_home(studio.env, "Lab")
         shell = navigator.open_home(studio.env, "Shell")
-        assert (lab["number"], lab["name"], lab["additional_workspaces"]) == (
+        assert (lab["number"], lab["name"], lab["additional_projects"]) == (
             "DUEA01", "LabCuration", None)
-        assert (shell["number"], shell["name"], shell["additional_workspaces"]) == (
+        assert (shell["number"], shell["name"], shell["additional_projects"]) == (
             "DUEA02", "ShellCuration", ["@Shell"])
         header = (Path(shell["folder"]) / "INDEX.md").read_text(encoding="utf-8").split("---")[1]
-        assert yaml.safe_load(header)["routine-type"] == "workspace-curation"
+        assert yaml.safe_load(header)["routine-type"] == "project-curation"
         after = studio.files()
         assert navigator.open_home(studio.env, "Lab") == lab
         assert navigator.open_home(studio.env, "Shell") == shell
@@ -883,7 +879,7 @@ class TestOpenHome:
         studio.ticket("work/DUEA02_Desk", CURATOR, for_desk("Shell"))
         studio.ticket("work/DUEA03_Both", CURATOR, for_desk("Shell", "Meta"))
         studio.ticket("work/DUEA04_Other", "routine-type: weekly-review")
-        studio.ticket("work/DUEA05_Lab", CURATOR, "additional-workspaces: []")
+        studio.ticket("work/DUEA05_Lab", CURATOR, "additional-projects: []")
         studio.ticket("work/DUEA06_Lab", CURATOR)
         assert navigator.open_home(studio.env, "Lab")["number"] == "DUEA05"
         assert navigator.open_home(studio.env, "Shell")["number"] == "DUEA02"
@@ -909,13 +905,13 @@ class TestOpenHome:
                 # The first moment anyone else can get the lock.
                 lock.edit = False
                 edited = run("edit_ticket", env.workspaces, TODAY, ticket="DUEA01",
-                             additional_workspaces=["@Shell"])
+                             additional_projects=["@Shell"])
                 assert not edited.is_error, edited.text
 
         lock.edit = True
         monkeypatch.setattr(navigator, "disk_lock", lock)
         opened = navigator.open_home(env, "Lab")
-        assert (opened["number"], opened["additional_workspaces"]) == ("DUEA01", None)
+        assert (opened["number"], opened["additional_projects"]) == ("DUEA01", None)
         assert (studio.lab / "work" / "DUEA01_Old").is_dir()
 
     def test_after_waiting_for_a_branch_the_choice_is_made_again(
@@ -931,7 +927,7 @@ class TestOpenHome:
             with real(number):
                 if not waited:
                     edited = run("edit_ticket", env.workspaces, TODAY, ticket="DUEA01",
-                                 additional_workspaces=["@Shell"])
+                                 additional_projects=["@Shell"])
                     assert not edited.is_error, edited.text
                 waited.append(number)
                 yield
@@ -958,9 +954,9 @@ class TestOpenHome:
 
     @pytest.mark.parametrize("shelf", ["work", "backlog", "archive/202611"])
     @pytest.mark.parametrize("content", [
-        b"\xff\xfe", b"---\nroutine-type: workspace-curation\n",
-        b"---\nroutine-type: workspace-curation\nadditional-workspaces: Shell\n---\n",
-        b"---\nroutine-type: a\nroutine-type: workspace-curation\n---\n",
+        b"\xff\xfe", b"---\nroutine-type: project-curation\n",
+        b"---\nroutine-type: project-curation\nadditional-projects: Shell\n---\n",
+        b"---\nroutine-type: a\nroutine-type: project-curation\n---\n",
     ])
     def test_an_unreadable_routine_is_not_a_missing_curator(
         self, studio: Studio, shelf: str, content: bytes
@@ -973,7 +969,7 @@ class TestOpenHome:
 
     @pytest.mark.parametrize("damaged", ["work/DUEA02_Other", "backlog/DUEA02_Other"])
     @pytest.mark.parametrize("content", [
-        b"\xff\xfe", b"---\nroutine-type: workspace-curation\nadditional-workspaces: Shell\n---\n",
+        b"\xff\xfe", b"---\nroutine-type: project-curation\nadditional-projects: Shell\n---\n",
     ])
     def test_a_damaged_routine_is_an_error_even_beside_a_healthy_curator(
         self, studio: Studio, damaged: str, content: bytes
@@ -986,18 +982,13 @@ class TestOpenHome:
         assert studio.files() == before
 
     def test_the_class_is_matched_in_any_case(self, studio: Studio) -> None:
-        studio.ticket("work/DUEA01_Lab", "routine-type: Workspace-Curation")
+        studio.ticket("work/DUEA01_Lab", "routine-type: Project-Curation")
         assert navigator.open_home(studio.env, "Lab")["number"] == "DUEA01"
 
     def test_a_routine_folder_without_an_index_is_not_a_curator(self, studio: Studio) -> None:
         (studio.lab / "work" / "DUEA01_Bare").mkdir(parents=True)
         assert navigator.open_home(studio.env, "Lab")["number"] == "DUEA02"
         assert navigator.open_home(studio.env, "Lab")["number"] == "DUEA02"
-
-    def test_an_agents_desk_is_refused(self, studio: Studio) -> None:
-        with pytest.raises(TicketError, match="Agent installations"):
-            navigator.open_home(studio.env, "Bot")
-        assert not (studio.lab / "work").exists()
 
     def test_a_long_workspace_name(self, studio: Studio) -> None:
         ManifestBuilder.workspace(studio.lab / "Long", "Дом и большой сад", ticket_code="inherit")

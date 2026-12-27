@@ -1,1 +1,1 @@
-edit_ticket(ticket="DUE004", additional_workspaces="")
+edit_ticket(ticket="DUE004", additional_projects="")
