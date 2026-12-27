@@ -307,6 +307,44 @@ class TestDataFolder:
         assert resolve_at_path("@DuetData/repos", tree["repos"], folders) is None
 
 
+class TestUserFolder:
+    """`@UserData/...` is the person's home folder, for files that belong to no project."""
+
+    @pytest.fixture
+    def home(self, tmp_path: Path, monkeypatch) -> Path:
+        home = _dir(tmp_path / "home")
+        (_dir(home / "Downloads") / "report.pdf").write_bytes(b"")
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+        return home
+
+    def test_bare_head_and_inside(self, tree: dict, home: Path) -> None:
+        bare, file = resolve_paths(["@UserData", "@UserData/Downloads/report.pdf"],
+                                   tree["repos"], tree["workspaces"])
+        assert bare.absolute == home and bare.exists and bare.error is None
+        assert file.absolute == home / "Downloads" / "report.pdf" and file.exists and file.base == home
+
+    def test_missing_file_gives_nearest_folder(self, tree: dict, home: Path) -> None:
+        res = _one(tree, "@UserData/Downloads/new/notes.md")
+        assert not res.exists and res.nearest == ("@UserData/Downloads", home / "Downloads")
+
+    def test_dot_segments_refused(self, tree: dict, home: Path) -> None:
+        assert _one(tree, "@UserData/../x").error_code == "dot_segment"
+
+    def test_wins_over_a_workspace_of_the_same_name(self, tree: dict, home: Path, tmp_path: Path) -> None:
+        impostor = _dir(tmp_path / "Drive" / "UserData")
+        (res,) = resolve_paths(["@UserData"], tree["repos"],
+                               [*tree["workspaces"], WorkspaceRef("UserData", impostor)])
+        assert res.absolute == home
+
+    def test_case_mismatch_suggests_the_head(self, tree: dict, home: Path) -> None:
+        res = _one(tree, "@userdata")
+        assert res.error_code == "unknown_head" and "`@UserData`" in res.error
+
+    def test_not_a_deploy_head(self, tree: dict, home: Path) -> None:
+        folders = {w.name: w.folder for w in tree["workspaces"]}
+        assert resolve_at_path("@UserData/Downloads", tree["repos"], folders) is None
+
+
 class TestSameGrammarAsDeploy:
     """Deploy declarations and the tool share `services/at_paths.py`; on every
     address with a repo or workspace head they must give the same answer."""

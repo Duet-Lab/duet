@@ -14,7 +14,7 @@ import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 
-from config import get_duet_config_path
+from config import get_duet_config_path, get_duet_data_path
 from mcp_handler import get_tabs_service, init_services
 from scanner import Scanner
 from server import create_app
@@ -840,12 +840,16 @@ class TestRoutes:
         assert refused.status_code == 409 and "thread" in refused.json()["error"]
         assert (await local.post("/tabs/open-page", json={"ticket": "ABC003", "page": a})).status_code == 409, "no tab"
 
-    async def test_the_folders_of_a_focus_ticket(self, lab, local):
+    async def test_the_folders_of_a_focus_ticket(self, lab, local, monkeypatch):
+        home = lab["root"].parent
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
         answer = (await local.post("/focus/folders", json={"ticket": "ABC001"})).json()
         assert answer["errors"] == []
         assert [(row["kind"], row["address"]) for row in answer["folders"]] == [
-            ("ticket", "@ABC001"), ("project", "@Lab"), ("project", "@Desk")]
+            ("ticket", "@ABC001"), ("project", "@Lab"), ("project", "@Desk"),
+            ("duet-data", "@DuetData"), ("user-data", "@UserData")]
         assert answer["folders"][0]["path"] == str(lab["root"] / "work/ABC001_PlainThing")
+        assert answer["folders"][-1]["path"] == str(home)
         assert all(row["exists"] for row in answer["folders"])
         assert (await local.post("/focus/folders", json={"ticket": "ABC999"})).status_code == 409
 
@@ -863,6 +867,23 @@ class TestRoutes:
         again = (await local.post("/paths/resolve", json={"addresses": [row["canonical"] for row in found[:7]]})).json()
         assert [Path(row["path"]).resolve() for row in again["paths"]] == [Path(row["path"]).resolve() for row in found[:7]]
         assert (await local.post("/paths/resolve", json={"addresses": "@Lab"})).status_code == 409
+
+    async def test_a_file_outside_every_project_is_in_user_data(self, lab, local, monkeypatch):
+        """`@UserData` is the person's home folder: the last address a file gets, after projects and DuetData."""
+        data = get_duet_data_path()
+        home = Path(os.path.commonpath([lab["root"], data]))
+        monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+        (home / "Downloads").mkdir()
+        (home / "Downloads" / "report.pdf").write_bytes(b"")
+        inside_lab = (lab["root"] / "INDEX.md").relative_to(home).as_posix()
+        inside_data = data.relative_to(home).as_posix()
+        asked = ["@UserData/Downloads/report.pdf", "@UserData", f"@UserData/{inside_lab}",
+                 f"@UserData/{inside_data}/data", "@UserData/../x"]
+        found = (await local.post("/paths/resolve", json={"addresses": asked})).json()["paths"]
+        assert [row.get("canonical") for row in found] == [
+            "@UserData/Downloads/report.pdf", "@UserData", "@Lab/INDEX.md", "@DuetData/data", None]
+        assert found[0]["path"] == str(home / "Downloads" / "report.pdf") and found[0]["root"] == str(home)
+        assert found[4]["code"] == "dot_segment"
 
     async def test_only_a_folder_is_the_head_of_an_address(self, lab, local):
         (lab["root"] / "work" / "ABC009_notes.md").write_text("", encoding="utf-8")

@@ -4,9 +4,11 @@ An alpha path is `@<head>/<rest>`. `<head>` is, in this order:
 
 1. ``DuetData``, the machine's Duet data folder (``@DuetData/intents``), the
    same address orientation and the Intent Tab section give agents;
-2. a repo dir under ``<DuetData>/repos`` (``@Duet.git``);
-3. a workspace name, canonical as in the entities DB (``@DuetLab``);
-4. a ticket number (``@DUE009``, ``@DUEX01``) — three letters of the
+2. ``UserData``, the person's home folder (``@UserData/Downloads``), for files
+   that belong to no project: downloads, documents;
+3. a repo dir under ``<DuetData>/repos`` (``@Duet.git``);
+4. a workspace name, canonical as in the entities DB (``@DuetLab``);
+5. a ticket number (``@DUE009``, ``@DUEX01``) — three letters of the
    ticket code of its owner workspace, then three characters of the number.
    A leading letter in the number types the ticket: ``X`` program, ``A``
    routine, none a project.
@@ -21,7 +23,7 @@ has just added works on the next call, without waiting for a rescan.
 The form of an address, the repo and workspace heads and the containment check
 are not decided here: they are `services/at_paths.py`, the same code that
 resolves deploy declarations. This module adds what an agent needs on top —
-the ``DuetData`` and ticket heads, and an explanation for every failure, because its reader has to
+the ``DuetData``, ``UserData`` and ticket heads, and an explanation for every failure, because its reader has to
 act on the answer. `render_markdown` turns the results into the tool's text;
 the structured results are the contract for any future JSON API.
 """
@@ -48,6 +50,9 @@ from services.manifest import INDEX_FILENAME, read_manifest
 # The head that names the Duet data folder. It is checked before repos and
 # workspaces, so a workspace registered under this name can't take it over.
 DATA_HEAD = "DuetData"
+# The head that names the person's home folder, checked right after `DATA_HEAD`
+# for the same reason.
+USER_HEAD = "UserData"
 
 # `DUE009`, `DUEX01`, `DUEA01`: code + (three digits | letter + two digits).
 TICKET_NUMBER_RE = re.compile(r"([A-Z]{3})(\d{3}|[A-Z]\d{2})")
@@ -74,12 +79,20 @@ MONTHS = ("January", "February", "March", "April", "May", "June", "July", "Augus
 # `render_markdown` puts `Error:` in front.
 _FORM_REFUSALS = {
     "not_alpha_path": "not an alpha path. An alpha path starts with `@` and a project "
-                      "name, a repo, a ticket number, or `DuetData`, e.g. "
-                      "`@DuetLab/INDEX.md`, `@Duet.git/README.md`, `@DUE009`, or "
-                      "`@DuetData/repos`.",
+                      "name, a repo, a ticket number, `DuetData`, or `UserData`, e.g. "
+                      "`@DuetLab/INDEX.md`, `@Duet.git/README.md`, `@DUE009`, "
+                      "`@DuetData/repos`, or `@UserData/Downloads`.",
     "dot_segment": "an alpha path can't contain `.` or `..` segments. Write the full "
-                   "path from the project, repo, ticket, or `@DuetData`.",
+                   "path from the project, repo, ticket, `@DuetData`, or `@UserData`.",
 }
+
+
+def user_data_path() -> Path | None:
+    """The person's home folder, the base of ``@UserData``; None if the system names none."""
+    try:
+        return Path.home()
+    except RuntimeError:
+        return None
 
 
 @dataclass
@@ -199,7 +212,8 @@ class _Addresses:
 
     Inside a ticket folder it is `@<number>/…`, which survives a move between
     shelves. Otherwise it starts at the deepest registered workspace that holds
-    the path, then at a repo dir, then at `@DuetData`. Only a folder is a head:
+    the path, then at a repo dir, then at `@DuetData`, and last at `@UserData`,
+    which holds most of the rest. Only a folder is a head:
     a file `work/DUE009_notes.md` is a file of its workspace, and a file right
     in `repos` is a file of `@DuetData`. Folders are compared
     with symlinks resolved: a root may be configured through one
@@ -210,6 +224,8 @@ class _Addresses:
                  data_path: Path | None, codes: Mapping[str, str]):
         self._repos = repos_path.resolve() if repos_path else None
         self._data = data_path.resolve() if data_path else None
+        home = user_data_path()
+        self._home = home.resolve() if home else None
         roots = [(Path(w.folder).resolve(), w.name) for w in workspaces]
         self._roots = sorted(roots, key=lambda root: len(root[0].parts), reverse=True)
         self._folders = {w.name: Path(w.folder) for w in workspaces}
@@ -245,6 +261,8 @@ class _Addresses:
                 return _join(*(self._in_ticket(root, name, inside) or (name, *inside)))
         if self._data and (path == self._data or self._data in path.parents):
             return _join(DATA_HEAD, *path.relative_to(self._data).parts)
+        if self._home and (path == self._home or self._home in path.parents):
+            return _join(USER_HEAD, *path.relative_to(self._home).parts)
         return None
 
     def _in_ticket(self, root: Path, workspace: str, inside: tuple[str, ...]) -> tuple[str, ...] | None:
@@ -273,6 +291,7 @@ class _Resolver:
                  for_shell: bool = False):
         self.repos_path = repos_path
         self.data_path = data_path
+        self.home_path = user_data_path()
         self.workspaces = workspaces
         self.workspace_folders = {w.name: w.folder for w in workspaces}
         # name → its own `ticket-code`; read from every `INDEX.md` unless given.
@@ -295,6 +314,8 @@ class _Resolver:
 
         if head == DATA_HEAD and self.data_path is not None:
             return self._finish(res, head, self.data_path, rest)
+        if head == USER_HEAD and self.home_path is not None:
+            return self._finish(res, head, self.home_path, rest)
 
         base = find_base(head, self.repos_path, self.workspace_folders)
         if base is not None:
@@ -418,13 +439,15 @@ class _Resolver:
         candidates = [w.name for w in self.workspaces]
         if self.data_path is not None:
             candidates.append(DATA_HEAD)
+        if self.home_path is not None:
+            candidates.append(USER_HEAD)
         if self.repos_path is not None and self.repos_path.is_dir():
             with os.scandir(self.repos_path) as entries:
                 candidates += [e.name for e in entries if e.is_dir()]
         lowered = head.casefold()
         close = sorted({normalize_path(n) for n in candidates if normalize_path(n).casefold() == lowered})
-        message = (f"`@{head}` is not `@{DATA_HEAD}`, a project, a repo, or a ticket "
-                   f"number. A project "
+        message = (f"`@{head}` is not `@{DATA_HEAD}`, `@{USER_HEAD}`, a project, a repo, "
+                   f"or a ticket number. A project "
                    f"name must match the name Duet registers exactly; a ticket number is "
                    f"the 3-letter ticket code followed by 3 characters, e.g. DUE009 "
                    f"or DUEX01.")

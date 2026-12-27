@@ -8,7 +8,7 @@ from pathlib import Path
 
 from scanner import _same_address
 from services.manifest import Manifest
-from services.resolve_paths import WorkspaceRef
+from services.resolve_paths import DATA_HEAD, USER_HEAD, WorkspaceRef, user_data_path
 from services.tickets.context_text import additional_lines, address_issue, code, issue_line, plain, ticks
 from services.tickets.model import Ticket, TicketOwner
 from services.tickets.views import STATE_LABELS
@@ -158,8 +158,9 @@ def focus_folders(context: Context, data: Path) -> list[dict]:
     """The folders of a focus ticket for a shell to show: what `render_context` names for agents.
 
     Each is `{address, path, kind, exists}`; `kind` is `ticket`, `worktree`,
-    `project`, `product`, or `reference`. `@DuetData` is for agents only and
-    is left out.
+    `project`, `product`, `reference`, `duet-data`, or `user-data`. The last two
+    belong to the machine, not the ticket: `@DuetData` and the person's home
+    folder `@UserData`, the places a person reaches for beside the ticket's own.
     """
     ticket = context.ticket
     repos = data / "repos"
@@ -169,6 +170,10 @@ def focus_folders(context: Context, data: Path) -> list[dict]:
     rows += [("project", node.name, node.folder) for node in _tree(context.roots)[1]]
     for products, kind in [(True, "product"), (False, "reference")]:
         rows += [(kind, f"{alias}.git", repos / f"{alias}.git") for alias in _repositories(context, products)]
+    rows.append(("duet-data", DATA_HEAD, data))
+    home = user_data_path()
+    if home is not None:
+        rows.append(("user-data", USER_HEAD, home))
     return [{"address": f"@{name}", "path": str(folder), "kind": kind, "exists": Path(folder).is_dir()}
             for kind, name, folder in rows]
 

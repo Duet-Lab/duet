@@ -271,7 +271,8 @@ def resolve_paths(paths: list[str]) -> str:
     """Resolve alpha paths to absolute paths. Pass all addresses in one call.
 
     An alpha path is `@<project>/...`, `@<repo>.git/...`, `@<ticket>/...`
-    (`@DUE009`, `@DUEX01/notes.md`) or `@DuetData/...`, the Duet data folder:
+    (`@DUE009`, `@DUEX01/notes.md`), `@DuetData/...`, the Duet data folder, or
+    `@UserData/...`, the person's home folder (`@UserData/Downloads/report.pdf`):
     a ticket resolves wherever its folder now lies, in work, backlog or archive.
 
     Args:
