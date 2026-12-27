@@ -830,8 +830,8 @@ async def deploy_instructions(target: str) -> dict:
             (`Genesis`): its base folder and its folders in active BB tabs.
 
     Returns `{status: "ok", deployed, warnings, errors, mode, notes}`. An agent or bundle
-    builds in staging before client writes; a failed build, a partial installation, or an
-    invalid change file returns an MCP error. Returns `{status: "unknown", reason}` when
+    is checked before client writes; a failed build or a partial installation returns an
+    MCP error. Returns `{status: "unknown", reason}` when
     a path is not a project or bundle folder (`not_a_project_folder`) or has no readable
     manifest (`no_project_manifest`).
     """

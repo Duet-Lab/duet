@@ -1061,7 +1061,7 @@ class TestBringBack:
         agent_file, _ = agent
         prompt = lab["store"].folder("ABC002") / "Helper/.codex/duet-instructions.md"
         base_prompt = lab["service"].agents_root / "Helper/.codex/duet-instructions.md"
-        real, built, release = deploy_module.build_agent_bundle, threading.Event(), threading.Event()
+        real, built, release = deploy_module.build_agent_environment, threading.Event(), threading.Event()
 
         def held(*args, **kwargs):
             result = real(*args, **kwargs)
@@ -1069,7 +1069,7 @@ class TestBringBack:
                 built.set()
                 assert release.wait(10)
             return result
-        monkeypatch.setattr(deploy_module, "build_agent_bundle", held)
+        monkeypatch.setattr(deploy_module, "build_agent_environment", held)
         first = threading.Thread(target=lab["service"].deploy_instructions, args=("Helper", "ABC002"))
         first.start()
         assert built.wait(10) and not prompt.exists()

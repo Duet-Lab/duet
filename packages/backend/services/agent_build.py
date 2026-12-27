@@ -1,14 +1,19 @@
-"""Discover instruction bundles and compile agents and universal skill-modules in staging."""
+"""Discover instruction bundles and compile agents with their skill-modules.
+
+A project folder gets copies of its agent's modules, rendered in staging
+(`build_agent_bundle`). A BB agent environment reads its modules in place, in
+their bundles on the machine of execution (`build_agent_environment`): the
+build checks them and names their sources, and copies nothing.
+"""
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
 import shutil
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -50,22 +55,12 @@ class AgentBuild:
     spec: AgentSpec
     prompt_ref: str
     prompts: dict[str, str]
-    # `(name, staged_dir, banner_ref, is_module)`
-    modules: list[tuple[str, Path, str, bool]]
+    # `(name, directory, banner_ref)`: the staged copy in a project folder
+    # build, the source itself in a BB build.
+    modules: list[tuple[str, Path, str]]
     dependencies: set[str] = field(default_factory=set)
-    # BB only: installed name -> source namespace below the shared module root.
-    module_keys: dict[str, str] = field(default_factory=dict)
-
-
-def _module_key(ref: str) -> str:
-    """Namespace siblings together, independently of machine-specific source paths.
-
-    The name alone is not global (two agents can each have their own 'helpers').
-    The directory containing the source modules is. A fixed-size segment keeps
-    synced folder names and arbitrary alpha-path syntax out of install paths.
-    """
-    parent = canonical(ref).rsplit("/", 1)[0]
-    return hashlib.sha256(parent.encode("utf-8")).hexdigest()
+    # BB only: `bundle:module` -> its alpha path, the environment's `.duet/modules.json`.
+    module_sources: dict[str, str] = field(default_factory=dict)
 
 
 def _opt_string(data: dict, key: str, ref: str) -> str | None:
@@ -131,13 +126,17 @@ def _unique(name: str, ref: str, used: dict[str, str]) -> str:
     return key
 
 
-def _copy_tree(src: Path, dst: Path, ref: str, excluded_dirs: frozenset[str], *,
+def _copy_tree(src: Path, dst: Path | None, ref: str, excluded_dirs: frozenset[str], *,
                keep_empty: bool = False, skip_root_files: frozenset[str] = frozenset(),
                skip_root_dirs: frozenset[str] = frozenset()) -> None:
-    """Copy regular files and directories, rejecting symlinks and skipping excluded dirs."""
+    """Copy regular files and directories, rejecting symlinks and skipping excluded dirs.
+
+    Without `dst`, only check the tree: what a module read in place exposes
+    obeys the same rules as what a copy would hold.
+    """
     if src.is_symlink() or not src.is_dir():
         raise AgentDeployError(ref, "expected a directory, not a file or symlink")
-    if keep_empty:
+    if keep_empty and dst is not None:
         dst.mkdir(parents=True, exist_ok=True)
     names: dict[str, str] = {}
     try:
@@ -150,13 +149,14 @@ def _copy_tree(src: Path, dst: Path, ref: str, excluded_dirs: frozenset[str], *,
             _unique(child.name, child_ref, names)
             if child.is_symlink():
                 raise AgentDeployError(child_ref, "symlinks in a skill or module source are not supported")
-            target = dst / child.name
+            target = dst / child.name if dst is not None else None
             if child.is_dir():
                 child_excluded = DEV_CACHE_DIRS if (skip_root_dirs and child.name in ("references", "assets")) else excluded_dirs
                 _copy_tree(child, target, child_ref, child_excluded, keep_empty=keep_empty)
             elif child.is_file():
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(child, target)
+                if target is not None:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(child, target)
             else:
                 raise AgentDeployError(child_ref, "expected a regular file")
     except OSError as exc:
@@ -355,7 +355,7 @@ class _CompiledModule:
     read_when: str | None
     commands: list[dict[str, str]]
     requires: list[str]
-    is_module: bool
+    origin: str = ""
 
 
 def _make_resolver(repos_path: Path | None, project_folders: Mapping[str, str | Path]):
@@ -367,15 +367,33 @@ def _make_resolver(repos_path: Path | None, project_folders: Mapping[str, str | 
     return resolve
 
 
+def _check_literal(ref: str, body: str) -> None:
+    """A module read in place reaches the agent as written: refuse what only Mustache would expand."""
+    try:
+        tokens = list(tokenize(body))
+    except (ChevronError, IndexError, ValueError) as exc:
+        raise AgentDeployError(ref, f"BB reads modules in place and renders no templates: invalid Mustache syntax: {exc}") from exc
+    for tag, name in tokens:
+        if tag != "literal":
+            raise AgentDeployError(
+                ref,
+                f"BB reads modules in place and renders no templates; remove the Mustache {tag} tag {name!r}",
+            )
+
+
 def _stage_one_module(
     ref: str,
     src: Path,
-    dst: Path,
+    dst: Path | None,
     templates: Templates,
     *,
     for_agent_catalog: bool,
-    shared_root: Path | None = None,
 ) -> _CompiledModule:
+    """Check one module or skill and, given `dst`, stage its copy there.
+
+    Without `dst` the module is read in place (BB): its `main.md` must be
+    plain Markdown, and the result points at the source directory.
+    """
     if src.is_symlink() or not src.is_dir():
         raise AgentDeployError(ref, "expected a module or skill directory, not a file or symlink")
     name = normalize_path(src.name)
@@ -393,7 +411,7 @@ def _stage_one_module(
         main_ref = f"{ref}/main.md"
         if main_file.is_symlink():
             raise AgentDeployError(main_ref, "symlinks in a skill or module source are not supported")
-        meta, _ = frontmatter(templates.text(main_ref), main_ref)
+        meta, body = frontmatter(templates.text(main_ref), main_ref)
         declared_name = _opt_string(meta, "name", main_ref)
         if declared_name is not None and normalize_path(declared_name) != name:
             raise AgentDeployError(main_ref, f"frontmatter 'name' {declared_name!r} must match directory name {name!r}")
@@ -406,16 +424,17 @@ def _stage_one_module(
             )
         commands = _commands(meta, main_ref, allow_procedure=False)
         requires = _paths(meta, "requires", main_ref)
-        modules_root = ".duet/modules" if for_agent_catalog else ".agents/skills"
-        if shared_root is not None:
-            modules_root = (shared_root / _module_key(ref)).as_posix()
-        module_ctx = {
-            "duet": {
-                "module_dir": f"{modules_root}/{name}",
-                "modules_root": modules_root,
+        if dst is None:
+            _check_literal(main_ref, body)
+        else:
+            modules_root = ".duet/modules" if for_agent_catalog else ".agents/skills"
+            module_ctx = {
+                "duet": {
+                    "module_dir": f"{modules_root}/{name}",
+                    "modules_root": modules_root,
+                }
             }
-        }
-        body = templates.render(main_ref, module_ctx, body_only=True)
+            body = templates.render(main_ref, module_ctx, body_only=True)
         if not body.strip():
             raise AgentDeployError(main_ref, "empty module body")
 
@@ -428,24 +447,24 @@ def _stage_one_module(
             skip_root_files=frozenset({"main.md"}),
             skip_root_dirs=frozenset({"parts", "spec"}),
         )
-        skill_desc = description or read_when or name
-        rendered_skill = (
-            f"---\n"
-            f"name: {json.dumps(name, ensure_ascii=False)}\n"
-            f"description: {json.dumps(skill_desc, ensure_ascii=False)}\n"
-            f"---\n"
-            f"{body if body.startswith(chr(10)) else chr(10) + body}"
-        )
-        (dst / "SKILL.md").write_text(rendered_skill, encoding="utf-8")
+        if dst is not None:
+            skill_desc = description or read_when or name
+            rendered_skill = (
+                f"---\n"
+                f"name: {json.dumps(name, ensure_ascii=False)}\n"
+                f"description: {json.dumps(skill_desc, ensure_ascii=False)}\n"
+                f"---\n"
+                f"{body if body.startswith(chr(10)) else chr(10) + body}"
+            )
+            (dst / "SKILL.md").write_text(rendered_skill, encoding="utf-8")
         return _CompiledModule(
             name=name,
             ref=ref,
             banner_ref=main_ref,
-            staged_dir=dst,
+            staged_dir=dst if dst is not None else src,
             read_when=read_when or description,
             commands=commands,
             requires=requires,
-            is_module=True,
         )
 
     # Raw SKILL.md (never passed through Mustache).
@@ -493,11 +512,10 @@ def _stage_one_module(
         name=name,
         ref=ref,
         banner_ref=ref,
-        staged_dir=dst,
+        staged_dir=dst if dst is not None else src,
         read_when=read_when_val,
         commands=commands_val,
         requires=requires_val,
-        is_module=False,
     )
 
 
@@ -522,27 +540,31 @@ def _claimed_command_tokens(raw_call: str) -> set[str]:
 
 
 def _render_catalog(
-    modules: list[_CompiledModule], agent_commands: list[dict[str, str]], *, shared: bool
+    modules: list[_CompiledModule], spec: AgentSpec, *, in_place: bool
 ) -> str:
     def procedure(mod: _CompiledModule) -> str:
-        return f"`{mod.name}`" if shared else f"`.duet/modules/{mod.name}/SKILL.md`"
+        return f"`{mod.name}`" if in_place else f"`.duet/modules/{mod.name}/SKILL.md`"
 
     explicit_rows: list[tuple[str, str, str]] = []
-    claimed: set[str] = set()
+    claimed: dict[str, str] = {}
 
-    def claim(call: str) -> None:
-        tokens = _claimed_command_tokens(call)
-        if conflict := tokens & claimed:
-            raise AgentDeployError(call, f"duplicate command: {sorted(conflict)[0]}")
-        claimed.update(tokens)
+    def claim(call: str, source: str) -> None:
+        for token in sorted(_claimed_command_tokens(call)):
+            if token in claimed:
+                raise AgentDeployError(
+                    spec.prompt_ref,
+                    f"duplicate command: {token} in {claimed[token]} and {source}. "
+                    "Each command and alias must have one owner in this environment.",
+                )
+            claimed[token] = source
 
     for mod in modules:
         proc = procedure(mod)
         for cmd in mod.commands:
-            claim(cmd["call"])
+            claim(cmd["call"], mod.origin)
             explicit_rows.append((_format_call(cmd["call"]), cmd["summary"], proc))
-    for cmd in agent_commands:
-        claim(cmd["call"])
+    for cmd in spec.commands:
+        claim(cmd["call"], spec.prompt_ref)
         explicit_rows.append((_format_call(cmd["call"]), cmd["summary"], cmd.get("procedure", "—")))
 
     help_aliases = [
@@ -560,10 +582,10 @@ def _render_catalog(
             "## Modules and commands",
             "",
             (
-                "When a module applies, call `load_module` with its name. If the tool isn't available, "
-                "use `bb duet load-module <name>`. Load a command's module before following its procedure. "
-                "Run module scripts with the `bb duet run` commands shown when you load the module."
-                if shared else
+                "When a module applies, run `bb duet load-module <bundle>:<module>` with its full name from the catalog. "
+                "It returns a file map. Read the entire entry file in order, in chunks if needed, before acting. "
+                "Follow it to any supporting files. Run module scripts with the listed `bb duet run` commands."
+                if in_place else
                 "Paths are relative to your working directory. Read a module when its work comes up."
             ),
             "",
@@ -595,20 +617,44 @@ def build_agent_bundle(
     stage: Path,
     *,
     workspace_modules: list[str] | None = None,
-    shared_root: Path | None = None,
 ) -> AgentBuild:
-    """Compile an `AgentSpec` and its `modules:` into `stage` without client writes."""
+    """Compile `spec` for a project folder: its modules are rendered and copied into `stage`. No client writes."""
+    modules_root = stage / "modules"
+    modules_root.mkdir(parents=True, exist_ok=True)
+    return _build(spec, repos_path, project_folders, workspace_modules, modules_root)
+
+
+def build_agent_environment(
+    spec: AgentSpec,
+    repos_path: Path | None,
+    project_folders: Mapping[str, str | Path],
+    *,
+    workspace_modules: list[str] | None = None,
+) -> AgentBuild:
+    """Compile `spec` for a BB agent environment, its modules read in place. Writes nothing.
+
+    Each module is checked where it lies and named `bundle:module`; the build
+    records its alpha path for the environment's `.duet/modules.json`.
+    """
+    return _build(spec, repos_path, project_folders, workspace_modules, None)
+
+
+def _build(
+    spec: AgentSpec,
+    repos_path: Path | None,
+    project_folders: Mapping[str, str | Path],
+    workspace_modules: list[str] | None,
+    modules_root: Path | None,
+) -> AgentBuild:
+    in_place = modules_root is None
     resolve = _make_resolver(repos_path, project_folders)
     templates = Templates(resolve)
     templates.dependencies.add(spec.prompt_ref)
-
-    modules_root = stage / "modules"
-    modules_root.mkdir(parents=True, exist_ok=True)
     compiled = _stage_module_closure(
-        [*spec.modules, *(workspace_modules or [])], resolve, templates, modules_root, shared_root=shared_root
+        [*spec.modules, *(workspace_modules or [])], resolve, templates, modules_root
     )
 
-    catalog = _render_catalog(compiled, spec.commands, shared=shared_root is not None)
+    catalog = _render_catalog(compiled, spec, in_place=in_place)
     agent_ctx = {
         **spec.raw_frontmatter,
         "name": spec.name,
@@ -621,33 +667,24 @@ def build_agent_bundle(
     prompts: dict[str, str] = {}
     for provider in PROVIDERS:
         provider_flags = {p: (p == provider) for p in PROVIDERS}
-        context = {
-            "agent": agent_ctx,
-            "duet": {
-                "catalog": catalog,
-                "provider": provider_flags,
-                "modules_root": shared_root.as_posix() if shared_root is not None else ".duet/modules",
-            },
-            "provider": provider_flags,
-        }
+        duet_ctx: dict = {"catalog": catalog, "provider": provider_flags}
+        if not in_place:
+            duet_ctx["modules_root"] = ".duet/modules"
+        context = {"agent": agent_ctx, "duet": duet_ctx, "provider": provider_flags}
         prompt = templates.render(spec.prompt_ref, context)
         # A module supplied by a project must also be discoverable by a
         # minimal agent that has no modules or catalog slot of its own.
-        if shared_root is not None and compiled and catalog not in prompt:
+        if in_place and compiled and catalog not in prompt:
             prompt = f"{prompt.rstrip()}\n\n{catalog}\n"
         prompts[provider] = prompt
 
-    staged_modules = [
-        (mod.name, mod.staged_dir, mod.banner_ref, mod.is_module)
-        for mod in compiled
-    ]
     return AgentBuild(
         spec=spec,
         prompt_ref=spec.prompt_ref,
         prompts=prompts,
-        modules=staged_modules,
+        modules=[(mod.name, mod.staged_dir, mod.banner_ref) for mod in compiled],
         dependencies=set(templates.dependencies),
-        module_keys={m.name: _module_key(m.ref) for m in compiled} if shared_root is not None else {},
+        module_sources={mod.name: mod.ref for mod in compiled} if in_place else {},
     )
 
 
@@ -659,14 +696,14 @@ def stage_standalone_skills(
     *,
     strict: bool = False,
     warnings: list[str] | None = None,
-) -> tuple[list[tuple[str, Path, str, bool]], set[str]]:
+) -> tuple[list[tuple[str, Path, str]], set[str]]:
     """Stage standalone skills (`SKILL.md` or universal `main.md` modules) with transitive `requires` closure."""
     resolve = _make_resolver(repos_path, project_folders)
     templates = Templates(resolve)
     skills_root = stage / "skills"
     skills_root.mkdir(parents=True, exist_ok=True)
 
-    staged: list[tuple[str, Path, str, bool]] = []
+    staged: list[tuple[str, Path, str]] = []
     seen_resolved: set[Path] = set()
     by_name: dict[str, tuple[str, Path]] = {}
 
@@ -732,7 +769,7 @@ def stage_standalone_skills(
         by_name[key] = (raw_ref, resolved_src)
         templates.dependencies.add(ref)
         mod = _stage_one_module(ref, src, skills_root / name, templates, for_agent_catalog=False)
-        staged.append((mod.name, mod.staged_dir, mod.banner_ref, mod.is_module))
+        staged.append((mod.name, mod.staged_dir, mod.banner_ref))
         for req_ref in mod.requires:
             visit(req_ref, from_requires=mod.banner_ref)
 
@@ -749,13 +786,23 @@ def collect_agent_dependencies(
     *,
     workspace_modules: list[str] | None = None,
 ) -> set[str]:
-    """Collect the transitive alpha-path dependency closure of `spec` without rendering.
+    """Trace a single agent and the modules its workspace adds."""
+    return collect_dependencies([spec], repos_path, project_folders, workspace_modules or [])
+
+
+def collect_dependencies(
+    specs: Iterable[AgentSpec],
+    repos_path: Path | None,
+    project_folders: Mapping[str, str | Path],
+    modules: Iterable[str],
+) -> set[str]:
+    """Trace all roots in one pass, reading shared dependencies only once.
 
     Walks Mustache partial chains (from `spec.prompt_ref` and module `main.md` templates)
     and transitive module `requires:` edges, surviving Mustache syntax or variable errors
     so bundle pre-flight always knows whether a broken agent depends on a given bundle.
     """
-    deps: set[str] = {spec.bundle_ref, spec.prompt_ref}
+    deps: set[str] = set()
     visited_templates: set[str] = set()
     visited_modules: set[str] = set()
 
@@ -823,8 +870,12 @@ def collect_agent_dependencies(
                 if isinstance(item, str) and item.strip():
                     walk_module(item.strip())
 
-    walk_template(spec.prompt_ref)
-    for mod_ref in [*spec.modules, *(workspace_modules or [])]:
+    for spec in specs:
+        deps.add(spec.bundle_ref)
+        walk_template(spec.prompt_ref)
+        for mod_ref in spec.modules:
+            walk_module(mod_ref)
+    for mod_ref in modules:
         walk_module(mod_ref)
     return deps
 
@@ -833,24 +884,39 @@ def _stage_module_closure(
     refs: list[str],
     resolve,
     templates: Templates,
-    modules_root: Path,
-    *,
-    shared_root: Path | None = None,
+    modules_root: Path | None,
 ) -> list[_CompiledModule]:
-    """Stage `refs` and the modules they require, transitively, as one agent's catalog.
+    """Check `refs` and the modules they require, transitively, as one agent's catalog.
 
-    One name from one source is staged once; one name from two sources, or a
-    reserved name, is refused, naming the module that required it.
+    With `modules_root` (a project folder) each module is staged there under
+    its own name. Without it (BB) modules are read in place and named
+    `bundle:module`. One name from one source enters once; one name from two
+    sources, or a reserved name, is refused, naming the module that required it.
     """
     used_names = dict(_RESERVED_MODULE_NAMES)
     resolved_by_key: dict[str, Path] = {}
     compiled: list[_CompiledModule] = []
+
+    bundles: dict[str, str] = {}
 
     def visit(raw_ref: str, *, required_by: str | None = None) -> None:
         ref = canonical(raw_ref)
         src = resolve(ref)
         resolved_src = src.resolve()
         name = normalize_path(src.name)
+        destination = modules_root / name if modules_root is not None else None
+        if modules_root is None:
+            parts = ref.split("/")
+            if len(parts) != 5 or parts[1] != "instructions" or parts[3] != "modules":
+                raise AgentDeployError(ref, "expected @Project/instructions/<bundle>/modules/<module>")
+            bundle = parts[2]
+            if not _AGENT_NAME_RE.fullmatch(bundle) or not _AGENT_NAME_RE.fullmatch(name):
+                raise AgentDeployError(ref, "invalid bundle or module name; use letters, numbers, underscores, dots or dashes")
+            parent = "/".join(parts[:3])
+            other = bundles.setdefault(bundle.casefold(), parent)
+            if other != parent:
+                raise AgentDeployError(ref, f"duplicate instruction bundle {bundle!r}: {other} and {parent}")
+            name = f"{bundle}:{name}"
         key = unicodedata.normalize("NFC", name).casefold()
         if key in _RESERVED_MODULE_NAMES:
             raise AgentDeployError(ref, f"destination name {name!r} conflicts with {_RESERVED_MODULE_NAMES[key]}")
@@ -863,14 +929,12 @@ def _stage_module_closure(
         used_names[key] = ref
         resolved_by_key[key] = resolved_src
         templates.dependencies.add(ref)
-        if shared_root is not None and not _AGENT_NAME_RE.fullmatch(name):
-            raise AgentDeployError(ref, f"unusable module name {name!r}")
-        mod = _stage_one_module(
-            ref, src, modules_root / name, templates, for_agent_catalog=True, shared_root=shared_root,
-        )
+        mod = _stage_one_module(ref, src, destination, templates, for_agent_catalog=True)
+        mod.name = name
+        mod.origin = f"{required_by} -> {ref}" if required_by else ref
         compiled.append(mod)
         for req_ref in mod.requires:
-            visit(req_ref, required_by=mod.banner_ref)
+            visit(req_ref, required_by=mod.origin)
 
     for ref in refs:
         visit(ref)
@@ -881,22 +945,12 @@ def check_modules(
     refs: list[str],
     repos_path: Path | None,
     project_folders: Mapping[str, str | Path],
-    stage: Path,
-    *,
-    shared_root: Path | None = None,
-) -> list[str]:
-    """Compile each module of `refs` with the modules it requires into `stage`, as an agent gets it.
+) -> None:
+    """Check each module of `refs` in place with the modules it requires, as a BB agent gets it. Writes nothing.
 
-    Each module is checked on its own: two modules of one bundle may require
-    different modules of one name, which only an agent that takes both
-    refuses. Returns the banner refs of every module compiled, for the change
-    files that version them.
+    Check each module with its own dependencies. Only modules that end up
+    in the same environment compete for command names.
     """
     resolve = _make_resolver(repos_path, project_folders)
-    banners: list[str] = []
-    for index, ref in enumerate(refs):
-        compiled = _stage_module_closure(
-            [ref], resolve, Templates(resolve), stage / str(index), shared_root=shared_root
-        )
-        banners += [mod.banner_ref for mod in compiled]
-    return list(dict.fromkeys(banners))
+    for ref in refs:
+        _stage_module_closure([ref], resolve, Templates(resolve), None)

@@ -296,11 +296,13 @@ def context_workspace_declarations(context: Context) -> tuple[list[str], dict]:
 
 
 def context_workspace_modules(context: Context) -> list[str]:
-    """Collect the effective `modules` the projects of `context` give the agents of its workspace.
+    """Keep every source. Only the compiler can detect conflicting bundle or command names."""
+    refs: dict[str, None] = {}
 
-    Inherited like `skills`, but kept apart: these join the agent's own
-    modules in its catalog, while `skills` go to the client as they are. The
-    compiler drops a module that two declarations bring from the same source
-    and refuses one name from two sources.
-    """
-    return _inherited_refs(context, "modules")
+    def collect(node: Node, inherited: dict) -> dict:
+        for ref in node.manifest.modules or []:
+            refs[ref] = None
+        return inherited
+
+    _walk_projects(context, collect)
+    return list(refs)

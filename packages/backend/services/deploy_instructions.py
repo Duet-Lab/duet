@@ -18,11 +18,11 @@ the first write; failures raise AgentDeployError.
   executable). Test suites, eval sets and dev caches (``SKILL_EXCLUDED_DIRS``)
   are not deployed. Absent key → no-op; present (even ``[]``) → manage.
 - the agent's modules: in a project folder, GeneralPurpose's own →
-  ``<folder>/.duet/modules/<name>/``, pruned to the declared set. In an agent
-  environment each module is published once per source on the machine →
-  ``@DuetData/modules/<key>/<name>/``, and ``<environment>/.duet/modules.json``
-  binds the environment's module names to their keys; modules other
-  environments use are never pruned.
+  ``<folder>/.duet/modules/<name>/``, pruned to the declared set. An agent
+  environment copies no module: ``<environment>/.duet/modules.json`` binds
+  each ``bundle:module`` of its catalog to the module's alpha path, and the
+  bridge reads the module in place on the machine of execution. Copies left
+  by earlier deploys are not touched.
 - the agent's prompt, one source for three clients. A replacing agent
   (``keep_coding_instructions: false``): ``.claude/agents/<name>.md`` +
   ``agent`` in ``.claude/settings.json`` (Claude Code);
@@ -39,9 +39,6 @@ the first write; failures raise AgentDeployError.
   Codex (``[mcp_servers.*]`` in ``.codex/config.toml``) and Antigravity
   (``.agents/mcp_config.json``), together with the agent's own. Absent key and
   no agent servers → no-op; present (even ``{}``) → exactly the declared set.
-
-The change files are read and checked before anything else; the banner of a
-prompt or a skill names the last one that affects it (`changeset.py`).
 
 Nothing is written, replaced, moved or deleted through a symlink inside the
 folder: a symlink found on such a path is left as it is and reported in
@@ -60,7 +57,6 @@ import re
 import shutil
 import stat
 import tempfile
-import threading
 import unicodedata
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
@@ -75,10 +71,16 @@ except ModuleNotFoundError:  # Python 3.10 (Host supports 3.10+): same parser, p
 
 from fileio import replace_over_read_only, rmtree_read_only, unlink_read_only
 
-from .agent_build import AgentBuild, AgentSpec, build_agent_bundle, find_agent, stage_standalone_skills
+from .agent_build import (
+    AgentBuild,
+    AgentSpec,
+    build_agent_bundle,
+    build_agent_environment,
+    find_agent,
+    stage_standalone_skills,
+)
 from .agent_templates import AgentDeployError, AgentInstallError, frontmatter
-from .at_paths import parse_at_path, resolve_at_path
-from .changeset import Versions, read_bundle_versions, read_versions
+from .at_paths import resolve_at_path
 from .manifest import Manifest
 from .skill_files import SKILL_EXCLUDED_DIRS
 
@@ -161,34 +163,6 @@ class _SymlinkGuard:
         return True
 
 
-def _merge_ref_versions(
-    ref: str,
-    repos_path: Path | None,
-    project_folders: dict[str, str],
-    versions: Versions,
-    seen_roots: set[Path],
-) -> None:
-    """Merge project and bundle changesets for `@<Project>/instructions/<bundle>/...` sources."""
-    try:
-        parsed = parse_at_path(ref)
-    except Exception:
-        return
-    base = resolve_at_path(f"@{parsed.head}", repos_path, project_folders)
-    if base is None or not base.is_dir() or (repos_path and base.parent == repos_path):
-        return
-    proj_cs = base / "instructions" / "changeset"
-    if proj_cs not in seen_roots:
-        seen_roots.add(proj_cs)
-        versions.merge(read_versions(base, parsed.head))
-    parts = [p for p in parsed.rest.split("/") if p]
-    if len(parts) >= 2 and parts[0] == "instructions" and parts[1] != "changeset":
-        bundle_dir = base / "instructions" / parts[1]
-        bundle_cs = bundle_dir / "changeset"
-        if bundle_cs not in seen_roots and bundle_dir.is_dir():
-            seen_roots.add(bundle_cs)
-            versions.merge(read_bundle_versions(bundle_dir, f"@{parsed.head}/instructions/{parts[1]}"))
-
-
 # The agent of every project folder. It must be additive: the folder keeps the
 # client's own coding instructions.
 PROJECT_FOLDER_AGENT = "GeneralPurpose"
@@ -209,7 +183,7 @@ def deploy_instructions(
 
     Returns ``{mode, notes, deployed, warnings, errors}`` on success.
     ``errors`` lists the symlinks the deploy refused to follow. A missing or
-    non-additive `GeneralPurpose`, an invalid change file, or a broken
+    non-additive `GeneralPurpose` or a broken
     agent/module build raises AgentDeployError before anything is written.
     """
     if target is not None:
@@ -240,15 +214,6 @@ def _install_project(
     The manifest's `modules` are not installed here: they belong to the agents
     of the project's ticket workspaces.
     """
-    seen_cs: set[Path] = {project_folder / "instructions" / "changeset"}
-    versions = read_versions(project_folder, manifest.name)
-    for skill_ref in manifest.skills or []:
-        _merge_ref_versions(skill_ref, repos_path, project_folders, versions, seen_cs)
-    if spec is not None:
-        _merge_ref_versions(spec.prompt_ref, repos_path, project_folders, versions, seen_cs)
-        for mod_ref in spec.modules:
-            _merge_ref_versions(mod_ref, repos_path, project_folders, versions, seen_cs)
-
     warnings: list[str] = []
     errors: list[str] = []
     guard = _SymlinkGuard(project_folder, errors)
@@ -257,21 +222,19 @@ def _install_project(
     if spec is not None:
         with tempfile.TemporaryDirectory(prefix="duet-project-agent-") as tmp:
             build = build_agent_bundle(spec, repos_path, project_folders, Path(tmp))
-            for _, _, banner_ref, _ in build.modules:
-                _merge_ref_versions(banner_ref, repos_path, project_folders, versions, seen_cs)
             prompt = _prompt_from_agent_build(build, None)
             deployed.update(_deploy_skills(
-                project_folder, manifest.skills, repos_path, project_folders, warnings, guard, versions
+                project_folder, manifest.skills, repos_path, project_folders, warnings, guard
             ))
-            deployed.update(_install_modules(project_folder, build.modules, guard, versions))
+            deployed.update(_install_modules(project_folder, build.modules, guard))
             deployed.update(_install_prompt(
-                project_folder, prompt, warnings, guard, versions, project_name=manifest.name
+                project_folder, prompt, warnings, guard, project_name=manifest.name
             ))
     else:
         deployed.update(_deploy_skills(
-            project_folder, manifest.skills, repos_path, project_folders, warnings, guard, versions
+            project_folder, manifest.skills, repos_path, project_folders, warnings, guard
         ))
-        deployed.update(_withdraw_modules(project_folder, guard, versions))
+        deployed.update(_withdraw_modules(project_folder, guard))
         deployed.update(_withdraw_prompt(project_folder, warnings, guard))
 
     merged_mcp: dict | None = None
@@ -334,7 +297,6 @@ def deploy_agent_environment(
     repos_path: Path | None,
     project_folders: dict[str, str],
     *,
-    shared_root: Path,
     section: str | None = None,
     workspace_modules: list[str] | None = None,
     workspace_skills: list[str] | None = None,
@@ -342,27 +304,13 @@ def deploy_agent_environment(
 ) -> dict:
     """Compile `spec` and install it into an isolated agent environment (`@DuetData/agents/<Agent>` or `@DuetData/workspaces/bb/...`)."""
     ref = spec.prompt_ref
-    seen_cs: set[Path] = set()
-    versions = Versions()
-    _merge_ref_versions(spec.prompt_ref, repos_path, project_folders, versions, seen_cs)
-    for skill_ref in workspace_skills or []:
-        _merge_ref_versions(skill_ref, repos_path, project_folders, versions, seen_cs)
 
     try:
         with tempfile.TemporaryDirectory(prefix="duet-agent-") as tmp:
             tmp_path = Path(tmp)
-            build = build_agent_bundle(
-                spec, repos_path, project_folders, tmp_path / "agent",
-                shared_root=shared_root, workspace_modules=workspace_modules,
+            build = build_agent_environment(
+                spec, repos_path, project_folders, workspace_modules=workspace_modules,
             )
-            # A shared module's version belongs to its source, never to the
-            # agent or project that happened to deploy that module last.
-            source_versions: dict[str, Versions] = {}
-            for name, _, banner_ref, _ in build.modules:
-                key = build.module_keys[name]
-                if key not in source_versions:
-                    source_versions[key] = Versions()
-                    _merge_ref_versions(banner_ref, repos_path, project_folders, source_versions[key], set())
             prompt = _prompt_from_agent_build(build, section)
             warnings: list[str] = []
             staged_skills, _ = stage_standalone_skills(
@@ -373,8 +321,6 @@ def deploy_agent_environment(
                 strict=False,
                 warnings=warnings,
             )
-            for _, _, banner_ref, _ in staged_skills:
-                _merge_ref_versions(banner_ref, repos_path, project_folders, versions, seen_cs)
             merged_mcp = {**(workspace_mcp_servers or {}), **(spec.mcp_servers or {})}
             servers = _valid_servers(merged_mcp, warnings)
             try:
@@ -382,9 +328,9 @@ def deploy_agent_environment(
                 target.mkdir(parents=True, exist_ok=True)
                 failures = _InstallFailures(ref)
                 guard = _SymlinkGuard(target, failures, strict=True)
-                deployed = _publish_modules(target, shared_root, build, guard, source_versions)
-                deployed.update(_install_skills(target, staged_skills, guard, versions, staged=True))
-                deployed.update(_install_prompt(target, prompt, failures, guard, versions))
+                deployed = _write_module_index(target, build, guard)
+                deployed.update(_install_skills(target, staged_skills, guard, staged=True))
+                deployed.update(_install_prompt(target, prompt, failures, guard))
                 deployed.update(_install_mcp_servers(target, servers, failures, guard))
             except AgentInstallError:
                 raise
@@ -426,7 +372,6 @@ def _deploy_skills(
     workspace_folders: dict[str, str],
     warnings: list[str],
     guard: _SymlinkGuard,
-    versions: Versions,
 ) -> dict:
     # Absent key → don't manage the skills dirs at all.
     if skills is None:
@@ -442,9 +387,9 @@ def _deploy_skills(
             staged, _ = stage_standalone_skills(
                 skills, Path(tmp), repos_path, workspace_folders, strict=False, warnings=warnings
             )
-            return _install_skills(workspace_folder, staged, guard, versions, staged=True)
+            return _install_skills(workspace_folder, staged, guard, staged=True)
 
-    to_deploy: list[tuple[str, Path, str, bool]] = []
+    to_deploy: list[tuple[str, Path, str]] = []
     seen: dict[str, tuple[str, Path]] = {}
     for entry in skills:
         src = resolve_at_path(entry, repos_path, workspace_folders)
@@ -475,25 +420,16 @@ def _deploy_skills(
             )
             continue
         seen[key] = (entry, resolved)
-        to_deploy.append((name, src, entry, False))
+        to_deploy.append((name, src, entry))
 
-    return _install_skills(workspace_folder, to_deploy, guard, versions)
-
-
-# BB agents in different tabs can publish the same module concurrently. Never
-# prune another consumer's files just because this thread doesn't need them.
-_module_publication = threading.Lock()
+    return _install_skills(workspace_folder, to_deploy, guard)
 
 
-def _publish_modules(
-    target: Path, root: Path, build: AgentBuild, guard: _SymlinkGuard, source_versions: dict[str, Versions],
-) -> dict:
-    """Publish each module once per source on this machine and bind local names.
+def _write_module_index(target: Path, build: AgentBuild, guard: _SymlinkGuard) -> dict:
+    """Bind each `bundle:module` of the environment's catalog to its source alpha path.
 
-    The index holds only the current environment's dependency closure. No
-    user-supplied absolute paths are passed from an environment to the bridge.
-    Old .duet/modules trees belong to prompts already in running sessions:
-    don't overwrite them or break existing sessions by pruning them.
+    The index holds only the current environment's dependency closure. Old
+    module copies belong to prompts already in running sessions and stay.
     """
     index = target / DUET_DIR / "modules.json"
     guard.blocked(index)  # the isolated environment guard raises on any link
@@ -506,47 +442,38 @@ def _publish_modules(
             previous.update(data["modules"])
     except (FileNotFoundError, ValueError):
         pass
-    payload = json.dumps({"modules": build.module_keys}, ensure_ascii=False, sort_keys=True, indent=2)
-    shared_guard = _SymlinkGuard(root.parent, guard.errors, strict=True)
-    with _module_publication:
-        for name, src, ref, _ in build.modules:
-            key = build.module_keys[name]
-            dest = root / key / name
-            shared_guard.blocked(dest)
-            versions = source_versions[key]
-            banner = _banner(ref, versions.module(name) or versions.skill(name))
-            _mirror_tree_bytes(src, dest, banner, shared_guard, staged=True)
-        index.parent.mkdir(parents=True, exist_ok=True)
-        _write_if_changed(index, (payload + "\n").encode("utf-8"), mode=0o444)
+    payload = json.dumps({"modules": build.module_sources}, ensure_ascii=False, sort_keys=True, indent=2)
+    index.parent.mkdir(parents=True, exist_ok=True)
+    _write_if_changed(index, (payload + "\n").encode("utf-8"), mode=0o444)
     return {
-        "modules_deployed": list(build.module_keys),
-        "modules_pruned": sorted(previous - build.module_keys.keys()),
+        "modules_deployed": list(build.module_sources),
+        "modules_pruned": sorted(previous - build.module_sources.keys()),
     }
 
 
-def _install_modules(target_folder: Path, modules, guard: _SymlinkGuard, versions: Versions) -> dict:
+def _install_modules(target_folder: Path, modules, guard: _SymlinkGuard) -> dict:
     deployed, pruned = _deploy_and_prune_skills(
-        target_folder / DUET_DIR / MODULES_SUBDIR, modules, guard, versions, staged=True
+        target_folder / DUET_DIR / MODULES_SUBDIR, modules, guard, staged=True
     )
     return {"modules_deployed": deployed, "modules_pruned": pruned}
 
 
-def _withdraw_modules(target_folder: Path, guard: _SymlinkGuard, versions: Versions) -> dict:
+def _withdraw_modules(target_folder: Path, guard: _SymlinkGuard) -> dict:
     modules_root = target_folder / DUET_DIR / MODULES_SUBDIR
     if not modules_root.exists() and not modules_root.is_symlink():
         return {"modules_deployed": [], "modules_pruned": []}
-    deployed, pruned = _deploy_and_prune_skills(modules_root, [], guard, versions, staged=True)
+    deployed, pruned = _deploy_and_prune_skills(modules_root, [], guard, staged=True)
     return {"modules_deployed": deployed, "modules_pruned": pruned}
 
 
-def _install_skills(workspace_folder, to_deploy, guard, versions, *, staged=False):
+def _install_skills(workspace_folder, to_deploy, guard, *, staged=False):
     # Two client targets for the same declared set: `.claude/skills/` (Claude
     # Code) and `.agents/skills/` (cross-client convention).
     deployed, pruned = _deploy_and_prune_skills(
-        workspace_folder / CLAUDE_DIR / SKILLS_SUBDIR, to_deploy, guard, versions, staged=staged
+        workspace_folder / CLAUDE_DIR / SKILLS_SUBDIR, to_deploy, guard, staged=staged
     )
     agents_deployed, agents_pruned = _deploy_and_prune_skills(
-        workspace_folder / AGENTS_DIR / SKILLS_SUBDIR, to_deploy, guard, versions, staged=staged
+        workspace_folder / AGENTS_DIR / SKILLS_SUBDIR, to_deploy, guard, staged=staged
     )
 
     return {
@@ -573,9 +500,8 @@ def _named_entry(path: Path, name: str | None) -> bool:
 
 def _deploy_and_prune_skills(
     target_root: Path,
-    to_deploy: list[tuple[str, Path, str]] | list[tuple[str, Path, str, bool]],
+    to_deploy: list[tuple[str, Path, str]],
     guard: _SymlinkGuard,
-    versions: Versions,
     *,
     staged=False,
 ) -> tuple[list[str], list[str]]:
@@ -594,25 +520,18 @@ def _deploy_and_prune_skills(
     if guard.blocked(target_root):
         return [], []
 
-    normalized: list[tuple[str, Path, str, bool]] = [
-        (item[0], item[1], item[2], bool(item[3]) if len(item) > 3 else False)
-        for item in to_deploy
-    ]
-
     deployed: list[str] = []
-    if normalized:
+    if to_deploy:
         target_root.mkdir(parents=True, exist_ok=True)
-        for name, src, ref, is_mod in normalized:
+        for name, src, ref in to_deploy:
             if guard.blocked(target_root / name):
                 continue
-            ver = (versions.module(name) or versions.skill(name)) if is_mod else versions.skill(name)
-            banner = _banner(ref, ver)
-            _mirror_tree_bytes(src, target_root / name, banner, guard, staged=staged)
+            _mirror_tree_bytes(src, target_root / name, _banner(ref), guard, staged=staged)
             deployed.append(name)
 
     pruned: list[str] = []
     if target_root.is_dir():
-        keep = {name for name, _, _, _ in normalized}
+        keep = {name for name, _, _ in to_deploy}
         for child in sorted(target_root.iterdir()):
             if _named_entry(child, PRUNED_DIR):
                 continue
@@ -1189,7 +1108,6 @@ def _install_prompt(
     prompt: _Prompt,
     warnings: list[str],
     guard: _SymlinkGuard,
-    versions: Versions,
     *,
     project_name: str | None = None,
 ) -> dict:
@@ -1200,7 +1118,7 @@ def _install_prompt(
     state = _read_prompt_state(workspace_folder, guard)
     if state is None:
         return {"system_prompt_written": written, "system_prompt_withdrawn": withdrawn}
-    banner = _banner(prompt.ref, versions.agent(prompt.name))
+    banner = _banner(prompt.ref)
     replacing = not prompt.keep_coding_instructions
     claude_state = _capture_pre_duet_claude_state(workspace_folder, state, guard, replacing=replacing)
     codex_state = _capture_pre_duet_codex_state(workspace_folder, state, guard, replacing=replacing)
@@ -1488,9 +1406,8 @@ def _str_field(meta: dict, key: str) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
-def _banner(ref: str, version: str | None) -> str:
-    changeset = f"; changeset: {version}" if version else ""
-    return f"<!-- {GENERATED_BANNER} from {ref} — edit the source, not this file{changeset} -->"
+def _banner(ref: str) -> str:
+    return f"<!-- {GENERATED_BANNER} from {ref} — edit the source, not this file -->"
 
 
 def _claude_disallowed_tools(meta: dict) -> tuple[str, str | list[str], bool] | None:

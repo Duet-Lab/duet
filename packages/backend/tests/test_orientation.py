@@ -1040,9 +1040,9 @@ class TestWorkspaceModules:
         _ticket(biz / "Lab", "work", "LAB001_Task", 'additional-projects: ["@Side"]\n')
         context = OrientationService(db)._build_ticket_context("LAB001")
 
-        # A descendant overrides an ancestor's module of the same name, in any case;
-        # an additional project brings its own; a project outside the tree brings nothing.
+        # Different bundles keep their modules even if the local names match.
         assert context_workspace_modules(context) == [
+            f"{lib}/helpers", f"{lib}/plan",
             "@Biz/instructions/biz/modules/Helpers",
             "@Lab/instructions/lab/modules/notes",
             "@Side/instructions/side/modules/plan",
@@ -1050,7 +1050,7 @@ class TestWorkspaceModules:
         ]
         assert context_workspace_declarations(context)[0] == ["@Meta/_src/tool"]
 
-    def test_siblings_keep_one_name_from_two_sources_for_the_compiler_to_refuse(
+    def test_siblings_keep_both_bundles_and_deduplicate_the_same_source(
         self, tmp_path, db, monkeypatch
     ) -> None:
         builder, service, lab = _lab(tmp_path, db, monkeypatch, ticket_code="LAB")

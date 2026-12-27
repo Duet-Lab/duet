@@ -125,21 +125,19 @@ class TestEntries:
         content = result[0] if isinstance(result, tuple) else result
         assert json.loads(content[0].text) == http
 
-    async def test_bad_change_file_is_an_error_in_both(self, lab: dict, client: AsyncClient) -> None:
+    async def test_a_leftover_change_file_plays_no_part_in_either(self, lab: dict, client: AsyncClient) -> None:
         init_services(lab["service"], EntitiesService(lab["service"].db), time.time())
         bad = lab["proj"] / "instructions/changeset/2026/11/30/1738_Bad.md"
         bad.parent.mkdir(parents=True)
         bad.write_text("---\ntimezone: America/Vancouver\n---\n", encoding="utf-8")
-        text = "Error: @Proj/instructions/changeset/2026/11/30/1738_Bad.md: 'affects' must be"
 
         response = await client.post("/deploy-instructions", json={"target": "@Proj"})
-        assert response.status_code == 422
-        assert response.json()["error"].startswith(text)
-
+        assert response.status_code == 200, response.json()
         result = await mcp.call_tool("deploy_instructions", {"target": "@Proj"})
-        assert result.isError
-        assert result.content[0].text.startswith(text)
-        assert not (lab["proj"] / ".claude").exists()
+        content = result[0] if isinstance(result, tuple) else result
+        assert json.loads(content[0].text)["status"] == "ok"
+        style = (lab["proj"] / GP_STYLE).read_text(encoding="utf-8")
+        assert "changeset" not in style and "edit the source, not this file -->" in style
 
     async def test_deploys_take_turns_and_the_server_keeps_answering(
         self, lab: dict, client: AsyncClient, monkeypatch: pytest.MonkeyPatch
@@ -492,7 +490,7 @@ class TestTabs:
         assert base_aa.read_text(encoding="utf-8").strip().endswith("v1")
         assert base_zz.read_text(encoding="utf-8").strip().endswith("v1")
 
-    async def test_bundle_deploy_is_atomic_on_transitive_partial_and_dependent_changeset_errors(
+    async def test_bundle_deploy_is_atomic_on_transitive_partial_errors(
         self, agent, lab, client
     ):
         from tests.test_agent_deploy import put
@@ -525,20 +523,12 @@ class TestTabs:
         # AA stayed on v1 because Indirect (which transitively includes TXT-core.md via TXT-call.md) failed pre-flight!
         assert "AA-v1 core-v1" in base_aa.read_text(encoding="utf-8")
 
-        # 2. Fix TXT-core.md, but add an invalid changeset to consumer_bundle (`Indirect`'s bundle).
+        # 2. Fix TXT-core.md -> both AA and Indirect advance to v2. A leftover change file
+        # in `Indirect`'s bundle, invalid as it is, plays no part.
         put(shared_bundle / "parts/TXT-core.md", "core-v2\n")
         put(
             consumer_bundle / "changeset/2026/11/30/1738_Bad.md",
             "---\ntimezone: NOT_A_TZ\naffects:\n  - agents/Indirect\n---\nBroken.\n",
-        )
-        r_broken_cs = await client.post("/deploy-instructions", json={"target": "@Root/instructions/shared"})
-        assert r_broken_cs.status_code == 422
-        assert "AA-v1 core-v1" in base_aa.read_text(encoding="utf-8")
-
-        # 3. Repair the changeset -> both AA and Indirect advance atomically to v2.
-        put(
-            consumer_bundle / "changeset/2026/11/30/1738_Bad.md",
-            "---\ntimezone: America/Vancouver\naffects:\n  - agents/Indirect\n---\nFixed.\n",
         )
         r_ok = await client.post("/deploy-instructions", json={"target": "@Root/instructions/shared"})
         assert r_ok.status_code == 200
@@ -617,13 +607,6 @@ def _module(project: Path, bundle: str, name: str, body: str, extra: str = "") -
     return f"@{project.name}/instructions/{bundle}/modules/{name}"
 
 
-def _shared(service: OrientationService, ref: str) -> Path:
-    """Where a BB environment's module of alpha path `ref` is shared on this machine."""
-    from services.agent_build import _module_key
-
-    return service.shared_modules_root / _module_key(ref) / ref.rsplit("/", 1)[1] / "SKILL.md"
-
-
 def _index(env: Path) -> dict:
     return json.loads((env / ".duet/modules.json").read_text(encoding="utf-8"))["modules"]
 
@@ -689,7 +672,8 @@ class TestWorkspaceModules:
         (workspaces_bb / "OTH/OTH001/Proj").mkdir()
         put(workspaces_bb / "tabs.yaml", "pinned: [PRJ001, OTH001]\n")
         agent_file = lab["proj"] / "instructions/domain/agents/Proj.md"
-        notes = _module(lab["proj"], "domain", "notes", "Own notes.")
+        notes = _module(lab["proj"], "domain", "notes", "Own notes.",
+                        'commands: [{call: "!notes", summary: "Read notes."}]\n')
         put(agent_file, f'---\nname: Proj\nicon: 🛠️\ndescription: Proj\nmodules:\n  - "{notes}"\n---\nProj v1\n')
         init_services(service, EntitiesService(service.db), time.time())
         return service, workspaces_bb / "PRJ/PRJ001/Proj", workspaces_bb / "OTH/OTH001/Proj", notes
@@ -709,62 +693,62 @@ class TestWorkspaceModules:
 
         response = await client.post("/deploy-instructions", json={"agent": "Proj", "ticket": "PRJ001"})
         assert response.status_code == 200, response.json()
-        # `@Proj` overrides the meta project's `helpers`; `@Other` comes in as an additional project.
-        expected = {"notes": notes, "helpers": helpers, "plan": plan, "review": review}
-        assert set(_index(prj)) == set(expected)
-        for name, ref in expected.items():
-            assert _shared(service, ref).is_file(), name
-        assert "Proj helpers." in _shared(service, helpers).read_text(encoding="utf-8")
+        # Both helpers survive inheritance and the additional project's review joins them.
+        expected = {"domain:notes": notes, "domain:helpers": helpers, "lib:helpers": root_helpers,
+                    "lib:plan": plan, "side:review": review}
+        # Each module is read in place: the index names its source.
+        assert _index(prj) == expected
         prompt = (prj / ".claude/agents/Proj.md").read_text(encoding="utf-8")
         assert all(f"`{name}`" in prompt for name in expected)
-        # Modules are not skills, and a tab keeps no local copy.
+        # Modules are not skills, and no copy of them is made.
         assert not (prj / ".claude/skills/plan").exists() and not (prj / ".agents/skills/plan").exists()
         assert not (prj / ".duet/modules").exists()
         assert (prj / ".claude/skills/rootskill/SKILL.md").is_file()
 
         # Another tree gives only its own: `@Other` and the meta project.
         assert (await client.post("/deploy-instructions", json={"agent": "Proj", "ticket": "OTH001"})).status_code == 200
-        assert set(_index(oth)) == {"notes", "helpers", "plan", "review"}
-        assert _index(oth)["helpers"] == _index(oth)["plan"] != _index(prj)["helpers"]
+        assert _index(oth) == {"domain:notes": notes, "lib:helpers": root_helpers, "lib:plan": plan,
+                               "side:review": review}
         # The base folder serves no workspace.
         base = service.agents_root / "Proj"
-        assert set(_index(base)) == {"notes"}
+        assert _index(base) == {"domain:notes": notes}
 
-    async def test_one_name_from_two_sources_is_refused_and_one_source_installs_once(self, lab, tabs, client):
+    async def test_two_bundles_can_share_a_leaf_and_one_source_installs_once(self, lab, tabs, client):
         service, prj, _, notes = tabs
         body = {"agent": "Proj", "ticket": "PRJ001"}
         _set_manifest(lab["root"], modules=[notes])
         assert (await client.post("/deploy-instructions", json=body)).status_code == 200
-        assert _index(prj) == {"notes": _index(service.agents_root / "Proj")["notes"]}
-        before = _files(prj)
+        assert _index(prj) == {"domain:notes": notes} == _index(service.agents_root / "Proj")
 
         _set_manifest(lab["root"], modules=[_module(lab["root"], "lib", "notes", "Other notes.")])
         response = await client.post("/deploy-instructions", json=body)
-        assert response.status_code == 422 and "notes" in response.json()["error"]
-        assert _files(prj) == before
+        assert response.status_code == 200
+        assert set(_index(prj)) == {"domain:notes", "lib:notes"}
 
     async def test_an_agent_deploy_checks_every_tab_before_writing_any_folder(self, lab, tabs, client):
         service, prj, oth, _ = tabs
         for number in ("PRJ001", "OTH001"):
             assert (await client.post("/deploy-instructions", json={"agent": "Proj", "ticket": number})).status_code == 200
         base = service.agents_root / "Proj"
-        before = _files(base, prj, oth, service.shared_modules_root)
+        before = _files(base, prj, oth)
 
-        _set_manifest(lab["other"], modules=[_module(lab["root"], "lib", "notes", "Clashing notes.")])
+        _set_manifest(lab["other"], modules=[_module(lab["root"], "lib", "notes", "Clashing notes.",
+                                                 'commands: [{call: "!notes", summary: "Other notes."}]\n')])
         response = await client.post("/deploy-instructions", json={"agent": "Proj"})
         assert response.status_code == 422 and "notes" in response.json()["error"]
-        assert _files(base, prj, oth, service.shared_modules_root) == before
+        assert _files(base, prj, oth) == before
 
     async def test_a_project_deploy_checks_its_tabs_before_writing_the_folder(self, lab, tabs, client):
         service, prj, oth, _ = tabs
         for number in ("PRJ001", "OTH001"):
             assert (await client.post("/deploy-instructions", json={"agent": "Proj", "ticket": number})).status_code == 200
-        before = _files(prj, oth, lab["proj"] / ".claude", service.shared_modules_root)
+        before = _files(prj, oth, lab["proj"] / ".claude")
 
-        _set_manifest(lab["proj"], modules=[_module(lab["root"], "lib", "notes", "Clashing notes.")])
+        _set_manifest(lab["proj"], modules=[_module(lab["root"], "lib", "notes", "Clashing notes.",
+                                                 'commands: [{call: "!notes", summary: "Other notes."}]\n')])
         response = await client.post("/deploy-instructions", json={"target": "@Proj"})
         assert response.status_code == 422 and "notes" in response.json()["error"]
-        assert _files(prj, oth, lab["proj"] / ".claude", service.shared_modules_root) == before
+        assert _files(prj, oth, lab["proj"] / ".claude") == before
         assert not (lab["proj"] / GP_STYLE).exists()
 
         plan = _module(lab["root"], "lib", "plan", "Root plan.")
@@ -773,7 +757,7 @@ class TestWorkspaceModules:
         assert (lab["proj"] / GP_STYLE).is_file()
         # The folder runs GeneralPurpose; the project's modules are for its tickets' tabs.
         assert not (lab["proj"] / ".duet/modules/plan").exists()
-        assert set(_index(prj)) == {"notes", "plan"} and set(_index(oth)) == {"notes"}
+        assert set(_index(prj)) == {"domain:notes", "lib:plan"} and set(_index(oth)) == {"domain:notes"}
 
     async def test_a_bundle_deploy_reaches_tabs_through_project_modules_and_checks_them_first(self, lab, tabs, client):
         from tests.test_agent_deploy import put
@@ -794,47 +778,49 @@ class TestWorkspaceModules:
         response = await client.post("/deploy-instructions", json={"target": "@Root/instructions/lib"})
         assert response.status_code == 200
         assert response.json()["deployed"] == {"agents_deployed": ["AA"], "projects_deployed": []}
-        assert "P2" in _shared(service, plan).read_text(encoding="utf-8")
+        assert _index(prj)["lib:plan"] == plan
         assert base_prompt.stat().st_mtime_ns == base_mtime and _files(oth) == oth_files
 
-        # The new `plan` requires a `notes` that clashes with the agent's own only in the tab:
+        # The new `plan` requires a `!notes` command that clashes with the agent's own only in the tab:
         # the deploy stops before AA, the base agent or the tab change.
-        _module(lab["root"], "lib", "notes", "Lib notes.")
+        _module(lab["root"], "lib", "notes", "Lib notes.", 'commands: [{call: "!notes", summary: "Notes."}]\n')
         _module(lab["root"], "lib", "plan", "P3", 'requires:\n  - "@Root/instructions/lib/modules/notes"\n')
         put(aa, "---\nname: AA\ndescription: AA\n---\nAA v2\n")
-        before = _files(prj, service.agents_root, service.shared_modules_root)
+        before = _files(prj, service.agents_root)
         response = await client.post("/deploy-instructions", json={"target": "@Root/instructions/lib"})
         assert response.status_code == 422 and "notes" in response.json()["error"]
-        assert _files(prj, service.agents_root, service.shared_modules_root) == before
+        assert _files(prj, service.agents_root) == before
 
 
 @pytest.mark.asyncio
 async def test_bundle_deploy_compiles_every_module_even_one_nobody_uses(lab, client):
-    """Each module of the bundle is compiled once as an agent module; a broken one stops the deploy before any write."""
+    """Each module of the bundle is checked once as an agent module; a broken one stops the deploy before any write."""
     from tests.test_agent_deploy import put
 
     service = lab["service"]
     init_services(service, EntitiesService(service.db), time.time())
     aa = lab["root"] / "instructions/lib/agents/AA.md"
     put(aa, "---\nname: AA\ndescription: AA\n---\nAA v1\n")
-    _module(lab["root"], "lib", "spare", "Lives in {{{duet.module_dir}}}.",
+    _module(lab["root"], "lib", "spare", "Spare.",
             'requires:\n  - "@Root/instructions/lib/modules/needed"\n')
     _module(lab["root"], "lib", "needed", "Needed.")
-    # Two modules may require different modules of one name: only an agent taking both refuses them.
+    # Two bundles may supply the same module leaf.
     _module(lab["proj"], "domain", "needed", "Another needed.")
     _module(lab["root"], "lib", "other", "Other.", 'requires:\n  - "@Proj/instructions/domain/modules/needed"\n')
     assert (await client.post("/deploy-instructions", json={"target": "@Root/instructions/lib"})).status_code == 200
-    before = _files(service.agents_root, service.shared_modules_root)
+    before = _files(service.agents_root)
 
     put(aa, "---\nname: AA\ndescription: AA\n---\nAA v2\n")
-    _module(lab["root"], "lib", "spare", "{{#open}} never closed",
-            'requires:\n  - "@Root/instructions/lib/modules/needed"\n')
-    response = await client.post("/deploy-instructions", json={"target": "@Root/instructions/lib"})
-    assert response.status_code == 422 and "spare" in response.json()["error"]
+    # BB reads a module as written, so a template it would need rendered is an error.
+    for body in ("Lives in {{{duet.module_dir}}}.", "{{#open}} never closed"):
+        _module(lab["root"], "lib", "spare", body, 'requires:\n  - "@Root/instructions/lib/modules/needed"\n')
+        response = await client.post("/deploy-instructions", json={"target": "@Root/instructions/lib"})
+        assert response.status_code == 422
+        assert "spare/main.md" in response.json()["error"] and "renders no templates" in response.json()["error"]
     _module(lab["root"], "lib", "spare", "Fine.", 'requires:\n  - "@Root/instructions/lib/modules/missing"\n')
     response = await client.post("/deploy-instructions", json={"target": "@Root/instructions/lib"})
     assert response.status_code == 422 and "missing" in response.json()["error"]
-    assert _files(service.agents_root, service.shared_modules_root) == before
+    assert _files(service.agents_root) == before
     # Nothing is installed for a module no agent uses.
     assert not (service.agents_root / "AA/.duet/modules").exists()
 
