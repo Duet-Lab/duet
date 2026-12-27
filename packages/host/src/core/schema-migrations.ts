@@ -131,7 +131,7 @@ export const MACHINE_SCHEMA: SchemaSpec = {
  *   migration moves a single `git_url` into `git_repos: { [name]: git_url }` and drops the
  *   `git_url` field.
  * - v4: { version: 4, ... } — drops `workspace_config` (workspace assembly is now always
- *   workspace-first, the option is gone). Optional fields `skills` / `system_prompt` are
+ *   workspace-first, the option is gone). Optional fields `skills` / `modules` are
  *   additive (no migration needed — absent is valid). Backend reads only v4.
  *
  * Since DUE063 a manifest no longer carries `name` / `icon` / `ticket_code`: they live in the
@@ -195,7 +195,7 @@ export const MANIFEST_SCHEMA: SchemaSpec = {
     3: (data) => {
       // v3 → v4: drop `workspace_config` (the primary_folder option is removed;
       // workspace assembly is now always workspace-first). All other keys —
-      // including the additive `skills` / `system_prompt` — pass through untouched.
+      // including the additive `skills` / `modules` — pass through untouched.
       const next: Record<string, unknown> = { ...data, version: 4 }
       delete next.workspace_config
       return next

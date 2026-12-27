@@ -815,14 +815,19 @@ def project_tree() -> list[dict]:
 
 @mcp.tool()
 async def deploy_instructions(target: str) -> dict:
-    """Deploy a project's `context.json`, an instruction bundle, or an agent.
+    """Deploy a project folder, an instruction bundle, or an agent.
 
     Call it only when the user or your session's instructions allow it: a deploy replaces
     the instruction files that sessions read.
 
     Args:
-        target: A project folder (`@DuetLab` or absolute path), an instruction bundle
-            (`@Nexus/instructions/duet-core`), or an agent name (`Genesis`).
+        target: A project folder (`@DuetLab` or absolute path): `GeneralPurpose` with its
+            modules, and the project's `skills` and `mcp_servers`. An instruction bundle
+            (`@Nexus/instructions/duet-core`): the agents built from it and their BB folders,
+            BB tabs whose projects give an agent a skill or module from it, and the project
+            folders Duet already deployed into whose `skills` use it; other project folders
+            take a new `GeneralPurpose` when a VS Code window next opens on them. An agent name
+            (`Genesis`): its base folder and its folders in active BB tabs.
 
     Returns `{status: "ok", deployed, warnings, errors, mode, notes}`. An agent or bundle
     builds in staging before client writes; a failed build, a partial installation, or an

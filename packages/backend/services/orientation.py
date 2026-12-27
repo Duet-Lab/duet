@@ -54,6 +54,7 @@ from paths import is_path_inside
 from services.agent_build import (
     AgentSpec,
     build_agent_bundle,
+    check_modules,
     collect_agent_dependencies,
     discover_agents,
     find_agent,
@@ -80,13 +81,18 @@ from services.focus import (
     _tree,
     build_context,
     context_workspace_declarations,
+    context_workspace_modules,
     focus_folders,
     render_context,
 )
 from services.tickets.views import find_for_orientation, ticket_orientation
 from services.agent_templates import AgentDeployError, AgentInstallError
 from services.deploy_instructions import (
+    AGY_AGENTS_DIR,
+    CLAUDE_OUTPUT_STYLES_DIR,
+    PROJECT_FOLDER_AGENT,
     _SymlinkGuard,
+    _is_generated,
     _merge_ref_versions,
     _prompt_from_agent_build,
     _read_prompt_state,
@@ -487,7 +493,7 @@ class OrientationService:
     def _calibration(self, path: str, key: str | None, interpretation: str | None) -> str:
         """The calibration block appended to orientation, or "" when there is none.
 
-        A project's agent prompt may ship a calibration file beside it
+        A project folder's agent prompt may ship a calibration file beside it
         (`<prompt stem>-calibration.md`): frontmatter `key`, body the common
         reading. The session sends its own reading as `interpretation`, with
         the key its prompt names. The reading is echoed whenever one is sent,
@@ -516,14 +522,17 @@ class OrientationService:
         return block
 
     def _calibration_file(self, path: str) -> tuple[str, str] | None:
-        """(normalized key, body) of the calibration beside the project's agent prompt."""
+        """(normalized key, body) of the calibration beside the prompt of a project folder's agent.
+
+        Every project folder runs `GeneralPurpose`, so its calibration is the
+        one beside that agent's prompt.
+        """
         entity = self.resolve_workspace(path)
         folder = self._resolve_drive_path(entity) if entity else None
-        manifest = read_manifest(folder) if folder else None
-        if not (manifest and manifest.agent):
+        if not (folder and read_manifest(folder)):
             return None
         try:
-            spec = find_agent(manifest.agent, self._build_workspace_folders())
+            spec = find_agent(PROJECT_FOLDER_AGENT, self._build_workspace_folders())
         except AgentDeployError:
             return None
         prompt = spec.prompt_path
@@ -859,12 +868,15 @@ class OrientationService:
             folder, manifest = payload
             if ticket is not None:
                 raise AgentDeployError(f"@{manifest.name}", "only an agent can be deployed into a workspace tab")
+            # The project's `skills`, `modules` and `mcp_servers` reach the agents of every
+            # workspace tab whose tree holds it: build them all before the folder is written.
+            pairs = self._preflight_project_tabs(manifest.name)
             try:
                 with deploy_lock(str(folder)):
                     report = self._deploy_project_folder(folder)
             except DeployBusy as error:
                 raise AgentInstallError(f"@{manifest.name}", str(error)) from error
-            tab_failures = self._refresh_bar_tabs_for_projects({manifest.name})
+            tab_failures = self._deploy_tab_pairs(pairs)
             if tab_failures:
                 raise AgentInstallError(
                     f"@{manifest.name}",
@@ -970,6 +982,9 @@ class OrientationService:
                     report = self._deploy_agent_to(spec.name, tab_target, ticket)
                 return {"status": "ok", **report, "path": str(tab_target), "base_path": str(base_target)}
 
+            # A tab adds its projects' modules, which may clash with the agent's own:
+            # check every tab's build before the base folder is written.
+            self._preflight_agent_tabs(spec)
             report, failed, count = None, [], 1
             try:
                 with deploy_lock(str(base_target)):
@@ -1000,37 +1015,139 @@ class OrientationService:
             )
         return {"status": "ok", **report, "path": str(base_target)}
 
-    def _refresh_bar_tabs_for_projects(
-        self,
-        project_names: set[str],
-        *,
-        skip_agents: set[str] | None = None,
-    ) -> list[tuple[Path, Exception]]:
-        """Redeploy active bar-tab agent environments whose `ContextTree` includes any of `project_names`."""
-        if not project_names:
-            return []
+    @property
+    def shared_modules_root(self) -> Path:
+        """Where the BB environments of this machine share their modules: one copy per source."""
+        return get_duet_data_path() / "modules"
+
+    def _bar_tabs(self) -> list[str]:
+        """The workspace tabs on the bar. A tab in the Basket is updated when it comes back."""
         store = self.tab_store
-        project_folders = self._build_workspace_folders()
-        specs = discover_agents(project_folders, strict=False)
-        skipped = {name.casefold() for name in (skip_agents or set())}
-        pairs: list[tuple[str, str]] = []
+        numbers = []
         for number in store.numbers():
             try:
-                if store.layout().place(number) == BASKET:
-                    continue
+                if store.layout().place(number) != BASKET:
+                    numbers.append(number)
+            except TabError:
+                continue
+        return numbers
+
+    def _hosted_agents(self, number: str, specs: dict[str, AgentSpec]) -> list[AgentSpec]:
+        """The agents that have, or are getting, an environment in the tab of `number`."""
+        store = self.tab_store
+        return [
+            spec for spec in sorted(specs.values(), key=lambda s: s.name.casefold())
+            if deploying(number, spec.name) or store.agent_folder(number, spec.name)
+        ]
+
+    def _tab_projects(self, number: str) -> tuple[Context | None, set[str]]:
+        """The context of the tab's focus ticket and the names of the projects in its tree."""
+        try:
+            context = self._build_ticket_context(number)
+        except TicketError:
+            return None, set()
+        return context, {node.name for node in _tree(context.roots)[1]}
+
+    def _tab_inputs(self, number: str, ref: str) -> dict:
+        """What the tab of `number` adds to an agent: its section and what its projects give.
+
+        A bad link or an unknown ticket leaves the projects out (the section
+        reports it); unreadable shelves stop the deploy into the tab.
+        """
+        try:
+            section = self.tab_section(number)
+            try:
                 context = self._build_ticket_context(number)
-            except (TabError, TicketError, TicketLookupError, TicketStorageError):
+            except (TicketError, TicketLookupError):
+                context = None
+        except TicketStorageError as exc:
+            raise AgentInstallError(ref, f"could not read the ticket shelves for {number}") from exc
+        skills, mcp_servers = context_workspace_declarations(context) if context else ([], {})
+        return {
+            "section": section,
+            "workspace_skills": skills,
+            "workspace_mcp_servers": mcp_servers,
+            "workspace_modules": context_workspace_modules(context) if context else [],
+        }
+
+    def _preflight_tab(
+        self,
+        number: str,
+        spec: AgentSpec,
+        repos_path: Path | None,
+        project_folders: dict[str, str],
+        versions: Versions,
+        seen: set[Path],
+    ) -> None:
+        """Build `spec` for the tab of `number` in staging and read every change file it uses. Writes nothing.
+
+        Raises what the deploy into the tab would raise before its first
+        write: a broken build, a module name from two sources (the agent's own
+        and one its projects give), a bad change file, an unreadable state.
+        """
+        target = self._agent_folder(self.tab_store, number, spec.name)
+        _read_prompt_state(target, _SymlinkGuard(target, [], strict=True))
+        inputs = self._tab_inputs(number, spec.prompt_ref)
+        modules, skills = inputs["workspace_modules"], inputs["workspace_skills"]
+        with tempfile.TemporaryDirectory(prefix="duet-tab-") as tmp:
+            build = build_agent_bundle(
+                spec, repos_path, project_folders, Path(tmp) / "agent",
+                workspace_modules=modules, shared_root=self.shared_modules_root,
+            )
+            _prompt_from_agent_build(build, inputs["section"])
+            staged, _ = stage_standalone_skills(
+                skills, Path(tmp) / "skills", repos_path, project_folders, strict=False, warnings=[]
+            )
+        refs = [spec.prompt_ref, *spec.modules, *modules, *skills,
+                *(banner for _, _, banner, _ in build.modules), *(banner for _, _, banner, _ in staged)]
+        for ref in refs:
+            _merge_ref_versions(ref, repos_path, project_folders, versions, seen)
+
+    @_one_registry
+    def _preflight_agent_tabs(self, spec: AgentSpec) -> None:
+        """Build `spec` for every bar tab it lives in, in staging. Writes nothing.
+
+        Only what the build itself refuses stops the deploy; unreadable
+        shelves and install troubles stay with their own tab, as in the deploy.
+        """
+        project_folders = self._build_workspace_folders()
+        repos_path = get_repos_path()
+        for number in self._bar_tabs():
+            if not self._hosted_agents(number, {spec.name: spec}):
                 continue
-            tab_projects = {node.name for node in _tree(context.roots)[1]}
-            if not (tab_projects & project_names):
+            try:
+                inputs = self._tab_inputs(number, spec.prompt_ref)
+            except AgentInstallError:
                 continue
-            for spec_name in specs:
-                if spec_name.casefold() in skipped:
-                    continue
-                if deploying(number, spec_name) or store.agent_folder(number, spec_name):
-                    pairs.append((number, spec_name))
+            with tempfile.TemporaryDirectory(prefix="duet-tab-") as tmp:
+                build = build_agent_bundle(
+                    spec, repos_path, project_folders, Path(tmp),
+                    workspace_modules=inputs["workspace_modules"], shared_root=self.shared_modules_root,
+                )
+                _prompt_from_agent_build(build, inputs["section"])
+
+    @_one_registry
+    def _preflight_project_tabs(self, project: str) -> list[tuple[str, str]]:
+        """Check every agent in the bar tabs whose tree holds `project`; return those (tab, agent) pairs."""
+        project_folders = self._build_workspace_folders()
+        repos_path = get_repos_path()
+        specs = discover_agents(project_folders, strict=False)
+        versions, seen = Versions(), set()
+        pairs: list[tuple[str, str]] = []
+        for number in self._bar_tabs():
+            hosted = self._hosted_agents(number, specs)
+            if not hosted or project not in self._tab_projects(number)[1]:
+                continue
+            for spec in hosted:
+                self._preflight_tab(number, spec, repos_path, project_folders, versions, seen)
+                pairs.append((number, spec.name))
+        return pairs
+
+    def _deploy_tab_pairs(self, pairs: list[tuple[str, str]]) -> list[tuple[Path, Exception]]:
+        """Deploy each (tab, agent) pair, a few at once; return the failures."""
         if not pairs:
             return []
+        store = self.tab_store
         with ThreadPoolExecutor(MAX_PARALLEL_DEPLOYS, thread_name_prefix="deploy-tab") as pool:
             results = list(pool.map(lambda p: self._deploy_to_tab(store, p[0], p[1]), pairs))
         return [
@@ -1039,12 +1156,49 @@ class OrientationService:
             if isinstance(error, Exception)
         ]
 
+    def _preflight_project_agent(
+        self,
+        repos_path: Path | None,
+        project_folders: dict[str, str],
+        versions: Versions,
+        seen: set[Path],
+    ) -> None:
+        """Build the agent of every project folder in staging and read its change files. Writes nothing."""
+        spec = find_agent(PROJECT_FOLDER_AGENT, project_folders)
+        if not spec.keep_coding_instructions:
+            raise AgentDeployError(
+                spec.prompt_ref,
+                f"{PROJECT_FOLDER_AGENT} is installed into project folders over the client's own coding "
+                "instructions and needs keep_coding_instructions: true",
+            )
+        with tempfile.TemporaryDirectory(prefix="duet-project-agent-") as tmp:
+            build = build_agent_bundle(spec, repos_path, project_folders, Path(tmp))
+            _prompt_from_agent_build(build, None)
+        for ref in [spec.prompt_ref, *spec.modules, *(banner for _, _, banner, _ in build.modules)]:
+            _merge_ref_versions(ref, repos_path, project_folders, versions, seen)
+
     def _deploy_bundle(self, bundle_ref: str) -> dict:
+        """Rebuild everything that uses `bundle_ref`, after checking all of it in staging.
+
+        What uses a bundle: the agents built from it or from its parts and
+        modules (their base folders and every tab they live in); the agents of
+        the bar tabs whose projects give them a module or a skill from it; and
+        the project folders Duet has already deployed into whose own `skills`
+        come from it. A project folder gets `GeneralPurpose` only from a deploy
+        of the folder itself, so a folder Duet has never deployed into stays
+        untouched, and one that only runs `GeneralPurpose` catches up on its
+        next deploy.
+        """
         with self.db.snapshot():
             project_folders = self._build_workspace_folders()
             repos_path = get_repos_path()
             specs = discover_agents(project_folders, strict=True)
             prefix = bundle_ref + "/"
+            shared_root = self.shared_modules_root
+
+            def uses_bundle(deps: set[str]) -> bool:
+                return bundle_ref in deps or any(dep.startswith(prefix) for dep in deps)
+
             seen_cs: set[Path] = set()
             pre_versions = Versions()
             _merge_ref_versions(bundle_ref, repos_path, project_folders, pre_versions, seen_cs)
@@ -1055,23 +1209,17 @@ class OrientationService:
             affected_agents: list[AgentSpec] = []
             for spec in sorted(specs.values(), key=lambda s: s.name.casefold()):
                 static_deps = collect_agent_dependencies(spec, repos_path, project_folders)
-                depends_on_bundle = (
-                    spec.bundle_ref == bundle_ref
-                    or bundle_ref in static_deps
-                    or any(dep.startswith(prefix) for dep in static_deps)
-                )
+                depends_on_bundle = spec.bundle_ref == bundle_ref or uses_bundle(static_deps)
                 with tempfile.TemporaryDirectory(prefix="duet-dep-") as tmp:
                     try:
-                        build = build_agent_bundle(spec, repos_path, project_folders, Path(tmp))
+                        build = build_agent_bundle(
+                            spec, repos_path, project_folders, Path(tmp), shared_root=shared_root
+                        )
                     except AgentDeployError:
                         if depends_on_bundle:
                             raise
                         continue
-                    if (
-                        depends_on_bundle
-                        or bundle_ref in build.dependencies
-                        or any(dep.startswith(prefix) for dep in build.dependencies)
-                    ):
+                    if depends_on_bundle or uses_bundle(build.dependencies):
                         _prompt_from_agent_build(build, None)
                         _merge_ref_versions(spec.prompt_ref, repos_path, project_folders, pre_versions, seen_cs)
                         for mod_ref in spec.modules:
@@ -1082,7 +1230,7 @@ class OrientationService:
                         _read_prompt_state(base_target, _SymlinkGuard(base_target, [], strict=True))
                         affected_agents.append(spec)
 
-            # Validate all modules inside the bundle itself in standalone skill mode as well.
+            # Every module of the bundle must compile, used or not yet, as the agent module it is.
             bundle_res = self.resolve_paths([bundle_ref])[0]
             if bundle_res.absolute and (bundle_res.absolute / "modules").is_dir():
                 mod_refs = [
@@ -1090,80 +1238,60 @@ class OrientationService:
                     for entry in sorted((bundle_res.absolute / "modules").iterdir(), key=lambda p: p.name)
                     if not entry.name.startswith(".") and entry.is_dir() and not entry.is_symlink()
                 ]
-                if mod_refs:
-                    with tempfile.TemporaryDirectory(prefix="duet-bundle-mods-") as tmp:
-                        staged_mods, _ = stage_standalone_skills(
-                            mod_refs, Path(tmp), repos_path, project_folders, strict=True
-                        )
-                    for _, _, banner_ref, _ in staged_mods:
-                        _merge_ref_versions(banner_ref, repos_path, project_folders, pre_versions, seen_cs)
+                with tempfile.TemporaryDirectory(prefix="duet-bundle-mods-") as tmp:
+                    banners = check_modules(
+                        mod_refs, repos_path, project_folders, Path(tmp), shared_root=shared_root
+                    )
+                for banner_ref in banners:
+                    _merge_ref_versions(banner_ref, repos_path, project_folders, pre_versions, seen_cs)
 
-            affected_names = {s.name.casefold() for s in affected_agents}
+            # Projects whose own `skills` use the bundle. Their tabs are refreshed below either
+            # way; their folders only if Duet has deployed into them before.
             affected_projects: list[Path] = []
             skill_affected_projects: set[str] = set()
             for ref in self._workspace_refs():
                 manifest = read_manifest(ref.folder)
-                if not manifest:
+                if not (manifest and manifest.skills):
                     continue
-                uses_agent = manifest.agent is not None and manifest.agent.casefold() in affected_names
-                uses_skill = False
-                if manifest.skills:
-                    direct = any(s == bundle_ref or s.startswith(prefix) for s in manifest.skills)
-                    with tempfile.TemporaryDirectory(prefix="duet-proj-skills-") as tmp:
-                        _, skill_deps = stage_standalone_skills(
-                            manifest.skills, Path(tmp), repos_path, project_folders, strict=False, warnings=[]
-                        )
-                    uses_skill = direct or bundle_ref in skill_deps or any(
-                        dep.startswith(prefix) for dep in skill_deps
+                direct = any(s == bundle_ref or s.startswith(prefix) for s in manifest.skills)
+                with tempfile.TemporaryDirectory(prefix="duet-proj-skills-") as tmp:
+                    _, skill_deps = stage_standalone_skills(
+                        manifest.skills, Path(tmp), repos_path, project_folders, strict=False, warnings=[]
                     )
-                if uses_skill:
-                    skill_affected_projects.add(ref.name)
-                if uses_agent or uses_skill:
-                    read_versions(ref.folder, manifest.name)
-                    for skill_ref in manifest.skills or []:
-                        _merge_ref_versions(skill_ref, repos_path, project_folders, pre_versions, seen_cs)
-                    _read_prompt_state(ref.folder, _SymlinkGuard(ref.folder, []))
-                    affected_projects.append(ref.folder)
-
-            # Pre-validate active bar tabs that host affected agents or inherit affected standalone skills.
-            store = self.tab_store
-            for number in store.numbers():
-                try:
-                    if store.layout().place(number) == BASKET:
-                        continue
-                except TabError:
+                if not (direct or uses_bundle(skill_deps)):
                     continue
-                tab_needs_skill_refresh = False
-                if skill_affected_projects:
-                    try:
-                        ctx = self._build_ticket_context(number)
-                        tab_projects = {node.name for node in _tree(ctx.roots)[1]}
-                        tab_needs_skill_refresh = bool(tab_projects & skill_affected_projects)
-                    except (TicketError, TicketLookupError, TicketStorageError):
-                        tab_needs_skill_refresh = False
-                for spec in specs.values():
-                    is_affected_agent = spec.name.casefold() in affected_names
-                    if not (is_affected_agent or tab_needs_skill_refresh):
+                skill_affected_projects.add(ref.name)
+                if not _has_duet_deploy(ref.folder):
+                    continue
+                read_versions(ref.folder, manifest.name)
+                for skill_ref in manifest.skills:
+                    _merge_ref_versions(skill_ref, repos_path, project_folders, pre_versions, seen_cs)
+                _read_prompt_state(ref.folder, _SymlinkGuard(ref.folder, []))
+                if not affected_projects:
+                    self._preflight_project_agent(repos_path, project_folders, pre_versions, seen_cs)
+                affected_projects.append(ref.folder)
+
+            # Bar tabs: every agent rebuilt there gets its tab's section, skills and modules,
+            # so each one is built here as it will be installed. An agent not rebuilt above is
+            # still affected when its tab's projects give it a skill or a module from the bundle.
+            affected_names = {s.name.casefold() for s in affected_agents}
+            tab_pairs: list[tuple[str, str]] = []
+            for number in self._bar_tabs():
+                hosted = self._hosted_agents(number, specs)
+                if not hosted:
+                    continue
+                context, tab_projects = self._tab_projects(number)
+                modules = context_workspace_modules(context) if context else []
+                skills_used = bool(tab_projects & skill_affected_projects)
+                for spec in hosted:
+                    rebuilt = spec.name.casefold() in affected_names
+                    if not (rebuilt or skills_used or (modules and uses_bundle(
+                        collect_agent_dependencies(spec, repos_path, project_folders, workspace_modules=modules)
+                    ))):
                         continue
-                    if not (deploying(number, spec.name) or store.agent_folder(number, spec.name)):
-                        continue
-                    target = self._agent_folder(store, number, spec.name)
-                    _read_prompt_state(target, _SymlinkGuard(target, [], strict=True))
-                    self.tab_section(number)
-                    try:
-                        ctx = self._build_ticket_context(number)
-                        ws_skills, _ = context_workspace_declarations(ctx)
-                    except (TicketError, TicketLookupError):
-                        ws_skills = []
-                    for skill_ref in ws_skills:
-                        _merge_ref_versions(skill_ref, repos_path, project_folders, pre_versions, seen_cs)
-                    if not is_affected_agent:
-                        with tempfile.TemporaryDirectory(prefix="duet-tab-dep-") as tmp:
-                            tab_build = build_agent_bundle(spec, repos_path, project_folders, Path(tmp))
-                            _prompt_from_agent_build(tab_build, None)
-                            _merge_ref_versions(spec.prompt_ref, repos_path, project_folders, pre_versions, seen_cs)
-                            for _, _, banner_ref, _ in tab_build.modules:
-                                _merge_ref_versions(banner_ref, repos_path, project_folders, pre_versions, seen_cs)
+                    self._preflight_tab(number, spec, repos_path, project_folders, pre_versions, seen_cs)
+                    if not rebuilt:
+                        tab_pairs.append((number, spec.name))
 
         agents_deployed: list[str] = []
         projects_deployed: list[str] = []
@@ -1181,9 +1309,7 @@ class OrientationService:
             warnings.extend(res.get("warnings", []))
             errors.extend(res.get("errors", []))
 
-        tab_failures = self._refresh_bar_tabs_for_projects(
-            skill_affected_projects, skip_agents=affected_names
-        )
+        tab_failures = self._deploy_tab_pairs(tab_pairs)
         if tab_failures:
             raise AgentInstallError(
                 bundle_ref,
@@ -1259,32 +1385,21 @@ class OrientationService:
 
     @_one_registry
     def _deploy_agent_to(self, agent_name: str, target: Path, ticket: str | None) -> dict:
-        """Compile `agent_name` from its bundle and install into `target` (base folder or workspace tab)."""
+        """Compile `agent_name` from its bundle and install into `target` (base folder or workspace tab).
+
+        In a tab the agent also gets what the projects of the tab's tree give
+        the agents of its workspace: `skills`, `mcp_servers` and `modules`.
+        """
         project_folders = self._build_workspace_folders()
         spec = find_agent(agent_name, project_folders)
-        section = None
-        workspace_skills: list[str] | None = None
-        workspace_mcp: dict | None = None
-        if ticket is not None:
-            try:
-                section = self.tab_section(ticket)
-                try:
-                    context = self._build_ticket_context(ticket)
-                    workspace_skills, workspace_mcp = context_workspace_declarations(context)
-                except (TicketError, TicketLookupError):
-                    workspace_skills, workspace_mcp = [], {}
-            except TicketStorageError as exc:
-                raise AgentInstallError(
-                    spec.prompt_ref, f"could not read the ticket shelves for {ticket}"
-                ) from exc
+        inputs = self._tab_inputs(ticket, spec.prompt_ref) if ticket is not None else {}
         return _deploy_agent_environment(
             spec,
             target,
             get_repos_path(),
             project_folders,
-            section=section,
-            workspace_skills=workspace_skills,
-            workspace_mcp_servers=workspace_mcp,
+            shared_root=self.shared_modules_root,
+            **inputs,
         )
 
 
@@ -1294,6 +1409,27 @@ SKIPPED = object()
 
 # The same frontmatter shape the deployer reads from a system prompt.
 _FRONTMATTER_RE = re.compile(r"\A---[ \t]*\r?\n(.*?)\r?\n---[ \t]*(?:\r?\n|\Z)", re.DOTALL)
+
+
+def _has_duet_deploy(folder: Path) -> bool:
+    """Whether the project folder already runs `GeneralPurpose`: Duet generated its prompt for some client.
+
+    Only a deploy of the folder itself installs it. A bundle deploy refreshes
+    the folders that pass this check and nothing else, so it never adds the
+    agent to a folder, not even one holding skills or an older agent from
+    earlier deploys: those catch up on their next deploy.
+    """
+    # Codex reads an additive agent from a project doc, and only GeneralPurpose is additive there.
+    patterns = (
+        f"{CLAUDE_OUTPUT_STYLES_DIR}/{PROJECT_FOLDER_AGENT}.md",
+        f"{AGY_AGENTS_DIR}/{PROJECT_FOLDER_AGENT}/agent.md",
+        ".duet-instructions*.md",
+    )
+    return any(
+        not path.is_symlink() and _is_generated(path)
+        for pattern in patterns
+        for path in folder.glob(pattern)
+    )
 
 
 def _normalize_key(value: object) -> str:

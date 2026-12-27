@@ -277,16 +277,17 @@ class TestGitReposValidation:
 
 
 class TestDeployFieldsValidation:
-    """`skills` is an optional list of @-path strings;
-    `agent` is an optional agent name string. Retired keys (`workspace_type`,
-    `system_prompt`, `default_agent`, object `agent`) are rejected."""
+    """`skills` is an optional list of @-path strings; `modules` an optional
+    list of full alpha paths to bundle modules. A project folder declares no
+    agent: `agent` is retired like `workspace_type`, `system_prompt` and
+    `default_agent`."""
 
     def test_all_absent(self, tmp_path: Path) -> None:
         _write(tmp_path, {"version": 4, "name": "X"})
         manifest = read_manifest(tmp_path, [])
         assert manifest is not None
         assert manifest.skills is None
-        assert manifest.agent is None
+        assert manifest.modules is None
 
     def test_skills_list(self, tmp_path: Path) -> None:
         _write(tmp_path, {
@@ -297,11 +298,40 @@ class TestDeployFieldsValidation:
         assert manifest is not None
         assert manifest.skills == ["@anthropic-skills.git/skills/skill-creator"]
 
-    def test_agent_string(self, tmp_path: Path) -> None:
-        _write(tmp_path, {"version": 4, "name": "X", "agent": "GeneralPurpose"})
-        manifest = read_manifest(tmp_path, [])
-        assert manifest is not None
-        assert manifest.agent == "GeneralPurpose"
+    def test_modules_are_kept_in_canonical_form(self, tmp_path: Path) -> None:
+        _write(tmp_path, {"version": 4, "name": "X", "modules": [
+            "@Nexus/instructions/duet-core/modules/recap",
+            "@DuetLab//instructions/lab/modules/review/",
+        ]})
+        errors: list[dict] = []
+        manifest = read_manifest(tmp_path, errors)
+        assert errors == []
+        assert manifest.modules == [
+            "@Nexus/instructions/duet-core/modules/recap",
+            "@DuetLab/instructions/lab/modules/review",
+        ]
+
+    def test_empty_modules_list_ok(self, tmp_path: Path) -> None:
+        _write(tmp_path, {"version": 4, "name": "X", "modules": []})
+        assert read_manifest(tmp_path, []).modules == []
+
+    @pytest.mark.parametrize("value", [
+        "@Nexus/instructions/duet-core/modules/recap",
+        ["recap"],
+        ["  "],
+        [42],
+        ["@Nexus/instructions/duet-core/modules"],
+        ["@Nexus/instructions/duet-core/agents/GeneralPurpose.md"],
+        ["@Nexus/instructions/duet-core/modules/recap/main.md"],
+        ["@Nexus/skills/recap"],
+        ["@Nexus/instructions/../modules/recap"],
+    ])
+    def test_modules_must_be_full_module_alpha_paths(self, tmp_path: Path, value) -> None:
+        _write(tmp_path, {"version": 4, "name": "X", "modules": value})
+        errors: list[dict] = []
+        assert read_manifest(tmp_path, errors) is None
+        assert [e["reason_code"] for e in errors] == ["invalid_manifest"]
+        assert "modules" in errors[0]["description"]
 
     def test_empty_lists_ok(self, tmp_path: Path) -> None:
         """An explicit empty list is valid (means "manage, deploy nothing")."""
@@ -351,18 +381,24 @@ class TestDeployFieldsValidation:
         assert [e["reason_code"] for e in errors] == ["invalid_manifest"]
         assert "mcp_servers" in errors[0]["description"]
 
-    @pytest.mark.parametrize("declared, expected_agent", [
-        ({}, None),
-        ({"skills": []}, None),
-        ({"agent": "GeneralPurpose", "skills": ["@Nexus/instructions/duet-core/modules/recap"]}, "GeneralPurpose"),
+    @pytest.mark.parametrize("declared", [
+        {},
+        {"skills": []},
+        {"skills": ["@Nexus/instructions/duet-core/modules/recap"],
+         "modules": ["@Nexus/instructions/duet-core/modules/agenda"]},
     ])
-    def test_mcp_servers_coexists_with_skills_and_agent(self, tmp_path: Path, declared, expected_agent) -> None:
+    def test_mcp_servers_coexists_with_skills_and_modules(self, tmp_path: Path, declared) -> None:
         _write(tmp_path, {"version": 4, "name": "X", "mcp_servers": {}, **declared})
         manifest = read_manifest(tmp_path)
         assert manifest is not None
-        assert manifest.agent == expected_agent
+        assert manifest.mcp_servers == {}
+        assert manifest.skills == declared.get("skills")
+        assert manifest.modules == declared.get("modules")
 
     @pytest.mark.parametrize("declared", [
+        {"agent": "GeneralPurpose"},
+        {"agent": "Midas"},
+        {"agent": None},
         {"agent": {"name": "X", "workspace": "@X"}},
         {"agent": "@Nexus/instructions/duet-core/agents/GeneralPurpose.md"},
         {"agent": "   "},
@@ -379,6 +415,7 @@ class TestDeployFieldsValidation:
         assert read_manifest(tmp_path, errors) is None
         assert errors[0]["reason_code"] == "invalid_manifest"
         assert errors[0]["description"]
+        assert '"agent"' not in errors[0]["description"]
 
 class TestWorkspaceIndex:
     """`name`, `icon` and `ticket-code` come from the frontmatter of `INDEX.md`."""

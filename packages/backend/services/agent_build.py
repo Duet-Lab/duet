@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -52,6 +53,19 @@ class AgentBuild:
     # `(name, staged_dir, banner_ref, is_module)`
     modules: list[tuple[str, Path, str, bool]]
     dependencies: set[str] = field(default_factory=set)
+    # BB only: installed name -> source namespace below the shared module root.
+    module_keys: dict[str, str] = field(default_factory=dict)
+
+
+def _module_key(ref: str) -> str:
+    """Namespace siblings together, independently of machine-specific source paths.
+
+    The name alone is not global (two agents can each have their own 'helpers').
+    The directory containing the source modules is. A fixed-size segment keeps
+    synced folder names and arbitrary alpha-path syntax out of install paths.
+    """
+    parent = canonical(ref).rsplit("/", 1)[0]
+    return hashlib.sha256(parent.encode("utf-8")).hexdigest()
 
 
 def _opt_string(data: dict, key: str, ref: str) -> str | None:
@@ -360,6 +374,7 @@ def _stage_one_module(
     templates: Templates,
     *,
     for_agent_catalog: bool,
+    shared_root: Path | None = None,
 ) -> _CompiledModule:
     if src.is_symlink() or not src.is_dir():
         raise AgentDeployError(ref, "expected a module or skill directory, not a file or symlink")
@@ -392,6 +407,8 @@ def _stage_one_module(
         commands = _commands(meta, main_ref, allow_procedure=False)
         requires = _paths(meta, "requires", main_ref)
         modules_root = ".duet/modules" if for_agent_catalog else ".agents/skills"
+        if shared_root is not None:
+            modules_root = (shared_root / _module_key(ref)).as_posix()
         module_ctx = {
             "duet": {
                 "module_dir": f"{modules_root}/{name}",
@@ -440,7 +457,9 @@ def _stage_one_module(
     requires_val: list[str] = []
     try:
         raw_text = skill_file.read_text(encoding="utf-8")
-    except UnicodeDecodeError:
+    except UnicodeDecodeError as exc:
+        if for_agent_catalog:
+            raise AgentDeployError(skill_ref, "a module must contain UTF-8 text") from exc
         raw_text = None
     except OSError as exc:
         raise AgentDeployError(skill_ref, f"cannot read SKILL.md: {exc}") from exc
@@ -502,16 +521,28 @@ def _claimed_command_tokens(raw_call: str) -> set[str]:
     }
 
 
-def _render_catalog(modules: list[_CompiledModule], agent_commands: list[dict[str, str]]) -> str:
+def _render_catalog(
+    modules: list[_CompiledModule], agent_commands: list[dict[str, str]], *, shared: bool
+) -> str:
+    def procedure(mod: _CompiledModule) -> str:
+        return f"`{mod.name}`" if shared else f"`.duet/modules/{mod.name}/SKILL.md`"
+
     explicit_rows: list[tuple[str, str, str]] = []
     claimed: set[str] = set()
+
+    def claim(call: str) -> None:
+        tokens = _claimed_command_tokens(call)
+        if conflict := tokens & claimed:
+            raise AgentDeployError(call, f"duplicate command: {sorted(conflict)[0]}")
+        claimed.update(tokens)
+
     for mod in modules:
-        proc = f"`.duet/modules/{mod.name}/SKILL.md`"
+        proc = procedure(mod)
         for cmd in mod.commands:
-            claimed.update(_claimed_command_tokens(cmd["call"]))
+            claim(cmd["call"])
             explicit_rows.append((_format_call(cmd["call"]), cmd["summary"], proc))
     for cmd in agent_commands:
-        claimed.update(_claimed_command_tokens(cmd["call"]))
+        claim(cmd["call"])
         explicit_rows.append((_format_call(cmd["call"]), cmd["summary"], cmd.get("procedure", "—")))
 
     help_aliases = [
@@ -528,12 +559,18 @@ def _render_catalog(modules: list[_CompiledModule], agent_commands: list[dict[st
         lines += [
             "## Modules and commands",
             "",
-            "Paths are relative to your working directory. Read a module when its work comes up.",
+            (
+                "When a module applies, call `load_module` with its name. If the tool isn't available, "
+                "use `bb duet load-module <name>`. Load a command's module before following its procedure. "
+                "Run module scripts with the `bb duet run` commands shown when you load the module."
+                if shared else
+                "Paths are relative to your working directory. Read a module when its work comes up."
+            ),
             "",
             "| Module | Read when |",
             "|---|---|",
             *(
-                f"| `.duet/modules/{mod.name}/SKILL.md` | {_cell(mod.read_when or mod.name)} |"
+                f"| {procedure(mod)} | {_cell(mod.read_when or mod.name)} |"
                 for mod in modules
             ),
             "",
@@ -556,6 +593,9 @@ def build_agent_bundle(
     repos_path: Path | None,
     project_folders: Mapping[str, str | Path],
     stage: Path,
+    *,
+    workspace_modules: list[str] | None = None,
+    shared_root: Path | None = None,
 ) -> AgentBuild:
     """Compile an `AgentSpec` and its `modules:` into `stage` without client writes."""
     resolve = _make_resolver(repos_path, project_folders)
@@ -564,39 +604,11 @@ def build_agent_bundle(
 
     modules_root = stage / "modules"
     modules_root.mkdir(parents=True, exist_ok=True)
-    used_names = dict(_RESERVED_MODULE_NAMES)
-    resolved_by_key: dict[str, Path] = {}
-    compiled: list[_CompiledModule] = []
+    compiled = _stage_module_closure(
+        [*spec.modules, *(workspace_modules or [])], resolve, templates, modules_root, shared_root=shared_root
+    )
 
-    def visit_module(raw_ref: str, *, required_by: str | None = None) -> None:
-        ref = canonical(raw_ref)
-        src = resolve(ref)
-        resolved_src = src.resolve()
-        name = normalize_path(src.name)
-        key = unicodedata.normalize("NFC", name).casefold()
-        if key in _RESERVED_MODULE_NAMES:
-            raise AgentDeployError(ref, f"destination name {name!r} conflicts with {_RESERVED_MODULE_NAMES[key]}")
-        if key in resolved_by_key:
-            if resolved_by_key[key] == resolved_src:
-                templates.dependencies.add(ref)
-                return
-            origin = f" (required by {required_by})" if required_by else ""
-            raise AgentDeployError(
-                ref,
-                f"destination name {name!r}{origin} conflicts with {used_names[key]}",
-            )
-        used_names[key] = ref
-        resolved_by_key[key] = resolved_src
-        templates.dependencies.add(ref)
-        mod = _stage_one_module(ref, src, modules_root / name, templates, for_agent_catalog=True)
-        compiled.append(mod)
-        for req_ref in mod.requires:
-            visit_module(req_ref, required_by=mod.banner_ref)
-
-    for ref in spec.modules:
-        visit_module(ref)
-
-    catalog = _render_catalog(compiled, spec.commands)
+    catalog = _render_catalog(compiled, spec.commands, shared=shared_root is not None)
     agent_ctx = {
         **spec.raw_frontmatter,
         "name": spec.name,
@@ -614,11 +626,16 @@ def build_agent_bundle(
             "duet": {
                 "catalog": catalog,
                 "provider": provider_flags,
-                "modules_root": ".duet/modules",
+                "modules_root": shared_root.as_posix() if shared_root is not None else ".duet/modules",
             },
             "provider": provider_flags,
         }
-        prompts[provider] = templates.render(spec.prompt_ref, context)
+        prompt = templates.render(spec.prompt_ref, context)
+        # A module supplied by a project must also be discoverable by a
+        # minimal agent that has no modules or catalog slot of its own.
+        if shared_root is not None and compiled and catalog not in prompt:
+            prompt = f"{prompt.rstrip()}\n\n{catalog}\n"
+        prompts[provider] = prompt
 
     staged_modules = [
         (mod.name, mod.staged_dir, mod.banner_ref, mod.is_module)
@@ -630,6 +647,7 @@ def build_agent_bundle(
         prompts=prompts,
         modules=staged_modules,
         dependencies=set(templates.dependencies),
+        module_keys={m.name: _module_key(m.ref) for m in compiled} if shared_root is not None else {},
     )
 
 
@@ -728,6 +746,8 @@ def collect_agent_dependencies(
     spec: AgentSpec,
     repos_path: Path | None,
     project_folders: Mapping[str, str | Path],
+    *,
+    workspace_modules: list[str] | None = None,
 ) -> set[str]:
     """Collect the transitive alpha-path dependency closure of `spec` without rendering.
 
@@ -804,6 +824,79 @@ def collect_agent_dependencies(
                     walk_module(item.strip())
 
     walk_template(spec.prompt_ref)
-    for mod_ref in spec.modules:
+    for mod_ref in [*spec.modules, *(workspace_modules or [])]:
         walk_module(mod_ref)
     return deps
+
+
+def _stage_module_closure(
+    refs: list[str],
+    resolve,
+    templates: Templates,
+    modules_root: Path,
+    *,
+    shared_root: Path | None = None,
+) -> list[_CompiledModule]:
+    """Stage `refs` and the modules they require, transitively, as one agent's catalog.
+
+    One name from one source is staged once; one name from two sources, or a
+    reserved name, is refused, naming the module that required it.
+    """
+    used_names = dict(_RESERVED_MODULE_NAMES)
+    resolved_by_key: dict[str, Path] = {}
+    compiled: list[_CompiledModule] = []
+
+    def visit(raw_ref: str, *, required_by: str | None = None) -> None:
+        ref = canonical(raw_ref)
+        src = resolve(ref)
+        resolved_src = src.resolve()
+        name = normalize_path(src.name)
+        key = unicodedata.normalize("NFC", name).casefold()
+        if key in _RESERVED_MODULE_NAMES:
+            raise AgentDeployError(ref, f"destination name {name!r} conflicts with {_RESERVED_MODULE_NAMES[key]}")
+        if key in resolved_by_key:
+            if resolved_by_key[key] == resolved_src:
+                templates.dependencies.add(ref)
+                return
+            origin = f" (required by {required_by})" if required_by else ""
+            raise AgentDeployError(ref, f"destination name {name!r}{origin} conflicts with {used_names[key]}")
+        used_names[key] = ref
+        resolved_by_key[key] = resolved_src
+        templates.dependencies.add(ref)
+        if shared_root is not None and not _AGENT_NAME_RE.fullmatch(name):
+            raise AgentDeployError(ref, f"unusable module name {name!r}")
+        mod = _stage_one_module(
+            ref, src, modules_root / name, templates, for_agent_catalog=True, shared_root=shared_root,
+        )
+        compiled.append(mod)
+        for req_ref in mod.requires:
+            visit(req_ref, required_by=mod.banner_ref)
+
+    for ref in refs:
+        visit(ref)
+    return compiled
+
+
+def check_modules(
+    refs: list[str],
+    repos_path: Path | None,
+    project_folders: Mapping[str, str | Path],
+    stage: Path,
+    *,
+    shared_root: Path | None = None,
+) -> list[str]:
+    """Compile each module of `refs` with the modules it requires into `stage`, as an agent gets it.
+
+    Each module is checked on its own: two modules of one bundle may require
+    different modules of one name, which only an agent that takes both
+    refuses. Returns the banner refs of every module compiled, for the change
+    files that version them.
+    """
+    resolve = _make_resolver(repos_path, project_folders)
+    banners: list[str] = []
+    for index, ref in enumerate(refs):
+        compiled = _stage_module_closure(
+            [ref], resolve, Templates(resolve), stage / str(index), shared_root=shared_root
+        )
+        banners += [mod.banner_ref for mod in compiled]
+    return list(dict.fromkeys(banners))

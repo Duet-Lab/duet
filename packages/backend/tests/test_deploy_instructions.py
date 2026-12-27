@@ -1,16 +1,19 @@
 """Unit tests for `services/deploy_instructions.py`.
 
-Covers what a workspace can declare:
+Covers what a project folder gets:
 - `skills`  → mirrored into `.claude/skills/<name>/` (Claude Code) and
   `.agents/skills/<name>/` (cross-client), both Duet-managed with
   backup-before-prune into `<target>/.pruned/`.
-- `system_prompt` → one prompt for Claude Code (`.claude/agents/` + `agent`),
+- the agent's prompt → one prompt for Claude Code (`.claude/agents/` + `agent`),
   Codex (`.codex/duet-instructions.md` + `model_instructions_file`) and
   Antigravity (`.agents/agents/<name>/agent.md`); key-wise edits of the shared
   config files; retirement of replaced Claude agents.
 - `mcp_servers` → the project MCP files of the three clients.
 
-The functions take explicit arguments and use temporary workspace folders.
+`_install` names the agent explicitly (`_install_project`), so a replacing
+agent and withdrawal are covered even though the public deploy always installs
+`GeneralPurpose` into a project folder. The functions take explicit arguments
+and use temporary project folders.
 """
 
 from __future__ import annotations
@@ -31,11 +34,13 @@ import yaml
 import services.deploy_instructions as deploy_module
 from fileio import unlink_read_only
 from tests.fixtures import mode_here
+from services.agent_build import find_agent
 from services.agent_templates import AgentDeployError
 from services.deploy_instructions import (
     CLAUDE_DISALLOWED_TOOL,
     GENERATED_BANNER,
     PRUNED_DIR,
+    _install_project,
     _mirror_key,
     _mirror_tree_bytes,
     deploy_instructions,
@@ -57,6 +62,12 @@ def _make_skill(root: Path, name: str, with_manifest: bool = True) -> Path:
 
 def _manifest(**kw) -> Manifest:
     return Manifest(version=4, name="Ctx", icon=None, meta=False, **kw)
+
+
+def _install(ws: Path, manifest: Manifest, folders: dict[str, str], agent: str | None = None) -> dict:
+    """Install the named agent into `ws`; without one, withdraw whatever agent is installed."""
+    spec = find_agent(agent, folders) if agent else None
+    return _install_project(ws, manifest, None, folders, spec)
 
 
 @pytest.fixture
@@ -90,7 +101,7 @@ def test_skills_absent_is_noop(ws, sources):
     # Pre-existing hand-placed skill dir must be left untouched when key absent.
     existing = ws / ".claude" / "skills" / "hand"
     existing.mkdir(parents=True)
-    report = deploy_instructions(ws, _manifest(skills=None), None, _ws_folders(sources))
+    report = _install(ws, _manifest(skills=None), _ws_folders(sources))
     assert report["deployed"]["skills_deployed"] == []
     assert report["deployed"]["skills_pruned"] == []
     assert existing.is_dir()
@@ -100,7 +111,7 @@ def test_skills_deploy_copies_tree(ws, sources):
     _make_skill(sources, "alpha")
     (sources / "alpha" / "nested" / "f.bin").parent.mkdir(parents=True, exist_ok=True)
     (sources / "alpha" / "nested" / "f.bin").write_bytes(b"\x00\x01\x02")
-    report = deploy_instructions(ws, _manifest(skills=["@Src/alpha"]), None, _ws_folders(sources))
+    report = _install(ws, _manifest(skills=["@Src/alpha"]), _ws_folders(sources))
     assert report["deployed"]["skills_deployed"] == ["alpha"]
     out = ws / ".claude" / "skills" / "alpha"
     # SKILL.md is the one file that is not a byte copy: it opens with the
@@ -116,7 +127,7 @@ def test_skills_banner_goes_after_frontmatter(ws, sources):
     # of SKILL.md, so the banner must not push the frontmatter down.
     d = _make_skill(sources, "alpha", with_manifest=False)
     (d / "SKILL.md").write_text("---\nname: alpha\n---\n\n# alpha\n", encoding="utf-8")
-    deploy_instructions(ws, _manifest(skills=["@Src/alpha"]), None, _ws_folders(sources))
+    _install(ws, _manifest(skills=["@Src/alpha"]), _ws_folders(sources))
     out = (ws / ".claude" / "skills" / "alpha" / "SKILL.md").read_text(encoding="utf-8")
     assert out == (
         "---\nname: alpha\n---\n"
@@ -128,7 +139,7 @@ def test_skills_banner_goes_after_frontmatter_with_windows_line_endings(ws, sour
     # A Windows checkout hands `SKILL.md` out with `\r\n`.
     d = _make_skill(sources, "alpha", with_manifest=False)
     (d / "SKILL.md").write_bytes(b"---\r\nname: alpha\r\n---\r\n\r\n# alpha\r\n")
-    deploy_instructions(ws, _manifest(skills=["@Src/alpha"]), None, _ws_folders(sources))
+    _install(ws, _manifest(skills=["@Src/alpha"]), _ws_folders(sources))
     out = (ws / ".claude" / "skills" / "alpha" / "SKILL.md").read_bytes().decode("utf-8")
     assert out == (
         "---\r\nname: alpha\r\n---\r\n"
@@ -138,13 +149,13 @@ def test_skills_banner_goes_after_frontmatter_with_windows_line_endings(ws, sour
 
 def test_skills_missing_manifest_skipped(ws, sources):
     _make_skill(sources, "nometa", with_manifest=False)
-    report = deploy_instructions(ws, _manifest(skills=["@Src/nometa"]), None, _ws_folders(sources))
+    report = _install(ws, _manifest(skills=["@Src/nometa"]), _ws_folders(sources))
     assert report["deployed"]["skills_deployed"] == []
     assert any("missing SKILL.md" in w for w in report["warnings"])
 
 
 def test_skills_unresolvable_skipped(ws, sources):
-    report = deploy_instructions(ws, _manifest(skills=["@Nope/x"]), None, _ws_folders(sources))
+    report = _install(ws, _manifest(skills=["@Nope/x"]), _ws_folders(sources))
     assert report["deployed"]["skills_deployed"] == []
     assert any("invalid or unresolvable" in w for w in report["warnings"])
 
@@ -153,14 +164,14 @@ def test_skills_collision_skips_second(ws, sources):
     _make_skill(sources / "a", "dup")
     _make_skill(sources / "b", "dup")
     cf = {"A": str(sources / "a"), "B": str(sources / "b")}
-    report = deploy_instructions(ws, _manifest(skills=["@A/dup", "@B/dup"]), None, cf)
+    report = _install(ws, _manifest(skills=["@A/dup", "@B/dup"]), cf)
     assert report["deployed"]["skills_deployed"] == ["dup"]
     assert any("collision" in w for w in report["warnings"])
 
 
 def test_skills_reserved_pruned_name_skipped(ws, sources):
     _make_skill(sources, PRUNED_DIR)
-    report = deploy_instructions(ws, _manifest(skills=[f"@Src/{PRUNED_DIR}"]), None, _ws_folders(sources))
+    report = _install(ws, _manifest(skills=[f"@Src/{PRUNED_DIR}"]), _ws_folders(sources))
     assert report["deployed"]["skills_deployed"] == []
     assert any("reserved deploy-name" in w for w in report["warnings"])
 
@@ -170,7 +181,7 @@ def test_skills_prune_backs_up_ghost(ws, sources):
     ghost = ws / ".claude" / "skills" / "ghost"
     ghost.mkdir(parents=True)
     (ghost / "SKILL.md").write_text("hand-made", encoding="utf-8")
-    report = deploy_instructions(ws, _manifest(skills=[]), None, _ws_folders(sources))
+    report = _install(ws, _manifest(skills=[]), _ws_folders(sources))
     assert report["deployed"]["skills_pruned"] == ["ghost"]
     assert not ghost.exists()
     backup = ws / ".claude" / "skills" / PRUNED_DIR / "ghost" / "SKILL.md"
@@ -182,7 +193,7 @@ def test_skills_pruned_dir_is_never_pruned(ws, sources):
     pruned = ws / ".claude" / "skills" / PRUNED_DIR / "old"
     pruned.mkdir(parents=True)
     _make_skill(sources, "keep")
-    report = deploy_instructions(ws, _manifest(skills=["@Src/keep"]), None, _ws_folders(sources))
+    report = _install(ws, _manifest(skills=["@Src/keep"]), _ws_folders(sources))
     assert report["deployed"]["skills_pruned"] == []
     assert pruned.is_dir()
 
@@ -193,11 +204,11 @@ def test_skills_reprune_overwrites_backup(ws, sources):
     g = skills_root / "ghost"
     g.mkdir(parents=True)
     (g / "SKILL.md").write_text("v1", encoding="utf-8")
-    deploy_instructions(ws, _manifest(skills=[]), None, _ws_folders(sources))
+    _install(ws, _manifest(skills=[]), _ws_folders(sources))
     # Hand-place ghost v2, prune again → backup replaced with the newest state.
     g.mkdir(parents=True)
     (g / "SKILL.md").write_text("v2", encoding="utf-8")
-    deploy_instructions(ws, _manifest(skills=[]), None, _ws_folders(sources))
+    _install(ws, _manifest(skills=[]), _ws_folders(sources))
     assert (skills_root / PRUNED_DIR / "ghost" / "SKILL.md").read_text(encoding="utf-8") == "v2"
 
 
@@ -227,22 +238,22 @@ def test_skills_redeploy_touches_nothing(ws, sources):
     _make_skill(sources, "alpha")
     (sources / "alpha" / "nested").mkdir()
     (sources / "alpha" / "nested" / "f.bin").write_bytes(b"\x00\x01\x02")
-    deploy_instructions(ws, _manifest(skills=["@Src/alpha"]), None, _ws_folders(sources))
+    _install(ws, _manifest(skills=["@Src/alpha"]), _ws_folders(sources))
 
     before = _tree_identity(ws / ".claude" / "skills")
     assert before  # guard against asserting over an empty tree
-    deploy_instructions(ws, _manifest(skills=["@Src/alpha"]), None, _ws_folders(sources))
+    _install(ws, _manifest(skills=["@Src/alpha"]), _ws_folders(sources))
     assert _tree_identity(ws / ".claude" / "skills") == before
 
 
 def test_skills_redeploy_rewrites_only_the_changed_file(ws, sources):
     _make_skill(sources, "alpha")
     (sources / "alpha" / "other.md").write_text("stable", encoding="utf-8")
-    deploy_instructions(ws, _manifest(skills=["@Src/alpha"]), None, _ws_folders(sources))
+    _install(ws, _manifest(skills=["@Src/alpha"]), _ws_folders(sources))
     before = _tree_identity(ws / ".claude" / "skills")
 
     (sources / "alpha" / "SKILL.md").write_text("# alpha v2", encoding="utf-8")
-    deploy_instructions(ws, _manifest(skills=["@Src/alpha"]), None, _ws_folders(sources))
+    _install(ws, _manifest(skills=["@Src/alpha"]), _ws_folders(sources))
 
     after = _tree_identity(ws / ".claude" / "skills")
     changed = {k for k in before if before[k] != after[k]}
@@ -255,11 +266,11 @@ def test_skills_redeploy_drops_what_the_source_removed(ws, sources):
     _make_skill(sources, "alpha")
     (sources / "alpha" / "gone").mkdir()
     (sources / "alpha" / "gone" / "f.md").write_text("x", encoding="utf-8")
-    deploy_instructions(ws, _manifest(skills=["@Src/alpha"]), None, _ws_folders(sources))
+    _install(ws, _manifest(skills=["@Src/alpha"]), _ws_folders(sources))
     assert (ws / ".claude" / "skills" / "alpha" / "gone" / "f.md").is_file()
 
     shutil.rmtree(sources / "alpha" / "gone")
-    deploy_instructions(ws, _manifest(skills=["@Src/alpha"]), None, _ws_folders(sources))
+    _install(ws, _manifest(skills=["@Src/alpha"]), _ws_folders(sources))
     assert not (ws / ".claude" / "skills" / "alpha" / "gone").exists()
     assert (ws / ".claude" / "skills" / "alpha" / "SKILL.md").is_file()
 
@@ -267,7 +278,7 @@ def test_skills_redeploy_drops_what_the_source_removed(ws, sources):
 def test_skills_redeploy_leaves_no_temp_files(ws, sources):
     # The write is temp-file + rename; nothing may survive a successful deploy.
     _make_skill(sources, "alpha")
-    deploy_instructions(ws, _manifest(skills=["@Src/alpha"]), None, _ws_folders(sources))
+    _install(ws, _manifest(skills=["@Src/alpha"]), _ws_folders(sources))
     assert not [f for f in (ws / ".claude" / "skills").rglob("*") if f.name.startswith(".duet-")]
 
 
@@ -275,12 +286,12 @@ def test_skills_mirror_survives_readonly_destination_file(ws, sources):
     # A rename over a read-only target needs no chmod; the old code never hit
     # this because it deleted the tree first.
     _make_skill(sources, "alpha")
-    deploy_instructions(ws, _manifest(skills=["@Src/alpha"]), None, _ws_folders(sources))
+    _install(ws, _manifest(skills=["@Src/alpha"]), _ws_folders(sources))
     out = ws / ".claude" / "skills" / "alpha" / "SKILL.md"
     out.chmod(0o444)
 
     (sources / "alpha" / "SKILL.md").write_text("# alpha v2", encoding="utf-8")
-    deploy_instructions(ws, _manifest(skills=["@Src/alpha"]), None, _ws_folders(sources))
+    _install(ws, _manifest(skills=["@Src/alpha"]), _ws_folders(sources))
     assert out.read_text(encoding="utf-8").endswith("\n\n# alpha v2")
 
 
@@ -294,7 +305,7 @@ def test_skills_deployed_files_are_readonly(ws, sources):
     _make_skill(sources, "alpha")
     (sources / "alpha" / "references").mkdir()
     (sources / "alpha" / "references" / "notes.md").write_text("x", encoding="utf-8")
-    deploy_instructions(ws, _manifest(skills=["@Src/alpha"]), None, _ws_folders(sources))
+    _install(ws, _manifest(skills=["@Src/alpha"]), _ws_folders(sources))
 
     for target in (".claude", ".agents"):
         root = ws / target / "skills" / "alpha"
@@ -312,7 +323,7 @@ def test_skills_executable_source_stays_executable(ws, sources):
     script.parent.mkdir()
     script.write_text("#!/usr/bin/env python3\n", encoding="utf-8")
     script.chmod(0o755)
-    deploy_instructions(ws, _manifest(skills=["@Src/alpha"]), None, _ws_folders(sources))
+    _install(ws, _manifest(skills=["@Src/alpha"]), _ws_folders(sources))
 
     for target in (".claude", ".agents"):
         out = ws / target / "skills" / "alpha" / "scripts" / "run.py"
@@ -325,12 +336,12 @@ def test_skills_mode_is_fixed_without_rewriting_the_file(ws, sources):
     # already right, so only the mode changes — no new Drive revision (same
     # inode, since a rewrite would go temp-file + rename).
     _make_skill(sources, "alpha")
-    deploy_instructions(ws, _manifest(skills=["@Src/alpha"]), None, _ws_folders(sources))
+    _install(ws, _manifest(skills=["@Src/alpha"]), _ws_folders(sources))
     out = ws / ".claude" / "skills" / "alpha" / "SKILL.md"
     out.chmod(0o600)
     before = out.stat().st_ino
 
-    deploy_instructions(ws, _manifest(skills=["@Src/alpha"]), None, _ws_folders(sources))
+    _install(ws, _manifest(skills=["@Src/alpha"]), _ws_folders(sources))
     assert _mode(out) == 0o444
     assert out.stat().st_ino == before
 
@@ -341,14 +352,14 @@ def test_skills_mirror_handles_type_flips(ws, sources):
     (src / "flip_to_dir").write_text("i am a file", encoding="utf-8")
     (src / "flip_to_file").mkdir()
     (src / "flip_to_file" / "inner.md").write_text("inner", encoding="utf-8")
-    deploy_instructions(ws, _manifest(skills=["@Src/alpha"]), None, _ws_folders(sources))
+    _install(ws, _manifest(skills=["@Src/alpha"]), _ws_folders(sources))
 
     (src / "flip_to_dir").unlink()
     (src / "flip_to_dir").mkdir()
     (src / "flip_to_dir" / "inner.md").write_text("now a dir", encoding="utf-8")
     shutil.rmtree(src / "flip_to_file")
     (src / "flip_to_file").write_text("now a file", encoding="utf-8")
-    deploy_instructions(ws, _manifest(skills=["@Src/alpha"]), None, _ws_folders(sources))
+    _install(ws, _manifest(skills=["@Src/alpha"]), _ws_folders(sources))
 
     out = ws / ".claude" / "skills" / "alpha"
     assert (out / "flip_to_dir" / "inner.md").read_text(encoding="utf-8") == "now a dir"
@@ -386,7 +397,7 @@ def test_skills_tests_and_caches_are_not_deployed(ws, sources):
     ):
         (src / rel).parent.mkdir(parents=True, exist_ok=True)
         (src / rel).write_text("x", encoding="utf-8")
-    deploy_instructions(ws, _manifest(skills=["@Src/alpha"]), None, _ws_folders(sources))
+    _install(ws, _manifest(skills=["@Src/alpha"]), _ws_folders(sources))
 
     for target in (".claude", ".agents"):
         out = ws / target / "skills" / "alpha"
@@ -406,7 +417,7 @@ def test_skills_exclusion_matches_directory_names_only(ws, sources):
     for rel in ("tests", "tests.md", "scripts/test_utils.py", "test/SKILL.md"):
         (src / rel).parent.mkdir(parents=True, exist_ok=True)
         (src / rel).write_text("x", encoding="utf-8")
-    deploy_instructions(ws, _manifest(skills=["@Src/alpha"]), None, _ws_folders(sources))
+    _install(ws, _manifest(skills=["@Src/alpha"]), _ws_folders(sources))
 
     out = ws / ".claude" / "skills" / "alpha"
     for rel in ("tests", "tests.md", "scripts/test_utils.py", "test/SKILL.md"):
@@ -425,7 +436,7 @@ def test_skills_redeploy_removes_previously_deployed_tests(ws, sources):
         (out / rel).write_text("old", encoding="utf-8")
         (out / rel).chmod(0o444)
 
-    deploy_instructions(ws, _manifest(skills=["@Src/alpha"]), None, _ws_folders(sources))
+    _install(ws, _manifest(skills=["@Src/alpha"]), _ws_folders(sources))
     assert not (out / "tests").exists()
     assert not (out / "scripts" / "__pycache__").exists()
     assert (out / "SKILL.md").is_file()
@@ -435,11 +446,11 @@ def test_skills_redeploy_touches_nothing_with_excluded_dirs(ws, sources):
     _make_skill(sources, "alpha")
     (sources / "alpha" / "tests").mkdir()
     (sources / "alpha" / "tests" / "test_x.py").write_text("x", encoding="utf-8")
-    deploy_instructions(ws, _manifest(skills=["@Src/alpha"]), None, _ws_folders(sources))
+    _install(ws, _manifest(skills=["@Src/alpha"]), _ws_folders(sources))
 
     before = _tree_identity(ws / ".claude" / "skills")
     assert list(before) == [str(Path("alpha") / "SKILL.md")]
-    deploy_instructions(ws, _manifest(skills=["@Src/alpha"]), None, _ws_folders(sources))
+    _install(ws, _manifest(skills=["@Src/alpha"]), _ws_folders(sources))
     assert _tree_identity(ws / ".claude" / "skills") == before
 
 
@@ -471,11 +482,11 @@ def test_mirror_key_folds_case_and_unicode_form():
 def test_skills_redeploy_is_stable_for_non_ascii_names(ws, sources):
     src = _make_skill(sources, "alpha")
     (src / unicodedata.normalize("NFC", "résumé.md")).write_text("x", encoding="utf-8")
-    deploy_instructions(ws, _manifest(skills=["@Src/alpha"]), None, _ws_folders(sources))
+    _install(ws, _manifest(skills=["@Src/alpha"]), _ws_folders(sources))
 
     before = _tree_identity(ws / ".claude" / "skills")
     assert len(before) == 2
-    deploy_instructions(ws, _manifest(skills=["@Src/alpha"]), None, _ws_folders(sources))
+    _install(ws, _manifest(skills=["@Src/alpha"]), _ws_folders(sources))
     assert _tree_identity(ws / ".claude" / "skills") == before
 
 
@@ -485,7 +496,7 @@ def test_skills_redeploy_is_stable_for_non_ascii_names(ws, sources):
 
 def test_skills_deploy_also_mirrors_to_agents_dir(ws, sources):
     _make_skill(sources, "alpha")
-    report = deploy_instructions(ws, _manifest(skills=["@Src/alpha"]), None, _ws_folders(sources))
+    report = _install(ws, _manifest(skills=["@Src/alpha"]), _ws_folders(sources))
     assert report["deployed"]["agents_skills_deployed"] == ["alpha"]
     out = ws / ".agents" / "skills" / "alpha"
     assert (out / "SKILL.md").read_text(encoding="utf-8").endswith("\n\n# alpha")
@@ -496,7 +507,7 @@ def test_skills_prune_backs_up_ghost_in_agents_dir(ws, sources):
     ghost = ws / ".agents" / "skills" / "ghost"
     ghost.mkdir(parents=True)
     (ghost / "SKILL.md").write_text("hand-made", encoding="utf-8")
-    report = deploy_instructions(ws, _manifest(skills=[]), None, _ws_folders(sources))
+    report = _install(ws, _manifest(skills=[]), _ws_folders(sources))
     assert report["deployed"]["agents_skills_pruned"] == ["ghost"]
     assert not ghost.exists()
     backup = ws / ".agents" / "skills" / PRUNED_DIR / "ghost" / "SKILL.md"
@@ -507,7 +518,7 @@ def test_skills_absent_is_noop_for_agents_dir(ws, sources):
     # Pre-existing hand-placed skill dir must be left untouched when key absent.
     existing = ws / ".agents" / "skills" / "hand"
     existing.mkdir(parents=True)
-    report = deploy_instructions(ws, _manifest(skills=None), None, _ws_folders(sources))
+    report = _install(ws, _manifest(skills=None), _ws_folders(sources))
     assert report["deployed"]["agents_skills_deployed"] == []
     assert report["deployed"]["agents_skills_pruned"] == []
     assert existing.is_dir()
@@ -519,7 +530,7 @@ def test_skills_absent_is_noop_for_agents_dir(ws, sources):
 
 def test_deploy_never_creates_workspace_instruction_files(ws, sources):
     for _ in range(2):
-        report = deploy_instructions(ws, _manifest(), None, _ws_folders(sources))
+        report = _install(ws, _manifest(), _ws_folders(sources))
         assert report["warnings"] == []
         assert not any(key.startswith("instructions_") for key in report["deployed"])
         for name in (*ALL_TARGETS, "CLAUDE.md", "AGENTS.md", "GEMINI.md"):
@@ -535,7 +546,7 @@ def test_deploy_leaves_existing_instruction_files_untouched(ws, sources, body):
         target.write_text(body, encoding="utf-8")
         target.chmod(0o444)
     for _ in range(2):
-        deploy_instructions(ws, _manifest(), None, _ws_folders(sources))
+        _install(ws, _manifest(), _ws_folders(sources))
     for name in targets:
         assert (ws / name).read_text(encoding="utf-8") == body
         assert not (ws / (name + ".bak")).exists()
@@ -568,13 +579,11 @@ def _deploy_sp(ws, sources, agent_name: str | None = None):
         agents_dir = sources / "instructions" / "prompts" / "agents"
         files = sorted(agents_dir.glob("*.md")) if agents_dir.is_dir() else []
         agent_name = files[0].stem if len(files) == 1 else "game-master"
-    return deploy_instructions(
-        ws, _manifest(agent=agent_name), None, _ws_folders(sources)
-    )
+    return _install(ws, _manifest(), _ws_folders(sources), agent=agent_name)
 
 
 def _withdraw_sp(ws, sources):
-    return deploy_instructions(ws, _manifest(), None, _ws_folders(sources))
+    return _install(ws, _manifest(), _ws_folders(sources))
 
 
 def _prompt_source(sources: Path, text: str = PROMPT_SOURCE, name: str = "game-master.md") -> None:
@@ -599,9 +608,9 @@ def _settings(ws: Path) -> dict:
 def test_skills_and_system_prompt_deploy_without_workspace_instruction_files(ws, sources):
     _make_skill(sources, "alpha")
     _prompt_source(sources)
-    manifest = _manifest(skills=["@Src/alpha"], agent="game-master")
+    manifest = _manifest(skills=["@Src/alpha"])
     for _ in range(2):
-        report = deploy_instructions(ws, manifest, None, _ws_folders(sources))
+        report = _install(ws, manifest, _ws_folders(sources), agent="game-master")
         assert report["warnings"] == []
         assert report["deployed"]["skills_deployed"] == ["alpha"]
         assert AGENT_REL in report["deployed"]["system_prompt_written"]
@@ -616,6 +625,23 @@ def test_system_prompt_absent_is_noop(ws, sources):
     assert report["deployed"]["system_prompt_written"] == []
     assert report["deployed"]["system_prompt_withdrawn"] == []
     assert list(ws.iterdir()) == []
+
+
+def test_public_deploy_installs_general_purpose_and_never_falls_back_to_no_agent(ws, sources):
+    _make_skill(sources, "alpha")
+    manifest = _manifest(skills=["@Src/alpha"])
+    with pytest.raises(AgentDeployError, match="unknown Duet agent 'GeneralPurpose'"):
+        deploy_instructions(ws, manifest, None, _ws_folders(sources))
+    assert list(ws.iterdir()) == []
+
+    _prompt_source(
+        sources, "---\nname: GeneralPurpose\nkeep_coding_instructions: true\n---\nPartner.\n", "GeneralPurpose.md"
+    )
+    report = deploy_instructions(ws, manifest, None, _ws_folders(sources))
+    assert report["mode"] == "agent" and report["warnings"] == []
+    assert report["deployed"]["skills_deployed"] == ["alpha"]
+    assert ".claude/output-styles/GeneralPurpose.md" in report["deployed"]["system_prompt_written"]
+    assert not (ws / ".claude/agents").exists()
 
 
 # --- Claude Code agent --------------------------------------------------------
@@ -960,14 +986,12 @@ def test_system_prompt_agy_rename_prunes_stale_generated_agent_only(ws, sources)
 def test_system_prompt_agy_withdrawal_leaves_skills_and_handwritten_agents(ws, sources):
     _make_skill(sources, "alpha")
     _prompt_source(sources)
-    deploy_instructions(
-        ws, _manifest(skills=["@Src/alpha"], agent="game-master"), None, _ws_folders(sources)
-    )
+    _install(ws, _manifest(skills=["@Src/alpha"]), _ws_folders(sources), agent="game-master")
     mine = ws / ".agents/agents/mine/agent.md"
     mine.parent.mkdir(parents=True)
     mine.write_text("hand-written agent", encoding="utf-8")
 
-    report = deploy_instructions(ws, _manifest(skills=["@Src/alpha"]), None, _ws_folders(sources))
+    report = _install(ws, _manifest(skills=["@Src/alpha"]), _ws_folders(sources))
 
     assert AGY_REL in report["deployed"]["system_prompt_withdrawn"]
     assert not (ws / AGY_REL).parent.exists()
@@ -1381,7 +1405,7 @@ MCP_BANNER = f"  # {GENERATED_BANNER} (mcp_servers)"
 
 def _deploy_mcp(ws, sources, servers):
     manifest = _manifest(mcp_servers=servers)
-    return deploy_instructions(ws, manifest, None, _ws_folders(sources))
+    return _install(ws, manifest, _ws_folders(sources))
 
 
 def _mcp_of(ws: Path) -> list[dict]:
@@ -1527,9 +1551,9 @@ def test_mcp_servers_and_the_codex_prompt_share_config_toml(ws, sources):
     _prompt_source(sources)
     (ws / ".codex").mkdir()
     (ws / CODEX_REL).write_text("[features]\nx = true\n", encoding="utf-8")
-    manifest = _manifest(agent="game-master", mcp_servers={"stardew": {"url": URL}})
+    manifest = _manifest(mcp_servers={"stardew": {"url": URL}})
     for _ in range(2):
-        deploy_instructions(ws, manifest, None, _ws_folders(sources))
+        _install(ws, manifest, _ws_folders(sources), agent="game-master")
         assert tomllib.loads((ws / CODEX_REL).read_text(encoding="utf-8")) == {
             "model_instructions_file": "duet-instructions.md",
             "features": {"x": True},
@@ -1736,9 +1760,7 @@ def _foreign_dir(tmp_path: Path, name: str = "elsewhere") -> Path:
 def test_errors_empty_without_symlinks(ws, sources):
     _make_skill(sources, "alpha")
     _prompt_source(sources)
-    report = deploy_instructions(
-        ws, _manifest(skills=["@Src/alpha"], agent="game-master"), None, _ws_folders(sources)
-    )
+    report = _install(ws, _manifest(skills=["@Src/alpha"]), _ws_folders(sources), agent="game-master")
     assert report["errors"] == []
 
 
@@ -1748,9 +1770,7 @@ def test_symlinked_claude_dir_is_one_error_and_other_clients_deploy(ws, sources,
     _make_skill(sources, "alpha")
     _prompt_source(sources)
 
-    report = deploy_instructions(
-        ws, _manifest(skills=["@Src/alpha"], agent="game-master"), None, _ws_folders(sources)
-    )
+    report = _install(ws, _manifest(skills=["@Src/alpha"]), _ws_folders(sources), agent="game-master")
 
     assert list(outside.iterdir()) == []
     assert report["errors"] == [_symlink_error(".claude")]
@@ -1863,7 +1883,7 @@ def test_skills_symlinked_target_root_is_left_alone(ws, sources, tmp_path):
     (ws / ".agents/skills").symlink_to(outside, target_is_directory=True)
     _make_skill(sources, "alpha")
 
-    report = deploy_instructions(ws, _manifest(skills=["@Src/alpha"]), None, _ws_folders(sources))
+    report = _install(ws, _manifest(skills=["@Src/alpha"]), _ws_folders(sources))
 
     assert sorted(p.name for p in outside.iterdir()) == ["theirs"]
     assert report["deployed"]["agents_skills_deployed"] == []
@@ -1877,7 +1897,7 @@ def test_skills_prune_does_not_move_symlinked_skill(ws, sources, tmp_path):
     (ws / ".claude/skills").mkdir(parents=True)
     (ws / ".claude/skills/linked").symlink_to(outside, target_is_directory=True)
 
-    report = deploy_instructions(ws, _manifest(skills=[]), None, _ws_folders(sources))
+    report = _install(ws, _manifest(skills=[]), _ws_folders(sources))
 
     assert (ws / ".claude/skills/linked").is_symlink()
     assert (outside / "SKILL.md").is_file()
@@ -1888,11 +1908,11 @@ def test_skills_prune_does_not_move_symlinked_skill(ws, sources, tmp_path):
 def test_skills_prune_does_not_move_into_symlinked_backup(ws, sources, tmp_path):
     outside = _foreign_dir(tmp_path)
     _make_skill(sources, "alpha")
-    deploy_instructions(ws, _manifest(skills=["@Src/alpha"]), None, _ws_folders(sources))
+    _install(ws, _manifest(skills=["@Src/alpha"]), _ws_folders(sources))
     (ws / ".claude/skills/.pruned").mkdir()
     (ws / ".claude/skills/.pruned/alpha").symlink_to(outside, target_is_directory=True)
 
-    report = deploy_instructions(ws, _manifest(skills=[]), None, _ws_folders(sources))
+    report = _install(ws, _manifest(skills=[]), _ws_folders(sources))
 
     assert list(outside.iterdir()) == []
     assert (ws / ".claude/skills/alpha/SKILL.md").is_file()
@@ -1904,12 +1924,12 @@ def test_skills_prune_keeps_backup_holding_a_symlink(ws, sources, tmp_path):
     outside = _foreign_dir(tmp_path)
     (outside / "keep.txt").write_text("theirs", encoding="utf-8")
     _make_skill(sources, "alpha")
-    deploy_instructions(ws, _manifest(skills=["@Src/alpha"]), None, _ws_folders(sources))
+    _install(ws, _manifest(skills=["@Src/alpha"]), _ws_folders(sources))
     old_backup = ws / ".claude/skills/.pruned/alpha"
     old_backup.mkdir(parents=True)
     (old_backup / "link").symlink_to(outside, target_is_directory=True)
 
-    report = deploy_instructions(ws, _manifest(skills=[]), None, _ws_folders(sources))
+    report = _install(ws, _manifest(skills=[]), _ws_folders(sources))
 
     assert (old_backup / "link").is_symlink()
     assert (outside / "keep.txt").is_file()
@@ -1923,7 +1943,7 @@ def test_mirror_leaves_symlinks_inside_a_deployed_skill(ws, sources, tmp_path):
     skill = _make_skill(sources, "alpha")
     (skill / "nested").mkdir()
     (skill / "nested/f.txt").write_text("ours", encoding="utf-8")
-    deploy_instructions(ws, _manifest(skills=["@Src/alpha"]), None, _ws_folders(sources))
+    _install(ws, _manifest(skills=["@Src/alpha"]), _ws_folders(sources))
     out = ws / ".claude/skills/alpha"
     # A link where the source has a directory, and one where it has nothing.
     os.chmod(out / "nested/f.txt", 0o644)
@@ -1932,7 +1952,7 @@ def test_mirror_leaves_symlinks_inside_a_deployed_skill(ws, sources, tmp_path):
     (out / "stale").mkdir()
     (out / "stale/link").symlink_to(outside / "f.txt")
 
-    report = deploy_instructions(ws, _manifest(skills=["@Src/alpha"]), None, _ws_folders(sources))
+    report = _install(ws, _manifest(skills=["@Src/alpha"]), _ws_folders(sources))
 
     assert (out / "nested").is_symlink()
     assert (outside / "f.txt").read_text(encoding="utf-8") == "theirs"
@@ -1976,7 +1996,7 @@ def test_mirror_keeps_a_directory_holding_a_symlink_where_the_source_has_a_file(
         (ws / root / "skills/alpha/payload").mkdir(parents=True)
         (ws / root / "skills/alpha/payload/link").symlink_to(outside)
 
-    report = deploy_instructions(ws, _manifest(skills=["@Src/alpha"]), None, _ws_folders(sources))
+    report = _install(ws, _manifest(skills=["@Src/alpha"]), _ws_folders(sources))
 
     for root in (".claude", ".agents"):
         payload = ws / root / "skills/alpha/payload"
@@ -1993,12 +2013,12 @@ def test_skills_prune_keeps_a_skill_holding_a_relative_symlink_in_place(ws, sour
     # A relative link would point elsewhere one level deeper, inside `.pruned`.
     (ws.parent / "outside.txt").write_text("theirs", encoding="utf-8")
     _make_skill(sources, "alpha")
-    deploy_instructions(ws, _manifest(skills=["@Src/alpha"]), None, _ws_folders(sources))
+    _install(ws, _manifest(skills=["@Src/alpha"]), _ws_folders(sources))
     link = ws / ".claude/skills/alpha/link"
     link.symlink_to(Path("../../../../outside.txt"))  # a `Path`: Windows keeps a relative target as written
     assert link.read_text(encoding="utf-8") == "theirs"
 
-    report = deploy_instructions(ws, _manifest(skills=[]), None, _ws_folders(sources))
+    report = _install(ws, _manifest(skills=[]), _ws_folders(sources))
 
     assert link.is_symlink() and link.read_text(encoding="utf-8") == "theirs"
     assert not (ws / ".claude/skills/.pruned/alpha").exists()

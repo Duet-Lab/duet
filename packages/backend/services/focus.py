@@ -225,33 +225,20 @@ def render_context(context: Context, data: Path) -> str:
     return "\n".join(lines)
 
 
-def context_workspace_declarations(context: Context) -> tuple[list[str], dict]:
-    """Collect effective standalone `skills` and `mcp_servers` across `context`'s project tree.
+def _deploy_key(ref: str) -> str:
+    """The name an alpha path installs under, compared as the file systems of all three OSes do."""
+    tail = ref.rstrip("/").rsplit("/", 1)[-1]
+    return unicodedata.normalize("NFC", tail).casefold()
 
-    A descendant project overrides an ancestor project's skill of the same
-    deploy name; sibling branches keep their own entries so genuine collisions
-    surface during staging.
+
+def _walk_projects(context: Context, visit) -> None:
+    """Call `visit(node, inherited)` down `context`'s project tree, meta roots first.
+
+    `visit` returns what the node's children inherit. Every other root starts
+    from what the meta roots leave, so the meta project is an ancestor of all.
     """
-    raw_skills: list[tuple[int, str]] = []
-    overridden: set[int] = set()
-    merged_mcp: dict = {}
-
-    def _skill_key(ref: str) -> str:
-        tail = ref.rstrip("/").rsplit("/", 1)[-1]
-        return unicodedata.normalize("NFC", tail).casefold()
-
-    def walk(node: Node, inherited: dict[str, int]) -> dict[str, int]:
-        local = dict(inherited)
-        if node.manifest:
-            for ref in node.manifest.skills or []:
-                key = _skill_key(ref)
-                if key in local:
-                    overridden.add(local[key])
-                slot = len(raw_skills)
-                local[key] = slot
-                raw_skills.append((slot, ref))
-            if node.manifest.mcp_servers:
-                merged_mcp.update(node.manifest.mcp_servers)
+    def walk(node: Node, inherited):
+        local = visit(node, inherited)
         for child in node.children:
             if child.manifest is not None:
                 walk(child, local)
@@ -262,8 +249,58 @@ def context_workspace_declarations(context: Context) -> tuple[list[str], dict]:
         if root.manifest and root.manifest.meta:
             meta_inherited = walk(root, meta_inherited)
     for root in context.roots:
-        if not (root.manifest and root.manifest.meta):
+        if root.manifest and not root.manifest.meta:
             walk(root, meta_inherited)
 
-    skills = list(dict.fromkeys(ref for slot, ref in raw_skills if slot not in overridden))
-    return skills, merged_mcp
+
+def _inherited_refs(context: Context, key: str) -> list[str]:
+    """The effective alpha paths of the manifest list `key` across `context`'s project tree.
+
+    A descendant project overrides an ancestor's entry of the same deploy name;
+    sibling branches (additional projects included) keep their own entries, so
+    a genuine collision surfaces where they are installed.
+    """
+    raw: list[str] = []
+    overridden: set[int] = set()
+
+    def visit(node: Node, inherited: dict[str, int]) -> dict[str, int]:
+        local = dict(inherited)
+        for ref in getattr(node.manifest, key) or []:
+            name = _deploy_key(ref)
+            if name in local:
+                overridden.add(local[name])
+            local[name] = len(raw)
+            raw.append(ref)
+        return local
+
+    _walk_projects(context, visit)
+    return list(dict.fromkeys(ref for slot, ref in enumerate(raw) if slot not in overridden))
+
+
+def context_workspace_declarations(context: Context) -> tuple[list[str], dict]:
+    """Collect effective standalone `skills` and `mcp_servers` across `context`'s project tree.
+
+    A descendant project overrides an ancestor project's skill of the same
+    deploy name; sibling branches keep their own entries so genuine collisions
+    surface during staging.
+    """
+    merged_mcp: dict = {}
+
+    def visit(node: Node, inherited: dict) -> dict:
+        if node.manifest.mcp_servers:
+            merged_mcp.update(node.manifest.mcp_servers)
+        return inherited
+
+    _walk_projects(context, visit)
+    return _inherited_refs(context, "skills"), merged_mcp
+
+
+def context_workspace_modules(context: Context) -> list[str]:
+    """Collect the effective `modules` the projects of `context` give the agents of its workspace.
+
+    Inherited like `skills`, but kept apart: these join the agent's own
+    modules in its catalog, while `skills` go to the client as they are. The
+    compiler drops a module that two declarations bring from the same source
+    and refuses one name from two sources.
+    """
+    return _inherited_refs(context, "modules")

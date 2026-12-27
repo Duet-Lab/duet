@@ -1,4 +1,9 @@
-"""Bundle & agent-mode deployment: compile first, then install across Claude Code, Codex, Antigravity, and `.duet/modules/`."""
+"""Bundle & agent-mode deployment: compile first, then install across Claude Code, Codex, Antigravity, and `.duet/modules/`.
+
+`_install_project` takes the agent explicitly, so every mode of the installer is
+tested in a project folder; the public `deploy_instructions` always installs
+`GeneralPurpose` there.
+"""
 
 import json
 import os
@@ -7,8 +12,14 @@ import tomllib
 
 import pytest
 
+from services.agent_build import find_agent
 from services.agent_templates import AgentDeployError, AgentInstallError
-from services.deploy_instructions import CLAUDE_DISALLOWED_TOOL, GENERATED_BANNER, deploy_instructions
+from services.deploy_instructions import (
+    CLAUDE_DISALLOWED_TOOL,
+    GENERATED_BANNER,
+    _install_project,
+    deploy_instructions,
+)
 from services.manifest import read_manifest
 
 
@@ -21,10 +32,38 @@ def put(file, content):
     return file
 
 
+def lab_homes(ws, home):
+    return {"Role": str(ws), "role": str(ws), "Library": str(home)}
+
+
+def project_manifest(ws, **fields):
+    """Write `context.json` with `fields` and read it back as the deploy would."""
+    put(ws / "context.json", json.dumps({"version": 4, **fields}))
+    errors = []
+    manifest = read_manifest(ws, errors)
+    if not manifest:
+        raise AgentDeployError("context.json", errors[0]["description"])
+    return manifest
+
+
+def deploy_project(ws, home, **fields):
+    """The public deploy of the lab's project folder."""
+    return deploy_instructions(ws, project_manifest(ws, **fields), None, lab_homes(ws, home))
+
+
+def general_purpose(write_agent, *, modules=('"@Library/instructions/core/modules/b"',), additive=True):
+    write_agent(
+        name="GeneralPurpose",
+        modules=modules,
+        extra_front=f"keep_coding_instructions: {'true' if additive else 'false'}\n",
+        body="Partner layer.\n\n{{{duet.catalog}}}\n",
+    )
+
+
 @pytest.fixture
 def agent_lab(tmp_path):
     ws, home = tmp_path / "workspace", tmp_path / "sources"
-    homes = {"Role": str(ws), "role": str(ws), "Library": str(home)}
+    homes = lab_homes(ws, home)
     put(ws / "INDEX.md", "---\nfolder-type: project\nname: Role\n---\n")
     bundle = home / "instructions/core"
 
@@ -66,17 +105,15 @@ def agent_lab(tmp_path):
     put(home / "ordinary/tests/test.py", "excluded")
 
     def run(**overrides):
-        data = {"version": 4}
-        if not overrides:
-            data.update(agent="Role", skills=["@Library/ordinary"])
-        else:
-            data.update(overrides)
-        put(ws / "context.json", json.dumps(data))
-        errors = []
-        manifest = read_manifest(ws, errors)
-        if not manifest:
-            raise AgentDeployError("context.json", errors[0]["description"])
-        return deploy_instructions(ws, manifest, None, homes)
+        """Install the named `agent` (none when absent) with the other fields as `context.json`.
+
+        Without arguments: agent `Role` and skill `@Library/ordinary`.
+        """
+        fields = dict(overrides or {"agent": "Role", "skills": ["@Library/ordinary"]})
+        agent = fields.pop("agent", None)
+        manifest = project_manifest(ws, **fields)
+        spec = find_agent(agent, homes) if agent else None
+        return _install_project(ws, manifest, None, homes, spec)
 
     return ws, home, bundle, write_agent, run
 
@@ -158,7 +195,7 @@ def test_dual_deployment_of_skill_module_as_standalone_skill(agent_lab):
 
 
 def test_keep_coding_instructions_additive_mode_and_codex_coexistence(agent_lab):
-    ws, _, bundle, write_agent, run = agent_lab
+    ws, home, bundle, write_agent, run = agent_lab
     # Pre-existing user AGENTS.md in the project root (e.g. `@ДомоДел/AGENTS.md`).
     put(ws / "AGENTS.md", "# Existing Project Rules\nKeep user rules intact.\n")
     write_agent(
@@ -168,7 +205,7 @@ def test_keep_coding_instructions_additive_mode_and_codex_coexistence(agent_lab)
         body="Additive Duet layer.\n\n{{{duet.catalog}}}\n",
     )
 
-    report = run(agent="GeneralPurpose")
+    report = deploy_project(ws, home)
     assert report["mode"] == "agent" and not report["warnings"] and not report["errors"]
 
     # 1. Claude Code: `.claude/output-styles/GeneralPurpose.md` + `outputStyle` in settings.json.
@@ -201,7 +238,7 @@ def test_keep_coding_instructions_additive_mode_and_codex_coexistence(agent_lab)
 
     # Idempotent redeploy touches nothing.
     before = snapshot(ws)
-    run(agent="GeneralPurpose")
+    deploy_project(ws, home)
     assert snapshot(ws) == before
 
     # Switching from additive `GeneralPurpose` to replacement `Role` cleans additive artifacts
@@ -264,13 +301,157 @@ def test_transitive_requires_closure_and_conflict_rejection(agent_lab):
     {"workspace_type": "agent"},
     {"system_prompt": "@Library/style.md"},
     {"default_agent": "Role"},
+    {"agent": "Role"},
     {"agent": {"name": "Role", "workspace": "@Role"}},
 ])
 def test_retired_manifest_keys_are_rejected(agent_lab, old):
-    ws, _, _, _, run = agent_lab
+    ws, home, _, write_agent, _ = agent_lab
+    general_purpose(write_agent)
     with pytest.raises(AgentDeployError):
-        run(**old)
+        deploy_project(ws, home, **old)
     assert not snapshot(ws)
+
+
+USER_CLAUDE = {"agent": "Mine", "outputStyle": "Explanatory", "permissions": {"allow": ["Bash(ls)"]}}
+STARDEW = {"stardew": {"url": "http://localhost:24842"}}
+
+
+def install_role_over_user_settings(ws, write_agent, run):
+    """A folder with the user's own Claude and Codex settings, then what a retired `"agent": "Role"` left there."""
+    general_purpose(write_agent)
+    put(ws / ".claude/settings.json", json.dumps(USER_CLAUDE))
+    put(ws / ".claude/agents/Mine.md", "---\nname: Mine\ndescription: mine\n---\nHand-written.\n")
+    put(ws / ".codex/config.toml", 'model = "o3"\nmodel_instructions_file = "mine.md"\n')
+    run(agent="Role", skills=["@Library/ordinary"], mcp_servers=STARDEW)
+    assert json.loads((ws / ".claude/settings.json").read_text(encoding="utf-8"))["agent"] == "Role"
+
+
+def test_project_folder_moves_from_a_specialized_agent_to_general_purpose(agent_lab):
+    ws, home, _, write_agent, run = agent_lab
+    install_role_over_user_settings(ws, write_agent, run)
+
+    report = deploy_project(ws, home, skills=["@Library/ordinary"], mcp_servers=STARDEW)
+    assert report["mode"] == "agent" and not report["warnings"] and not report["errors"]
+
+    # Claude Code: the output style is selected; the user's own agent is back, Role is retired, not deleted.
+    assert json.loads((ws / ".claude/settings.json").read_text(encoding="utf-8")) == {
+        "agent": "Mine",
+        "outputStyle": "GeneralPurpose",
+        "permissions": {"allow": ["Bash(ls)"], "deny": [CLAUDE_DISALLOWED_TOOL]},
+    }
+    assert (ws / ".claude/agents/Mine.md").read_text(encoding="utf-8").endswith("Hand-written.\n")
+    assert "\nduet-retired: " in (ws / ".claude/agents/Role.md").read_text(encoding="utf-8")
+    assert "Partner layer." in (ws / ".claude/output-styles/GeneralPurpose.md").read_text(encoding="utf-8")
+    state = json.loads((ws / ".duet/prompt-state.json").read_text(encoding="utf-8"))
+    assert state["claude"]["user_output_style"] == "Explanatory"
+
+    # Codex: Role's replacing prompt is gone; the user's own instructions file is restored.
+    assert tomllib.loads((ws / ".codex/config.toml").read_text(encoding="utf-8")) == {
+        "model": "o3",
+        "model_instructions_file": "mine.md",
+        "project_doc_fallback_filenames": [".duet-instructions.md"],
+        "project_doc_max_bytes": 131072,
+        "mcp_servers": {"stardew": {"url": "http://localhost:24842"}},
+    }
+    assert not (ws / ".codex/duet-instructions.md").exists()
+    assert "Partner layer." in (ws / ".duet-instructions.md").read_text(encoding="utf-8")
+
+    # Antigravity and modules: only GeneralPurpose's own; Role's module `a` is backed up.
+    assert sorted(p.name for p in (ws / ".agents/agents").iterdir()) == ["GeneralPurpose"]
+    assert sorted(p.name for p in (ws / ".duet/modules").iterdir()) == [".pruned", "b"]
+    assert (ws / ".duet/modules/.pruned/a/SKILL.md").is_file()
+    assert (ws / ".claude/skills/ordinary/SKILL.md").is_file()
+    assert json.loads((ws / ".mcp.json").read_text(encoding="utf-8"))["mcpServers"] == {
+        "stardew": {"type": "http", "url": "http://localhost:24842"}
+    }
+
+    # The user's values survive the whole way: withdrawing restores what they had before Duet.
+    deploy_project(ws, home, skills=["@Library/ordinary"], mcp_servers=STARDEW)
+    run(skills=[], mcp_servers={})
+    assert json.loads((ws / ".claude/settings.json").read_text(encoding="utf-8")) == USER_CLAUDE
+    assert tomllib.loads((ws / ".codex/config.toml").read_text(encoding="utf-8")) == {
+        "model": "o3",
+        "model_instructions_file": "mine.md",
+    }
+    assert not (ws / ".duet/prompt-state.json").exists()
+
+
+def test_second_deploy_after_the_move_to_general_purpose_changes_nothing(agent_lab):
+    ws, home, _, write_agent, run = agent_lab
+    install_role_over_user_settings(ws, write_agent, run)
+    deploy_project(ws, home, skills=["@Library/ordinary"], mcp_servers=STARDEW)
+    before = snapshot(ws)
+    deploy_project(ws, home, skills=["@Library/ordinary"], mcp_servers=STARDEW)
+    assert snapshot(ws) == before
+
+
+def test_general_purpose_leaves_the_users_agent_key_to_the_user(agent_lab):
+    """An additive prompt doesn't take `agent`'s place, so withdrawing it doesn't bring back
+    an agent the user removed meanwhile."""
+    ws, home, _, write_agent, run = agent_lab
+    general_purpose(write_agent)
+    put(ws / ".claude/settings.json", json.dumps({"agent": "Mine"}))
+    put(ws / ".codex/config.toml", 'model_instructions_file = "mine.md"\n')
+    deploy_project(ws, home)
+    assert json.loads((ws / ".claude/settings.json").read_text(encoding="utf-8"))["agent"] == "Mine"
+    assert tomllib.loads((ws / ".codex/config.toml").read_text(encoding="utf-8"))["model_instructions_file"] == "mine.md"
+    assert not (ws / ".duet/prompt-state.json").exists()
+    settings = json.loads((ws / ".claude/settings.json").read_text(encoding="utf-8"))
+    del settings["agent"]
+    put(ws / ".claude/settings.json", json.dumps(settings))
+    put(ws / ".codex/config.toml", (ws / ".codex/config.toml").read_text(encoding="utf-8").replace(
+        'model_instructions_file = "mine.md"\n', ""))
+    run()  # a replacing agent selects both keys without taking a value of the user's
+    run(skills=[])
+    assert not (ws / ".claude/settings.json").exists()
+    assert not (ws / ".codex/config.toml").exists()
+
+
+def test_second_deploy_of_general_purpose_after_a_specialized_agent_changes_nothing(agent_lab):
+    ws, home, _, write_agent, run = agent_lab
+    general_purpose(write_agent)
+    run()
+    deploy_project(ws, home, skills=["@Library/ordinary"])
+    before = snapshot(ws)
+    deploy_project(ws, home, skills=["@Library/ordinary"])
+    assert snapshot(ws) == before
+
+
+@pytest.mark.parametrize("general_purpose_source", [None, "replacing"])
+def test_project_folder_without_an_additive_general_purpose_fails_and_keeps_what_is_installed(
+    agent_lab, general_purpose_source
+):
+    ws, home, _, write_agent, run = agent_lab
+    run()
+    if general_purpose_source == "replacing":
+        general_purpose(write_agent, additive=False)
+    before = snapshot(ws)
+    with pytest.raises(AgentDeployError, match="GeneralPurpose"):
+        deploy_project(ws, home, skills=["@Library/ordinary"])
+    assert snapshot(ws) == before
+    assert json.loads((ws / ".claude/settings.json").read_text(encoding="utf-8")) == {"agent": "Role"}
+
+
+def test_project_folder_refuses_a_workspace_tab_and_its_section(agent_lab, tmp_path):
+    ws, home, _, write_agent, _ = agent_lab
+    general_purpose(write_agent)
+    manifest = project_manifest(ws)
+    with pytest.raises(AgentDeployError, match="workspace tab"):
+        deploy_instructions(ws, manifest, None, lab_homes(ws, home), target=tmp_path / "tab")
+    with pytest.raises(AgentDeployError, match="section"):
+        deploy_instructions(ws, manifest, None, lab_homes(ws, home), section="# Workspace\n")
+    assert not snapshot(ws)
+
+
+def test_project_modules_are_not_installed_into_the_project_folder(agent_lab):
+    ws, home, _, write_agent, _ = agent_lab
+    general_purpose(write_agent)
+    report = deploy_project(ws, home, modules=["@Library/instructions/core/modules/a"])
+    assert report["deployed"]["modules_deployed"] == ["b"]
+    assert sorted(p.name for p in (ws / ".duet/modules").iterdir()) == ["b"]
+    for rel in (".claude/output-styles/GeneralPurpose.md", ".duet-instructions.md", ".agents/agents/GeneralPurpose/agent.md"):
+        text = (ws / rel).read_text(encoding="utf-8")
+        assert "`.duet/modules/b/SKILL.md`" in text and ".duet/modules/a/" not in text and "!alpha" not in text
 
 
 def test_switch_modes_and_prune_old_set(agent_lab):
@@ -518,15 +699,16 @@ def test_nested_git_repo_projects_do_not_duplicate_or_leak_codex_additive_prompt
     parent = tmp_path / "Roman"
     (parent / ".git").mkdir(parents=True)
     put(parent / "INDEX.md", "---\nfolder-type: project\nname: Roman\n---\n")
-    put(parent / "context.json", '{"version": 4, "agent": "GeneralPurpose"}\n')
+    put(parent / "context.json", '{"version": 4}\n')
 
     child_add = parent / "Anglosphere"
     put(child_add / "INDEX.md", "---\nfolder-type: project\nname: Anglosphere\n---\n")
-    put(child_add / "context.json", '{"version": 4, "agent": "GeneralPurpose"}\n')
+    put(child_add / "context.json", '{"version": 4}\n')
 
+    # Installed with a replacing agent, as a retired `"agent": "Specialist"` once did.
     child_full = parent / "TechEd"
     put(child_full / "INDEX.md", "---\nfolder-type: project\nname: TechEd\n---\n")
-    put(child_full / "context.json", '{"version": 4, "agent": "Specialist"}\n')
+    put(child_full / "context.json", '{"version": 4}\n')
 
     homes = {
         "Library": str(lib),
@@ -534,10 +716,16 @@ def test_nested_git_repo_projects_do_not_duplicate_or_leak_codex_additive_prompt
         "Anglosphere": str(child_add),
         "TechEd": str(child_full),
     }
-    for folder in (parent, child_add, child_full):
+    specialist = find_agent("Specialist", homes)
+
+    def install_specialist():
+        return _install_project(child_full, read_manifest(child_full, []), None, homes, specialist)
+
+    for folder in (parent, child_add):
         manifest = read_manifest(folder, [])
         assert manifest is not None
         deploy_instructions(folder, manifest, None, homes)
+    install_specialist()
 
     parent_cfg = tomllib.loads((parent / ".codex/config.toml").read_text(encoding="utf-8"))
     child_add_cfg = tomllib.loads((child_add / ".codex/config.toml").read_text(encoding="utf-8"))
@@ -555,9 +743,7 @@ def test_nested_git_repo_projects_do_not_duplicate_or_leak_codex_additive_prompt
     # Repeat deploy on full-replacement child is strictly idempotent (no mtime churn on config.toml).
     cfg_file = child_full / ".codex/config.toml"
     mtime_before = cfg_file.stat().st_mtime_ns
-    manifest_full = read_manifest(child_full, [])
-    assert manifest_full is not None
-    deploy_instructions(child_full, manifest_full, None, homes)
+    install_specialist()
     assert cfg_file.stat().st_mtime_ns == mtime_before
 
     # If the ancestor inside the same Git repo has a user AGENTS.md (causing Duet to generate
@@ -567,8 +753,48 @@ def test_nested_git_repo_projects_do_not_duplicate_or_leak_codex_additive_prompt
     assert manifest_parent is not None
     deploy_instructions(parent, manifest_parent, None, homes)
     assert (parent / "AGENTS.override.md").is_file()
-    child_report = deploy_instructions(child_full, manifest_full, None, homes)
+    child_report = install_specialist()
     assert any("AGENTS.override.md" in w for w in child_report["warnings"])
+
+
+def test_nested_specialist_project_moves_to_its_own_general_purpose_doc(tmp_path):
+    """A child project that a replacing agent left with `project_doc_fallback_filenames = []`
+    gets GeneralPurpose under its own file name, and the `[]` is not taken for the user's."""
+    lib = tmp_path / "Library"
+    put(lib / "INDEX.md", "---\nfolder-type: project\nname: Library\n---\n")
+    put(lib / "context.json", '{"version": 4}\n')
+    put(lib / "instructions/core/agents/GeneralPurpose.md",
+        "---\nname: GeneralPurpose\nkeep_coding_instructions: true\n---\nPartner body.\n")
+    put(lib / "instructions/core/agents/Specialist.md", "---\nname: Specialist\n---\nSpecialist body.\n")
+    parent = tmp_path / "Roman"
+    (parent / ".git").mkdir(parents=True)
+    child = parent / "TechEd"
+    for folder, name in ((parent, "Roman"), (child, "TechEd")):
+        put(folder / "INDEX.md", f"---\nfolder-type: project\nname: {name}\n---\n")
+        put(folder / "context.json", '{"version": 4}\n')
+    homes = {"Library": str(lib), "Roman": str(parent), "TechEd": str(child)}
+    deploy_instructions(parent, read_manifest(parent, []), None, homes)
+    _install_project(child, read_manifest(child, []), None, homes, find_agent("Specialist", homes))
+    cfg_file = child / ".codex/config.toml"
+    assert tomllib.loads(cfg_file.read_text(encoding="utf-8"))["project_doc_fallback_filenames"] == []
+
+    report = deploy_instructions(child, read_manifest(child, []), None, homes)
+    assert report["mode"] == "agent" and not report["errors"]
+    cfg = tomllib.loads(cfg_file.read_text(encoding="utf-8"))
+    own_doc = cfg["project_doc_fallback_filenames"][0]
+    assert cfg == {"project_doc_fallback_filenames": [own_doc], "project_doc_max_bytes": 131072}
+    assert own_doc != ".duet-instructions.md" and (child / own_doc).is_file()
+    assert "Partner body." in (child / own_doc).read_text(encoding="utf-8")
+    assert not (child / ".codex/duet-instructions.md").exists()
+    state_file = child / ".duet/prompt-state.json"
+    state = json.loads(state_file.read_text(encoding="utf-8")) if state_file.exists() else {}
+    assert "user_fallback_filenames" not in state.get("codex", {})
+    assert "\nduet-retired: " in (child / ".claude/agents/Specialist.md").read_text(encoding="utf-8")
+    assert not (child / ".agents/agents/Specialist").exists()
+
+    before = snapshot(child), (child / own_doc).stat().st_mtime_ns
+    deploy_instructions(child, read_manifest(child, []), None, homes)
+    assert (snapshot(child), (child / own_doc).stat().st_mtime_ns) == before
 
 
 def test_prompt_state_survives_mid_install_and_withdrawal_failures(tmp_path):
@@ -582,7 +808,7 @@ def test_prompt_state_survives_mid_install_and_withdrawal_failures(tmp_path):
 
     ws = tmp_path / "App"
     put(ws / "INDEX.md", "---\nfolder-type: project\nname: App\n---\n")
-    put(ws / "context.json", '{"version": 4, "agent": "GeneralPurpose"}\n')
+    put(ws / "context.json", '{"version": 4}\n')
     put(
         ws / ".claude/settings.json",
         '{\n  "outputStyle": "UserCustomStyle",\n  "permissions": {\n    "deny": [\n      "mcp__bb-bridge__update_environment_directory"\n    ]\n  }\n}\n',
@@ -610,12 +836,13 @@ def test_prompt_state_survives_mid_install_and_withdrawal_failures(tmp_path):
     r_retry = deploy_instructions(ws, m_agent, None, homes)
     assert not r_retry["errors"]
 
-    # 2. Break `.codex/config.toml` syntax, then withdraw `agent` from `context.json`.
+    # 2. Break `.codex/config.toml` syntax, then withdraw the agent.
     put(ws / ".codex/config.toml", "broken = [unclosed\n")
-    put(ws / "context.json", '{"version": 4}\n')
-    m_empty = read_manifest(ws, [])
-    assert m_empty is not None
-    r_broken_withdraw = deploy_instructions(ws, m_empty, None, homes)
+
+    def withdraw():
+        return _install_project(ws, m_agent, None, homes, None)
+
+    r_broken_withdraw = withdraw()
     assert any("not valid TOML" in w for w in r_broken_withdraw["warnings"])
     # Claude was restored and popped, while Codex state stays safely in `prompt-state.json`!
     saved_mid = tomllib.loads(
@@ -629,7 +856,9 @@ def test_prompt_state_survives_mid_install_and_withdrawal_failures(tmp_path):
     raw_valid_state = (ws / ".duet/prompt-state.json").read_text(encoding="utf-8")
     (ws / ".duet/prompt-state.json").write_text("{corrupt", encoding="utf-8")
     with pytest.raises(AgentDeployError, match="prompt-state.json"):
-        deploy_instructions(ws, m_empty, None, homes)
+        withdraw()
+    with pytest.raises(AgentDeployError, match="prompt-state.json"):
+        deploy_instructions(ws, m_agent, None, homes)
     (ws / ".duet/prompt-state.json").write_text(raw_valid_state, encoding="utf-8")
 
     # Repair `.codex/config.toml` to the Duet-deployed TOML and re-run withdrawal.
@@ -638,7 +867,7 @@ def test_prompt_state_survives_mid_install_and_withdrawal_failures(tmp_path):
         'project_doc_fallback_filenames = [".duet-instructions.md"]  # AUTO-GENERATED by Duet (system_prompt)\n'
         'project_doc_max_bytes = 131072  # AUTO-GENERATED by Duet (system_prompt)\n',
     )
-    r_clean_withdraw = deploy_instructions(ws, m_empty, None, homes)
+    r_clean_withdraw = withdraw()
     assert not r_clean_withdraw["warnings"]
     assert not (ws / ".duet/prompt-state.json").exists()
 

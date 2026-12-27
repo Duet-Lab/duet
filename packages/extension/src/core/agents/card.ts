@@ -23,7 +23,7 @@ import { Readiness } from './wrapperSetting';
  */
 
 export const NOT_A_WORKSPACE = 'Окно не открыто на проекте Duet';
-export const NO_AGENTS = 'В проекте нет агентов';
+export const NO_AGENTS = 'Нет своих агентов Claude Code';
 
 /** The text after «Чат открылся без агента X:». */
 export function failureText(reason: LaunchFailure): string {

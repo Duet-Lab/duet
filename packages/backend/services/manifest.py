@@ -3,11 +3,14 @@
 A project is a folder with `context.json`. Its declarations live in two files:
 
 - `context.json`, schema v4: `meta`, `git_repos`, `reference_repos`,
-  `description`, `mcp_servers`, and the instruction deployment declarations
-  `skills` (a list of @-paths to skill-modules or raw skills) and `agent`
-  (an agent name string such as `"GeneralPurpose"` or `"Midas"`).
-  Retired keys (`workspace_type`, `system_prompt`, `default_agent`, object
-  `agent`) are rejected; unrelated third-party keys are ignored.
+  `description`, `mcp_servers`, and two instruction declarations:
+  `skills` (alpha paths to the client's standalone skills, skill-modules
+  included) and `modules` (full alpha paths to bundle skill-modules,
+  `@<Project>/instructions/<bundle>/modules/<name>`, that the project gives
+  the agents of its tickets' workspaces). The project folder itself always
+  runs `GeneralPurpose`, so it declares no agent. Retired keys
+  (`workspace_type`, `system_prompt`, `default_agent`, `agent`) are rejected;
+  unrelated third-party keys are ignored.
 - the YAML frontmatter of the project's `INDEX.md`: `name` (required),
   `icon`, and `ticket-code` — a three-letter code of the project's own
   tickets (`DUE`), `inherit` (a desk working on the tickets of its nearest
@@ -31,6 +34,8 @@ import yaml
 
 from description import frontmatter_block, read_frontmatter
 
+from .at_paths import AtPathError, parse_at_path
+
 
 MANIFEST_FILENAME = "context.json"
 INDEX_FILENAME = "INDEX.md"
@@ -45,7 +50,12 @@ TICKET_CODE_FIELD = "ticket-code"
 # Codes that can't be assigned: a code names a folder in DuetData, and Windows
 # can't create folders with these names.
 RESERVED_TICKET_CODES = frozenset({"CON", "PRN", "AUX", "NUL"})
-_AGENT_NAME_RE = re.compile(r"\w[\w.-]*")
+# A project folder always runs `GeneralPurpose`; agents are chosen per BB thread.
+_NO_PROJECT_AGENT = (
+    "{key} is retired; a project folder always runs GeneralPurpose, and a BB thread "
+    "chooses its own agent. Give the agents of the project's tickets bundle modules "
+    'with "modules": ["@<Project>/instructions/<bundle>/modules/<name>"]'
+)
 
 
 @dataclass
@@ -58,7 +68,8 @@ class Manifest:
     reference_repos: dict[str, str] | None = None
     description: str | None = None
     skills: list[str] | None = None
-    agent: str | None = None
+    # Full alpha paths of bundle modules, canonical form; resolved where they are installed.
+    modules: list[str] | None = None
     # `mcp_servers` as written: the deploy checks the entries, so that one bad
     # server doesn't take the project out of the registry.
     mcp_servers: dict | None = None
@@ -236,9 +247,10 @@ def read_manifest(
         git_repos = dict(git_repos_raw)
 
     for retired_key, hint in (
-        ("workspace_type", 'workspace_type is retired; agents live in <Project>/instructions/<bundle>/agents/'),
-        ("system_prompt", 'system_prompt is retired; declare "agent": "<AgentName>" instead'),
-        ("default_agent", 'default_agent is not supported; declare "agent": "<AgentName>" instead'),
+        ("workspace_type", "workspace_type is retired; agents live in <Project>/instructions/<bundle>/agents/"),
+        ("system_prompt", _NO_PROJECT_AGENT.format(key="system_prompt")),
+        ("default_agent", _NO_PROJECT_AGENT.format(key="default_agent")),
+        ("agent", _NO_PROJECT_AGENT.format(key="agent")),
     ):
         if retired_key in data:
             _record_invalid(errors, manifest_path, folder, hint)
@@ -248,7 +260,7 @@ def read_manifest(
     if not ok:
         return None
 
-    agent, ok = _read_agent_name(data, errors, manifest_path, folder)
+    modules, ok = _read_module_paths(data, errors, manifest_path, folder)
     if not ok:
         return None
 
@@ -274,7 +286,7 @@ def read_manifest(
         reference_repos=ref_repos,
         description=description,
         skills=skills,
-        agent=agent,
+        modules=modules,
         mcp_servers=mcp_servers,
         ticket_code=ticket_code,
     )
@@ -326,27 +338,36 @@ def _read_at_path_list(
     return list(raw), True
 
 
-def _read_agent_name(
+def _read_module_paths(
     data: dict,
     errors: list[dict] | None,
     manifest_path: Path,
     folder: Path | str,
-) -> tuple[str | None, bool]:
-    """Parse optional `agent` name string (e.g. `"GeneralPurpose"`)."""
-    raw = data.get("agent")
+) -> tuple[list[str] | None, bool]:
+    """Parse optional `modules`: full alpha paths `@<Project>/instructions/<bundle>/modules/<name>`.
+
+    Only the form is checked here; whether the module exists is the business
+    of the deploy that installs it. Returns (canonical paths or None, ok).
+    """
+    raw, ok = _read_at_path_list(data, "modules", errors, manifest_path, folder)
     if raw is None:
-        return None, True
-    if isinstance(raw, str):
-        cleaned = raw.strip()
-        if cleaned and _AGENT_NAME_RE.fullmatch(cleaned):
-            return cleaned, True
-    _record_invalid(
-        errors,
-        manifest_path,
-        folder,
-        '`agent` must be an agent name string (e.g. "GeneralPurpose"), not an object or alpha path',
-    )
-    return None, False
+        return None, ok
+    modules: list[str] = []
+    for entry in raw:
+        try:
+            address = parse_at_path(entry)
+        except AtPathError:
+            address = None
+        parts = address.rest.split("/") if address else []
+        if len(parts) != 4 or parts[0] != "instructions" or parts[2] != "modules":
+            _record_invalid(
+                errors, manifest_path, folder,
+                f"`modules` entries must be full alpha paths "
+                f"@<Project>/instructions/<bundle>/modules/<name>, got {entry!r}",
+            )
+            return None, False
+        modules.append(f"@{address.head}/{address.rest}")
+    return modules, True
 
 
 def _read_index_fields(

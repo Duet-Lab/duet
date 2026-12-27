@@ -322,8 +322,15 @@ class TestDeployInstructionsEndpoint:
         skill.mkdir(parents=True)
         (skill / "SKILL.md").write_text("# myskill", encoding="utf-8")
         ManifestBuilder.workspace(ws_path, "Proj", skills=["@Proj/_src/myskill"])
+        agent = root_path / "instructions/core/agents/GeneralPurpose.md"
+        agent.parent.mkdir(parents=True)
+        agent.write_text(
+            "---\nname: GeneralPurpose\nkeep_coding_instructions: true\n---\n\nProject partner.\n",
+            encoding="utf-8",
+        )
         Scanner(db, repos_path=builder.get_repos_path()).scan()
         init_services(OrientationService(db), EntitiesService(db), time.time())
+        assert not (ws_path / ".claude").exists()
 
         response = await client.post(
             "/deploy-instructions", json={"workspace_path": str(ws_path)}
@@ -333,6 +340,8 @@ class TestDeployInstructionsEndpoint:
         assert data["status"] == "ok"
         assert "myskill" in data["deployed"]["skills_deployed"]
         assert (ws_path / ".claude" / "skills" / "myskill" / "SKILL.md").is_file()
+        assert (ws_path / ".claude/output-styles/GeneralPurpose.md").is_file()
+        assert not (root_path / ".claude").exists()
         assert not (ws_path / ".claude" / "CLAUDE.md").exists()
 
 

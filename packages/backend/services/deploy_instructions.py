@@ -1,36 +1,50 @@
-"""Deploy a workspace's instruction components into its Drive folder.
+"""Install compiled instructions into a project folder or an isolated agent environment.
 
-Triggered by Extension on workspace open (`POST /deploy-instructions`). Reads a
-workspace's `context.json` and writes client files inside the workspace. An ordinary
-workspace uses the declarations below. An agent workspace builds its
-prompt and skill set in staging before installation; failures raise AgentDeployError.
+A project folder (`deploy_instructions`, triggered by Extension on folder open via
+`POST /deploy-instructions`, or by the MCP tool) serves VS Code and a client
+started in it directly, never a BB thread. It always gets `GeneralPurpose`,
+the additive layer over the client's own coding instructions; `context.json`
+names no agent. Only GeneralPurpose's own modules are installed there: the
+project's `modules` are for the agents of its tickets' workspaces in BB. An
+agent environment (`deploy_agent_environment`: `@DuetData/agents/<Agent>` or a
+BB workspace tab) gets the agent it was built for, with the workspace's project
+modules. Either way the agent and its modules are compiled in staging before
+the first write; failures raise AgentDeployError.
 
-- ``skills`` → ``<workspace>/.claude/skills/<name>/`` (Claude Code) and
-  ``<workspace>/.agents/skills/<name>/`` (cross-client convention). Both targets
+- ``skills`` → ``<folder>/.claude/skills/<name>/`` (Claude Code) and
+  ``<folder>/.agents/skills/<name>/`` (cross-client convention). Both targets
   are Duet-managed: deploy the declared set, prune everything else. Deployed
   files are read-only (``0444``, or ``0555`` when the source file is
   executable). Test suites, eval sets and dev caches (``SKILL_EXCLUDED_DIRS``)
   are not deployed. Absent key → no-op; present (even ``[]``) → manage.
-- ``system_prompt`` → one Markdown prompt as the single source for three
-  clients: the agent ``.claude/agents/<name>.md`` + ``agent`` in
-  ``.claude/settings.json`` (Claude Code); ``.codex/duet-instructions.md`` +
-  ``model_instructions_file`` in ``.codex/config.toml`` (Codex); a custom agent
+- the agent's modules: in a project folder, GeneralPurpose's own →
+  ``<folder>/.duet/modules/<name>/``, pruned to the declared set. In an agent
+  environment each module is published once per source on the machine →
+  ``@DuetData/modules/<key>/<name>/``, and ``<environment>/.duet/modules.json``
+  binds the environment's module names to their keys; modules other
+  environments use are never pruned.
+- the agent's prompt, one source for three clients. A replacing agent
+  (``keep_coding_instructions: false``): ``.claude/agents/<name>.md`` +
+  ``agent`` in ``.claude/settings.json`` (Claude Code);
+  ``.codex/duet-instructions.md`` + ``model_instructions_file`` in
+  ``.codex/config.toml`` (Codex). An additive agent: an output style +
+  ``outputStyle`` (Claude Code); ``.duet-instructions.md`` as a project doc,
+  next to the user's ``AGENTS.md`` (Codex). Both: a custom agent
   ``.agents/agents/<name>/agent.md`` (Antigravity). Only Duet's own keys are
-  touched in the two shared config files; withdrawal (key absent) touches only
-  Duet's own keys and files. A Claude agent that a rename or a withdrawal leaves
-  behind is marked as retired and deleted 30 days later.
+  touched in the shared config files, and the user's values they displace are
+  kept in ``.duet/prompt-state.json`` and restored. Installing one agent over
+  another withdraws the other's files; a Claude agent left behind is marked as
+  retired and deleted 30 days later.
+- ``mcp_servers`` → the project MCP servers of Claude Code (``.mcp.json``),
+  Codex (``[mcp_servers.*]`` in ``.codex/config.toml``) and Antigravity
+  (``.agents/mcp_config.json``), together with the agent's own. Absent key and
+  no agent servers → no-op; present (even ``{}``) → exactly the declared set.
 
-In both modes ``mcp_servers`` → the project MCP servers of Claude Code
-(``.mcp.json``), Codex (``[mcp_servers.*]`` in ``.codex/config.toml``) and
-Antigravity (``.agents/mcp_config.json``). Absent key → no-op; present (even
-``{}``) → exactly the declared set.
-
-In both modes the workspace's change files are read and checked before anything
-else; the banner of a prompt or a skill names the last one that affects it
-(`changeset.py`).
+The change files are read and checked before anything else; the banner of a
+prompt or a skill names the last one that affects it (`changeset.py`).
 
 Nothing is written, replaced, moved or deleted through a symlink inside the
-workspace folder: a symlink found on such a path is left as it is and reported in
+folder: a symlink found on such a path is left as it is and reported in
 the result's ``errors``, and what lies behind it is skipped (`_SymlinkGuard`).
 
 All ``@<name>/<rest>`` declarations are resolved via `at_paths.resolve_at_path`.
@@ -46,6 +60,7 @@ import re
 import shutil
 import stat
 import tempfile
+import threading
 import unicodedata
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
@@ -174,6 +189,11 @@ def _merge_ref_versions(
             versions.merge(read_bundle_versions(bundle_dir, f"@{parsed.head}/instructions/{parts[1]}"))
 
 
+# The agent of every project folder. It must be additive: the folder keeps the
+# client's own coding instructions.
+PROJECT_FOLDER_AGENT = "GeneralPurpose"
+
+
 def deploy_instructions(
     project_folder: Path,
     manifest: Manifest,
@@ -182,23 +202,49 @@ def deploy_instructions(
     target: Path | None = None,
     section: str | None = None,
 ) -> dict:
-    """Deploy all instruction components declared in a project's `context.json`. Idempotent.
+    """Deploy `GeneralPurpose` and the project's `skills` and `mcp_servers` into its folder. Idempotent.
+
+    Installing over another agent, such as one a retired `agent` key once
+    selected, withdraws that agent's files and keeps the user's own settings.
 
     Returns ``{mode, notes, deployed, warnings, errors}`` on success.
-    ``errors`` lists the symlinks the deploy refused to follow. An invalid
-    change file or broken agent/module build raises AgentDeployError.
+    ``errors`` lists the symlinks the deploy refused to follow. A missing or
+    non-additive `GeneralPurpose`, an invalid change file, or a broken
+    agent/module build raises AgentDeployError before anything is written.
     """
     if target is not None:
         raise AgentDeployError(f"@{manifest.name}", "only an agent can be deployed into a workspace tab")
+    if section is not None:
+        raise AgentDeployError(
+            f"@{manifest.name}", "a workspace section belongs to an agent in a workspace tab, not to a project folder"
+        )
+    spec = find_agent(PROJECT_FOLDER_AGENT, project_folders)
+    if not spec.keep_coding_instructions:
+        raise AgentDeployError(
+            spec.prompt_ref,
+            f"{PROJECT_FOLDER_AGENT} is installed into project folders over the client's own coding "
+            "instructions and needs keep_coding_instructions: true",
+        )
+    return _install_project(project_folder, manifest, repos_path, project_folders, spec)
 
+
+def _install_project(
+    project_folder: Path,
+    manifest: Manifest,
+    repos_path: Path | None,
+    project_folders: dict[str, str],
+    spec: AgentSpec | None,
+) -> dict:
+    """Install `spec` (or withdraw any agent, for None) with the manifest's `skills` and `mcp_servers`.
+
+    The manifest's `modules` are not installed here: they belong to the agents
+    of the project's ticket workspaces.
+    """
     seen_cs: set[Path] = {project_folder / "instructions" / "changeset"}
     versions = read_versions(project_folder, manifest.name)
     for skill_ref in manifest.skills or []:
         _merge_ref_versions(skill_ref, repos_path, project_folders, versions, seen_cs)
-
-    spec: AgentSpec | None = None
-    if manifest.agent is not None:
-        spec = find_agent(manifest.agent, project_folders)
+    if spec is not None:
         _merge_ref_versions(spec.prompt_ref, repos_path, project_folders, versions, seen_cs)
         for mod_ref in spec.modules:
             _merge_ref_versions(mod_ref, repos_path, project_folders, versions, seen_cs)
@@ -213,7 +259,7 @@ def deploy_instructions(
             build = build_agent_bundle(spec, repos_path, project_folders, Path(tmp))
             for _, _, banner_ref, _ in build.modules:
                 _merge_ref_versions(banner_ref, repos_path, project_folders, versions, seen_cs)
-            prompt = _prompt_from_agent_build(build, section)
+            prompt = _prompt_from_agent_build(build, None)
             deployed.update(_deploy_skills(
                 project_folder, manifest.skills, repos_path, project_folders, warnings, guard, versions
             ))
@@ -288,7 +334,9 @@ def deploy_agent_environment(
     repos_path: Path | None,
     project_folders: dict[str, str],
     *,
+    shared_root: Path,
     section: str | None = None,
+    workspace_modules: list[str] | None = None,
     workspace_skills: list[str] | None = None,
     workspace_mcp_servers: dict | None = None,
 ) -> dict:
@@ -297,17 +345,24 @@ def deploy_agent_environment(
     seen_cs: set[Path] = set()
     versions = Versions()
     _merge_ref_versions(spec.prompt_ref, repos_path, project_folders, versions, seen_cs)
-    for mod_ref in spec.modules:
-        _merge_ref_versions(mod_ref, repos_path, project_folders, versions, seen_cs)
     for skill_ref in workspace_skills or []:
         _merge_ref_versions(skill_ref, repos_path, project_folders, versions, seen_cs)
 
     try:
         with tempfile.TemporaryDirectory(prefix="duet-agent-") as tmp:
             tmp_path = Path(tmp)
-            build = build_agent_bundle(spec, repos_path, project_folders, tmp_path / "agent")
-            for _, _, banner_ref, _ in build.modules:
-                _merge_ref_versions(banner_ref, repos_path, project_folders, versions, seen_cs)
+            build = build_agent_bundle(
+                spec, repos_path, project_folders, tmp_path / "agent",
+                shared_root=shared_root, workspace_modules=workspace_modules,
+            )
+            # A shared module's version belongs to its source, never to the
+            # agent or project that happened to deploy that module last.
+            source_versions: dict[str, Versions] = {}
+            for name, _, banner_ref, _ in build.modules:
+                key = build.module_keys[name]
+                if key not in source_versions:
+                    source_versions[key] = Versions()
+                    _merge_ref_versions(banner_ref, repos_path, project_folders, source_versions[key], set())
             prompt = _prompt_from_agent_build(build, section)
             warnings: list[str] = []
             staged_skills, _ = stage_standalone_skills(
@@ -327,7 +382,7 @@ def deploy_agent_environment(
                 target.mkdir(parents=True, exist_ok=True)
                 failures = _InstallFailures(ref)
                 guard = _SymlinkGuard(target, failures, strict=True)
-                deployed = _install_modules(target, build.modules, guard, versions)
+                deployed = _publish_modules(target, shared_root, build, guard, source_versions)
                 deployed.update(_install_skills(target, staged_skills, guard, versions, staged=True))
                 deployed.update(_install_prompt(target, prompt, failures, guard, versions))
                 deployed.update(_install_mcp_servers(target, servers, failures, guard))
@@ -423,6 +478,50 @@ def _deploy_skills(
         to_deploy.append((name, src, entry, False))
 
     return _install_skills(workspace_folder, to_deploy, guard, versions)
+
+
+# BB agents in different tabs can publish the same module concurrently. Never
+# prune another consumer's files just because this thread doesn't need them.
+_module_publication = threading.Lock()
+
+
+def _publish_modules(
+    target: Path, root: Path, build: AgentBuild, guard: _SymlinkGuard, source_versions: dict[str, Versions],
+) -> dict:
+    """Publish each module once per source on this machine and bind local names.
+
+    The index holds only the current environment's dependency closure. No
+    user-supplied absolute paths are passed from an environment to the bridge.
+    Old .duet/modules trees belong to prompts already in running sessions:
+    don't overwrite them or break existing sessions by pruning them.
+    """
+    index = target / DUET_DIR / "modules.json"
+    guard.blocked(index)  # the isolated environment guard raises on any link
+    # The previous generated index is for reporting only. A truncated or
+    # invalid file has no user state to recover and must not block repair.
+    previous: set[str] = set()
+    try:
+        data = json.loads(index.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("modules"), dict):
+            previous.update(data["modules"])
+    except (FileNotFoundError, ValueError):
+        pass
+    payload = json.dumps({"modules": build.module_keys}, ensure_ascii=False, sort_keys=True, indent=2)
+    shared_guard = _SymlinkGuard(root.parent, guard.errors, strict=True)
+    with _module_publication:
+        for name, src, ref, _ in build.modules:
+            key = build.module_keys[name]
+            dest = root / key / name
+            shared_guard.blocked(dest)
+            versions = source_versions[key]
+            banner = _banner(ref, versions.module(name) or versions.skill(name))
+            _mirror_tree_bytes(src, dest, banner, shared_guard, staged=True)
+        index.parent.mkdir(parents=True, exist_ok=True)
+        _write_if_changed(index, (payload + "\n").encode("utf-8"), mode=0o444)
+    return {
+        "modules_deployed": list(build.module_keys),
+        "modules_pruned": sorted(previous - build.module_keys.keys()),
+    }
 
 
 def _install_modules(target_folder: Path, modules, guard: _SymlinkGuard, versions: Versions) -> dict:
@@ -997,9 +1096,14 @@ def _write_prompt_state(workspace_folder: Path, state: dict, guard: _SymlinkGuar
 
 
 def _capture_pre_duet_claude_state(
-    workspace_folder: Path, state: dict, guard: _SymlinkGuard
+    workspace_folder: Path, state: dict, guard: _SymlinkGuard, *, replacing: bool
 ) -> dict:
-    """Snapshot user-owned keys in `.claude/settings.json` before Duet overwrites them."""
+    """Snapshot user-owned keys in `.claude/settings.json` before Duet overwrites them.
+
+    The user's `agent` is kept only when a replacing prompt takes its place: an
+    additive prompt leaves the key to the user, so withdrawing it must not bring
+    back a value the user has since removed, and a redeploy has nothing to save.
+    """
     claude_state = dict(state.get("claude") or {})
     settings_path = workspace_folder / CLAUDE_SETTINGS
     if guard.blocked(settings_path):
@@ -1007,7 +1111,7 @@ def _capture_pre_duet_claude_state(
     data = _load_json_object(settings_path, "", []) or {}
     active_agent = _selected_claude_agent(workspace_folder, guard)
     active_style = _selected_claude_output_style(workspace_folder, guard)
-    if CLAUDE_KEY in data and active_agent is None and "user_agent" not in claude_state:
+    if replacing and CLAUDE_KEY in data and active_agent is None and "user_agent" not in claude_state:
         claude_state["user_agent"] = data[CLAUDE_KEY]
     if CLAUDE_OUTPUT_STYLE_KEY in data and active_style is None and "user_output_style" not in claude_state:
         claude_state["user_output_style"] = data[CLAUDE_OUTPUT_STYLE_KEY]
@@ -1024,9 +1128,13 @@ def _capture_pre_duet_claude_state(
 
 
 def _capture_pre_duet_codex_state(
-    workspace_folder: Path, state: dict, guard: _SymlinkGuard
+    workspace_folder: Path, state: dict, guard: _SymlinkGuard, *, replacing: bool
 ) -> dict:
-    """Snapshot user-owned top-level keys in `.codex/config.toml` before Duet overwrites them."""
+    """Snapshot user-owned top-level keys in `.codex/config.toml` before Duet overwrites them.
+
+    The user's `model_instructions_file` is kept only when a replacing prompt
+    takes its place; an additive prompt leaves it to the user.
+    """
     codex_state = dict(state.get("codex") or {})
     config_path = workspace_folder / CODEX_CONFIG
     if guard.blocked(config_path):
@@ -1035,7 +1143,12 @@ def _capture_pre_duet_codex_state(
     if not loaded:
         return codex_state
     text, data = loaded
-    if CODEX_KEY in data and data[CODEX_KEY] != CODEX_KEY_VALUE and "user_model_instructions_file" not in codex_state:
+    if (
+        replacing
+        and CODEX_KEY in data
+        and data[CODEX_KEY] != CODEX_KEY_VALUE
+        and "user_model_instructions_file" not in codex_state
+    ):
         if not _toml_key_has_banner(text, CODEX_KEY):
             codex_state["user_model_instructions_file"] = data[CODEX_KEY]
     if CODEX_FALLBACK_KEY in data and "user_fallback_filenames" not in codex_state:
@@ -1088,8 +1201,9 @@ def _install_prompt(
     if state is None:
         return {"system_prompt_written": written, "system_prompt_withdrawn": withdrawn}
     banner = _banner(prompt.ref, versions.agent(prompt.name))
-    claude_state = _capture_pre_duet_claude_state(workspace_folder, state, guard)
-    codex_state = _capture_pre_duet_codex_state(workspace_folder, state, guard)
+    replacing = not prompt.keep_coding_instructions
+    claude_state = _capture_pre_duet_claude_state(workspace_folder, state, guard, replacing=replacing)
+    codex_state = _capture_pre_duet_codex_state(workspace_folder, state, guard, replacing=replacing)
     # Persist displaced pre-Duet user settings BEFORE mutating any client file so a partial
     # failure mid-install never loses the user's original configuration.
     _write_prompt_state(workspace_folder, {"claude": claude_state, "codex": codex_state}, guard)

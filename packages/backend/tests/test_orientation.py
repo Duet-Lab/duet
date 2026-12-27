@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from db import DatabaseManager
 from scanner import Scanner
+from services.focus import context_workspace_declarations, context_workspace_modules
 from services.orientation import (
     ACTIVE_LABEL,
     ACTIVE_ROOT_LABEL,
@@ -37,6 +38,19 @@ def _lab(tmp_path: Path, db: DatabaseManager, monkeypatch, **lab_manifest):
     ManifestBuilder.workspace(lab, "Lab", **lab_manifest)
     Scanner(db, repos_path=builder.get_repos_path()).scan()
     return builder, OrientationService(db), lab
+
+
+GENERAL_PURPOSE = (
+    "---\nname: GeneralPurpose\nicon: 🤝\ndescription: Partner\nkeep_coding_instructions: true\n---\n\nPartner.\n"
+)
+
+
+def _general_purpose(project: Path) -> Path:
+    """The agent of every project folder, in a bundle of `project`; returns its agents folder."""
+    agents = project / "instructions" / "duet-core" / "agents"
+    agents.mkdir(parents=True, exist_ok=True)
+    (agents / "GeneralPurpose.md").write_text(GENERAL_PURPOSE, encoding="utf-8")
+    return agents
 
 
 def _ticket(workspace: Path, shelf: str, folder: str, frontmatter: str = "") -> Path:
@@ -878,6 +892,7 @@ class TestDeployInstructionsService:
         skill.mkdir(parents=True)
         (skill / "SKILL.md").write_text("# myskill", encoding="utf-8")
         ManifestBuilder.workspace(ws_path, "Proj", skills=["@Proj/_src/myskill"])
+        _general_purpose(root_path)
         Scanner(db, repos_path=builder.get_repos_path()).scan()
 
         service = OrientationService(db)
@@ -886,6 +901,8 @@ class TestDeployInstructionsService:
         assert result["status"] == "ok"
         assert "myskill" in result["deployed"]["skills_deployed"]
         assert (ws_path / ".claude" / "skills" / "myskill" / "SKILL.md").is_file()
+        # A project folder runs GeneralPurpose over the client's own coding instructions.
+        assert (ws_path / ".claude" / "output-styles" / "GeneralPurpose.md").is_file()
         # Workspace rules are read from INDEX; no client instruction files are generated.
         assert not (ws_path / ".claude" / "CLAUDE.md").exists()
         assert not (ws_path / ".agents" / "rules" / "gemini.md").exists()
@@ -903,11 +920,10 @@ class TestOrientationCalibration:
     """A session's reading of its system prompt is echoed; the common one answers the right key."""
 
     def _calibrated(self, tmp_path, db, monkeypatch, key: str = "Lantern", body: str = "Common reading."):
-        builder, service, lab = _lab(tmp_path, db, monkeypatch, agent="Assistant")
-        agents_dir = lab / "instructions" / "assistant" / "agents"
-        agents_dir.mkdir(parents=True, exist_ok=True)
-        (agents_dir / "Assistant.md").write_text("---\nname: Assistant\nicon: 🤖\ndescription: Assistant\n---\n\nPrompt.\n", encoding="utf-8")
-        (agents_dir / "Assistant-calibration.md").write_text(
+        """Every project folder runs GeneralPurpose, so its calibration is the one beside that prompt."""
+        builder, service, lab = _lab(tmp_path, db, monkeypatch)
+        agents_dir = _general_purpose(lab)
+        (agents_dir / "GeneralPurpose-calibration.md").write_text(
             f"---\nkey: {key}\n---\n\n{body}\n", encoding="utf-8"
         )
         return service, lab
@@ -966,13 +982,13 @@ class TestOrientationCalibration:
         answer = service.get_orientation(str(ticket), key="Lantern", interpretation="Mine.")
         assert "Common reading." not in answer and answer.endswith("> Mine.")
 
-    def test_no_calibration_without_a_system_prompt(self, tmp_path, db, monkeypatch) -> None:
+    def test_no_calibration_without_general_purpose(self, tmp_path, db, monkeypatch) -> None:
         _, service, lab = _lab(tmp_path, db, monkeypatch)
         assert service.get_orientation(str(lab), key="Lantern", interpretation="Mine.").endswith("> Mine.")
 
     def test_no_calibration_without_the_file(self, tmp_path, db, monkeypatch) -> None:
         service, lab = self._calibrated(tmp_path, db, monkeypatch)
-        next(tmp_path.rglob("Assistant-calibration.md")).unlink()
+        next(tmp_path.rglob("GeneralPurpose-calibration.md")).unlink()
         assert service.get_orientation(str(lab), key="Lantern", interpretation="Mine.").endswith("> Mine.")
 
     @pytest.mark.parametrize("content", [
@@ -987,7 +1003,7 @@ class TestOrientationCalibration:
     def test_malformed_calibration_gives_nothing(self, tmp_path, db, monkeypatch, content, key) -> None:
         service, lab = self._calibrated(tmp_path, db, monkeypatch)
         plain = service.get_orientation(str(lab))
-        next(tmp_path.rglob("Assistant-calibration.md")).write_text(content, encoding="utf-8")
+        next(tmp_path.rglob("GeneralPurpose-calibration.md")).write_text(content, encoding="utf-8")
         assert service.get_orientation(str(lab), key=key, interpretation="Mine.") == (
             plain + "\n\n**Your interpretation, as sent:**\n\n> Mine."
         )
@@ -998,6 +1014,53 @@ class TestOrientationCalibration:
             "**User:** `Human`\n\n" + OUTSIDE_DUET + "\n\n**Your interpretation, as sent:**\n\n> Mine."
         )
 
+
+
+class TestWorkspaceModules:
+    """`modules` the projects of a ticket's tree give the agents of its workspace."""
+
+    def test_meta_ancestors_and_additional_projects_give_modules_apart_from_skills(
+        self, tmp_path, db, monkeypatch
+    ) -> None:
+        builder = DuetDataBuilder(tmp_path)
+        builder.add_root_workspace("Meta", meta=True)
+        builder.add_root_workspace("Biz")
+        builder.build(monkeypatch)
+        meta, biz = builder.get_root_workspace_path(0), builder.get_root_workspace_path(1)
+        lib = "@Meta/instructions/lib/modules"
+        ManifestBuilder.workspace(meta, "Meta", meta=True, modules=[f"{lib}/helpers", f"{lib}/plan"],
+                                  skills=["@Meta/_src/tool"])
+        ManifestBuilder.workspace(biz, "Biz", modules=["@Biz/instructions/biz/modules/Helpers"])
+        ManifestBuilder.workspace(biz / "Lab", "Lab", ticket_code="LAB",
+                                  modules=["@Lab/instructions/lab/modules/notes"])
+        ManifestBuilder.workspace(biz / "Side", "Side", modules=[
+            "@Side/instructions/side/modules/plan", "@Side/instructions/side/modules/review"])
+        ManifestBuilder.workspace(biz / "Away", "Away", modules=["@Away/instructions/away/modules/x"])
+        Scanner(db, repos_path=builder.get_repos_path()).scan()
+        _ticket(biz / "Lab", "work", "LAB001_Task", 'additional-projects: ["@Side"]\n')
+        context = OrientationService(db)._build_ticket_context("LAB001")
+
+        # A descendant overrides an ancestor's module of the same name, in any case;
+        # an additional project brings its own; a project outside the tree brings nothing.
+        assert context_workspace_modules(context) == [
+            "@Biz/instructions/biz/modules/Helpers",
+            "@Lab/instructions/lab/modules/notes",
+            "@Side/instructions/side/modules/plan",
+            "@Side/instructions/side/modules/review",
+        ]
+        assert context_workspace_declarations(context)[0] == ["@Meta/_src/tool"]
+
+    def test_siblings_keep_one_name_from_two_sources_for_the_compiler_to_refuse(
+        self, tmp_path, db, monkeypatch
+    ) -> None:
+        builder, service, lab = _lab(tmp_path, db, monkeypatch, ticket_code="LAB")
+        ManifestBuilder.workspace(lab / "A", "A", modules=["@A/instructions/a/modules/notes"])
+        ManifestBuilder.workspace(lab / "B", "B", modules=["@B/instructions/b/modules/notes"])
+        ManifestBuilder.workspace(lab / "C", "C", modules=["@A/instructions/a/modules/notes"])
+        Scanner(db, repos_path=builder.get_repos_path()).scan()
+        _ticket(lab, "work", "LAB001_Task", 'additional-projects: ["@A", "@B", "@C"]\n')
+        assert context_workspace_modules(service._build_ticket_context("LAB001")) == [
+            "@A/instructions/a/modules/notes", "@B/instructions/b/modules/notes"]
 
 class TestOrientationMcpTool:
     """The MCP tool takes the window's folders and returns the service's text unchanged."""
