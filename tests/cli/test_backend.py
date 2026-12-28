@@ -24,7 +24,7 @@ import pytest
 from duet import __version__
 
 SERVER = textwrap.dedent('''
-    import json, os, sys, threading, time
+    import json, os, socketserver, sys, threading, time
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
     from pathlib import Path
 
@@ -85,7 +85,14 @@ SERVER = textwrap.dedent('''
             if BEHAVIOR != "deaf":
                 threading.Thread(target=server.shutdown).start()
 
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    class Server(ThreadingHTTPServer):
+        def server_bind(self):
+            # HTTPServer looks up the host's name between bind and listen. A slow DNS on a
+            # CI machine then keeps the port closed longer than a start may take.
+            socketserver.TCPServer.server_bind(self)
+            self.server_name, self.server_port = self.server_address[:2]
+
+    server = Server(("127.0.0.1", port), Handler)
     server.serve_forever()
     server.server_close()
     if BEHAVIOR == "slow-exit":
