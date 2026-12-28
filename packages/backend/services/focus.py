@@ -147,6 +147,44 @@ def _tree(roots: list[Node]) -> tuple[str, list[Node]]:
     return f"{fence}text\n{text}\n{fence}", ordered
 
 
+def context_agents(context: Context) -> list[tuple[str, str]]:
+    """The agents the new-thread form offers in this ticket, in display order, each with the project that offers it.
+
+    The ticket's own projects (its owner and additional projects) speak first,
+    then their parents, then grandparents, and a meta project last. At the
+    same distance the more deeply nested project goes first (a desk before the
+    business it belongs to), then the order of the context. Within a manifest the
+    order is the order of its `agents`. A `project` entry counts only in the
+    ticket's own projects; a `subtree` entry counts in every ticket whose
+    context holds its project. An agent several projects declare belongs to
+    the nearest of them.
+    """
+    _, nodes = _tree(context.roots) if context.roots else ("", [])
+    own = [node for node in nodes if node.folder == context.owner.folder] + list(context.additional)
+    distance: dict[int, int] = {}
+    for node in own:
+        step = 0
+        while node:
+            distance[id(node)] = min(distance.get(id(node), step), step)
+            node, step = node.parent, step + 1
+    far = len(nodes) + 1
+
+    def depth(node: Node) -> int:
+        level = 0
+        while node.parent:
+            node, level = node.parent, level + 1
+        return level
+
+    ranked = sorted(enumerate(nodes), key=lambda item: (
+        item[1].manifest.meta, distance.get(id(item[1]), far), -depth(item[1]), item[0]))
+    offered: dict[str, str] = {}
+    for _, node in ranked:
+        for name, scope in (node.manifest.agents or {}).items():
+            if scope == "subtree" or distance.get(id(node)) == 0:
+                offered.setdefault(name, node.name)
+    return list(offered.items())
+
+
 def _repositories(context: Context, products: bool) -> list[str]:
     """The repos to name, product or reference ones. A repo with conflicting addresses is named nowhere."""
     return [alias for alias in (context.product_order if products else context.repositories)

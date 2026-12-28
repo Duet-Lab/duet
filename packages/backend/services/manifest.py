@@ -8,7 +8,10 @@ A project is a folder with `context.json`. Its declarations live in two files:
   included) and `modules` (full alpha paths to bundle skill-modules,
   `@<Project>/instructions/<bundle>/modules/<name>`, that the project gives
   the agents of its tickets' workspaces). The project folder itself always
-  runs `GeneralPurpose`, so it declares no agent. Retired keys
+  runs `GeneralPurpose`, so it declares no agent. `agents` lists, in display
+  order, the agents the new-thread form offers in the project's tickets:
+  `{"Genesis": "subtree", "Архивариус": "project"}`, where `subtree` reaches
+  nested projects and `project` stays in the project's own tickets. Retired keys
   (`workspace_type`, `system_prompt`, `default_agent`, `agent`) are rejected;
   unrelated third-party keys are ignored.
 - the YAML frontmatter of the project's `INDEX.md`: `name` (required),
@@ -75,6 +78,8 @@ class Manifest:
     mcp_servers: dict | None = None
     # `ticket-code` as written: a code (`DUE`), `inherit`, or None.
     ticket_code: str | None = None
+    # Agents offered in the new-thread form, in display order: name -> AGENT_SCOPES.
+    agents: dict[str, str] | None = None
 
     @property
     def own_ticket_code(self) -> str | None:
@@ -109,6 +114,9 @@ def read_manifest(
         - `invalid_workspace_index`: the frontmatter of `INDEX.md` can't be
           read, or `name` / `icon` has the wrong type. A bad `icon` is
           dropped and the workspace stays registered.
+        - `invalid_agents`: `agents` is not an object of agent names to
+          `subtree` or `project`. Only the field is dropped: a typo in the
+          form's list must not unregister the workspace.
         - `invalid_ticket_code`: `ticket-code` is neither three uppercase
           Latin letters nor `inherit`. Only the field is dropped, because a
           typo in the code must not unregister the whole workspace.
@@ -272,6 +280,8 @@ def read_manifest(
         )
         return None
 
+    agents = _read_agents(data.get("agents"), errors, manifest_path, folder)
+
     fields = _read_index_fields(Path(folder), errors)
     if fields is None:
         return None
@@ -289,7 +299,45 @@ def read_manifest(
         modules=modules,
         mcp_servers=mcp_servers,
         ticket_code=ticket_code,
+        agents=agents,
     )
+
+
+AGENT_SCOPES = ("subtree", "project")
+
+
+def _read_agents(
+    raw: object,
+    errors: list[dict] | None,
+    manifest_path: Path,
+    folder: Path | str,
+) -> dict[str, str] | None:
+    """Parse optional `agents`; keep the key order, which is the display order.
+
+    Whether each agent exists is not checked here: an unknown name just shows nothing.
+    """
+    if raw is None:
+        return None
+    problem = None
+    if not isinstance(raw, dict):
+        problem = f"`agents` must be an object when present, got {type(raw).__name__}"
+    else:
+        for name, scope in raw.items():
+            if not name.strip():
+                problem = "`agents` keys must be non-empty agent names"
+            elif scope not in AGENT_SCOPES:
+                problem = f"`agents[{name!r}]` must be one of {', '.join(AGENT_SCOPES)}, got {scope!r}"
+            if problem:
+                break
+    if problem:
+        if errors is not None:
+            errors.append({
+                "path": str(manifest_path),
+                "reason_code": "invalid_agents",
+                "description": f"context.json at {folder}: {problem}; field ignored",
+            })
+        return None
+    return dict(raw) or None
 
 
 def _record_invalid(

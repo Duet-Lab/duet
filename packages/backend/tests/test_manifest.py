@@ -550,3 +550,27 @@ def test_retired_fields_are_unrecognized(tmp_path, field):
     assert manifest is not None
     assert not hasattr(manifest, field)
     assert errors == []
+
+
+class TestAgents:
+    def test_keeps_declaration_order(self, tmp_path: Path) -> None:
+        agents = {"Genesis": "subtree", "Архивариус": "project", "ChiefEngineer": "subtree"}
+        _write(tmp_path, {"version": 4, "name": "X", "agents": agents})
+        errors: list[dict] = []
+        manifest = read_manifest(tmp_path, errors)
+        assert manifest is not None and errors == []
+        assert list(manifest.agents.items()) == list(agents.items())
+
+    def test_absent_or_empty_is_none(self, tmp_path: Path) -> None:
+        for payload in ({"version": 4, "name": "X"}, {"version": 4, "name": "X", "agents": {}}):
+            _write(tmp_path, payload)
+            assert read_manifest(tmp_path, []).agents is None
+
+    def test_invalid_drops_field_keeps_manifest(self, tmp_path: Path) -> None:
+        for bad in (["Genesis"], "Genesis", {"Genesis": "everywhere"}, {"Genesis": True}, {" ": "subtree"}):
+            _write(tmp_path, {"version": 4, "name": "X", "agents": bad})
+            errors: list[dict] = []
+            manifest = read_manifest(tmp_path, errors)
+            assert manifest is not None and manifest.name == "X", bad
+            assert manifest.agents is None, bad
+            assert [e["reason_code"] for e in errors] == ["invalid_agents"], bad

@@ -81,6 +81,7 @@ from services.focus import (
     Context,
     _tree,
     build_context,
+    context_agents,
     context_workspace_declarations,
     context_workspace_modules,
     focus_folders,
@@ -186,6 +187,17 @@ def _one_registry(method):
         with self.db.snapshot():
             return method(self, *args, **kwargs)
     return wrapper
+
+
+def _agent_key(name: str) -> str:
+    """Agent names are unique up to Unicode normalization and case."""
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+def _declared_agents(folder: Path) -> dict[str, str]:
+    """The `agents` a project's manifest declares, in its order."""
+    manifest = read_manifest(folder)
+    return (manifest.agents if manifest else None) or {}
 
 
 class OrientationService:
@@ -827,24 +839,39 @@ class OrientationService:
 
     @_one_registry
     def list_agents(self, ticket: str | None = None) -> list[dict]:
-        """Discover all agents across registered projects, marking UX visibility for `ticket`."""
+        """Discover all agents across registered projects; mark which the form offers and in what order.
+
+        An agent is `visible` only where a project's `agents` declares it (see
+        `context_agents`); `rank` is its place on the form and `offered_by` the
+        project that declares it there, both None when hidden.
+        Without `ticket`, every agent some project declares is visible. Hidden
+        agents stay listed: they can still be started by name.
+        """
         entities = self.db.get_workspaces()
         refs = self._refs_by_id(entities)
         project_folders = {ref.name: str(ref.folder) for ref in refs.values()}
         specs = discover_agents(project_folders, strict=False)
 
-        visible_projects: set[str] | None = None
-        if ticket is not None:
-            visible_projects = {e.name for e in entities if e.meta and e.parent_id is None}
+        if ticket is None:
+            order = [(name, ref.name) for ref in refs.values() for name in _declared_agents(ref.folder)]
+        else:
             try:
-                context = self._build_ticket_context(ticket)
-                visible_projects.update(node.name for node in _tree(context.roots)[1])
+                order = context_agents(self._build_ticket_context(ticket))
             except (TicketError, TicketLookupError):
-                pass
+                # The ticket can't be read: offer what the meta projects give everywhere.
+                order = [(name, refs[e.id].name) for e in self._meta_root_entities(entities) if e.id in refs
+                         for name, scope in _declared_agents(refs[e.id].folder).items()
+                         if scope == "subtree"]
+        ranks: dict[str, tuple[int, str]] = {}
+        for name, project in order:
+            ranks.setdefault(_agent_key(name), (len(ranks), project))
 
         base = self.agents_root
-        return [
-            {
+        rows = []
+        for spec in sorted(specs.values(), key=lambda s: s.name.casefold()):
+            rank, offered_by = (ranks.get(_agent_key(spec.name), (None, None))
+                                if spec.visible and not spec.retired else (None, None))
+            rows.append({
                 "name": spec.name,
                 "icon": spec.icon,
                 "description": spec.description,
@@ -854,10 +881,11 @@ class OrientationService:
                 "source": spec.prompt_ref,
                 "keep_coding_instructions": spec.keep_coding_instructions,
                 "retired": spec.retired,
-                "visible": bool(spec.visible) and (True if visible_projects is None else (spec.owner_project in visible_projects)),
-            }
-            for spec in sorted(specs.values(), key=lambda s: s.name.casefold())
-        ]
+                "visible": rank is not None,
+                "rank": rank,
+                "offered_by": offered_by,
+            })
+        return rows
 
     def deploy_instructions(self, target: str, ticket: str | None = None) -> dict:
         """Deploy a project folder's `context.json`, an instruction bundle, or an agent."""

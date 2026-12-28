@@ -183,16 +183,32 @@ async def test_agents_endpoint_and_bundle_deploy(lab, client):
         lab["proj"] / "instructions/domain/agents/ProjBot.md",
         '---\nname: ProjBot\nicon: 🛠️\ndescription: Domain\nmodules:\n  - "@Root/instructions/core/modules/m"\n---\nDomain prompt.\n',
     )
-    # 1. `GET /agents` lists all discovered agents; `?ticket=` filters UX visibility to ContextTree(ticket).
+    # 1. `GET /agents` lists all discovered agents. The form offers only those a project
+    # of the ticket's context declares in `agents`, nearest project first.
+    def declare(project: Path, agents: dict) -> None:
+        cfg = json.loads((project / "context.json").read_text(encoding="utf-8"))
+        cfg["agents"] = agents
+        (project / "context.json").write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
+
+    async def offered(query: str = "") -> list[str]:
+        rows = (await client.get("/agents" + query)).json()["agents"]
+        assert all((a["rank"] is None) == (not a["visible"]) for a in rows)
+        return [a["name"] for a in sorted((a for a in rows if a["visible"]), key=lambda a: a["rank"])]
+
     all_agents = (await client.get("/agents")).json()["agents"]
     assert [(a["name"], a["visible"]) for a in all_agents] == [
-        ("GeneralPurpose", True), ("GlobalBot", True), ("ProjBot", True)]
+        ("GeneralPurpose", False), ("GlobalBot", False), ("ProjBot", False)]
 
-    for_prj = {a["name"]: a["visible"] for a in (await client.get("/agents?ticket=PRJ001")).json()["agents"]}
-    assert for_prj == {"GeneralPurpose": True, "GlobalBot": True, "ProjBot": True}
-
-    for_oth = {a["name"]: a["visible"] for a in (await client.get("/agents?ticket=OTH001")).json()["agents"]}
-    assert for_oth == {"GeneralPurpose": True, "GlobalBot": True, "ProjBot": False}
+    declare(lab["root"], {"GlobalBot": "subtree", "GeneralPurpose": "project"})
+    declare(lab["proj"], {"ProjBot": "subtree"})
+    assert set(await offered()) == {"GlobalBot", "GeneralPurpose", "ProjBot"}
+    assert await offered("?ticket=PRJ001") == ["ProjBot", "GlobalBot"]
+    groups = {a["name"]: a["offered_by"] for a in (await client.get("/agents?ticket=PRJ001")).json()["agents"]}
+    assert groups == {"ProjBot": "Proj", "GlobalBot": "Root", "GeneralPurpose": None}
+    assert await offered("?ticket=OTH001") == ["GlobalBot"]
+    # A project lists an inherited agent again to put it higher in its own tickets.
+    declare(lab["proj"], {"GlobalBot": "subtree", "ProjBot": "subtree"})
+    assert await offered("?ticket=PRJ001") == ["GlobalBot", "ProjBot"]
 
     # 2. Bundle deploy `@Root/instructions/core` rebuilds GlobalBot and ProjBot (depends on module `m`).
     # A project folder names no agent: no bundle deploy puts one there.
@@ -556,6 +572,9 @@ class TestTabs:
         for project in (ws, lab["other"]):
             cfg = json.loads((project / "context.json").read_text(encoding="utf-8"))
             cfg["skills"] = ["@Root/instructions/lib/modules/shared-skill"]
+            if project == ws:
+                # `visible: false` in the agent's own file still hides a declared agent.
+                cfg["agents"] = {"Proj": "subtree", "HiddenProbe": "subtree"}
             (project / "context.json").write_text(json.dumps(cfg), encoding="utf-8")
         # Only `@Proj` has been deployed into; `@Other` never has.
         assert lab["service"].deploy_instructions("@Proj")["status"] == "ok"
