@@ -42,7 +42,9 @@ POINTER_FILE = ".org.ve68.duet"
 # Never copied into DuetData: development artifacts of a source tree.
 EXCLUDED = (".venv", "__pycache__", ".pytest_cache", "node_modules", ".git")
 
-HEALTH_TIMEOUT_S = 2.0
+# Windows refuses a connection to a closed localhost port only after about 2 s (it
+# retries the SYN), so a shorter timeout reads a stopped backend as a hung one.
+HEALTH_TIMEOUT_S = 5.0
 # A cold Python start on a busy machine takes seconds; a crash ends the wait at once.
 START_BUDGET_S = 15.0
 STOP_BUDGET_S = 10.0
