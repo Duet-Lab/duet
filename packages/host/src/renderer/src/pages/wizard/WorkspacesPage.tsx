@@ -56,7 +56,7 @@ export function WorkspacesPage({
       }
     }
     void load()
-  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  }, []) // eslint-disable-line @eslint-react/exhaustive-deps
 
   const handleScan = async (): Promise<void> => {
     setScanning(true)

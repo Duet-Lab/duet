@@ -55,12 +55,46 @@ def disk_lock():
         _disk_lock.release()
 
 
+# Held while a ticket's folder moves, with the write and the rollback that go with
+# the move, and while Duet writes a file into the folder that depends on where it
+# is: a write into the folder never lands between a move and its rollback. Per
+# ticket, unlike `disk_lock`. A plain move takes it inside `disk_lock` and waits at
+# most MOVE_FOLDER_WAIT_SECONDS; a move with branches takes it before it removes
+# anything and holds it until the move is written, taking `disk_lock` inside.
+# The bounded wait keeps the two orders from blocking each other. Reentrant, so
+# the move inside a held lock takes it again.
+_folder_locks: dict[str, threading.RLock] = {}
+_folder_locks_guard = threading.Lock()
+# How long a move waits for a write into the ticket's folder. The move already holds
+# `disk_lock`, so a long wait here would hold up every other ticket operation too; a
+# write that takes longer means a stalled drive, and the move fails with a clear error.
+MOVE_FOLDER_WAIT_SECONDS = 2
+
+
+@contextmanager
+def folder_lock(number: str, timeout: float = LOCK_TIMEOUT_SECONDS):
+    """Hold the lock of ticket `number`'s folder. Raises `FolderBusy` after `timeout` seconds; -1 waits."""
+    with _folder_locks_guard:
+        lock = _folder_locks.setdefault(number, threading.RLock())
+    if not lock.acquire(timeout=timeout):
+        raise FolderBusy(f"another write into the folder of {number} is still running; the drive "
+                         f"may be stalled. Nothing was changed. Try again.")
+    try:
+        yield
+    finally:
+        lock.release()
+
+
 class TicketError(Exception):
     """An operation can't be completed. The message says why and how to fix it."""
 
 
 class TicketStorageError(TicketError):
     """The shelves could not be read as a whole."""
+
+
+class FolderBusy(TicketStorageError):
+    """Another write holds the ticket's folder longer than the caller waits."""
 
 
 class TicketLookupError(TicketError):

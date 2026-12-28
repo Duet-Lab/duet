@@ -1,0 +1,60 @@
+# Runs the `duet` command's tests on macOS, Windows, and Linux, on every branch.
+
+name: Test Duet CLI
+
+on:
+  workflow_dispatch:
+
+  push:
+    paths:
+      - 'src/**'
+      - 'tests/cli/**'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - '.github/workflows/cli-test.yml'
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        env:
+          # Checkout runs a bare `git init`; naming the initial branch keeps
+          # Git from printing a hint about the default branch name.
+          GIT_CONFIG_COUNT: 1
+          GIT_CONFIG_KEY_0: init.defaultBranch
+          GIT_CONFIG_VALUE_0: main
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Run tests
+        run: uv run --locked pytest -q
+
+      # What a person does: install the command from the clone, then call it by name from elsewhere.
+      - name: Put the command folder on PATH
+        shell: bash
+        run: echo "${{ runner.temp }}/uv-bin" >> "$GITHUB_PATH"
+
+      - name: Install the command and run it from another folder
+        shell: bash
+        env:
+          UV_TOOL_DIR: ${{ runner.temp }}/uv-tools
+          UV_TOOL_BIN_DIR: ${{ runner.temp }}/uv-bin
+        run: |
+          uv tool install --editable .
+          cd "$RUNNER_TEMP"
+          duet --version
+          duet help
+          if DUET_POINTER_FILE="$RUNNER_TEMP/missing.json" duet backend status; then
+            echo "status without a pointer must fail"; exit 1
+          fi

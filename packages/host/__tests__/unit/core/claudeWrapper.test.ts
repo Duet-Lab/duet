@@ -16,6 +16,7 @@ import {
   statSync,
   writeFileSync,
   chmodSync,
+  cpSync,
   utimesSync
 } from 'fs'
 import { basename, dirname, join } from 'path'
@@ -42,8 +43,20 @@ import {
   type ClaudeWrapperDeps,
   type ClaudeWrapperResult
 } from '../../../src/core/claudeWrapper'
-import { deployBackend } from '../../../src/core/deploy'
 import { venvPythonPath } from '../../../src/core/backend'
+
+/**
+ * Swap DuetData/backend for a fresh copy of `resources/backend`, the way `duet backend deploy`
+ * does: copy beside it, then two renames.
+ */
+function swapBackend(paths: { resourcesPath: string; duetDataPath: string }): void {
+  const target = join(paths.duetDataPath, 'backend')
+  rmSync(`${target}.new`, { recursive: true, force: true })
+  cpSync(join(paths.resourcesPath, 'backend'), `${target}.new`, { recursive: true })
+  if (existsSync(target)) renameSync(target, `${target}.old`)
+  renameSync(`${target}.new`, target)
+  rmSync(`${target}.old`, { recursive: true, force: true })
+}
 
 const LAUNCHER_CS = join(import.meta.dirname, '../../../resources/claude-wrapper/launcher.cs')
 const PACKAGES = join(import.meta.dirname, '../../../..')
@@ -725,7 +738,7 @@ describe('core/claudeWrapper', () => {
         protocolLine() + 'echo started >&2\nread line\nexec "$@" --via-wrapper "$line"\n'
       writeFileSync(join(resources, 'backend', 'claude_wrapper.py'), blockingScript)
       const paths = { resourcesPath: resources, duetDataPath: fx.duetData, appVersion: '0.1.40' }
-      deployBackend(paths)
+      swapBackend(paths)
       await install()
       const layout = claudeWrapperLayout(fx.duetData)
 
@@ -735,7 +748,7 @@ describe('core/claudeWrapper', () => {
       child.stdout.on('data', (d) => (stdout += d))
       await new Promise<void>((resolve) => child.stderr.once('data', () => resolve()))
 
-      // The gap between deployBackend's two renames: there is no backend/ at all.
+      // The gap between the deploy's two renames: there is no backend/ at all.
       renameSync(join(fx.duetData, 'backend'), join(fx.duetData, 'backend.old'))
       const inGap = spawnSync(layout.launcherPath, [fx.fakeClaude, 'gap'], {
         input: 'go\n',
@@ -748,7 +761,7 @@ describe('core/claudeWrapper', () => {
       ])
       renameSync(join(fx.duetData, 'backend.old'), join(fx.duetData, 'backend'))
       // And a full deploy swap while the first launch is still running.
-      deployBackend(paths)
+      swapBackend(paths)
 
       const exit = new Promise<number | null>((resolve) => child.on('exit', resolve))
       child.stdin.end('go\nafter\n')

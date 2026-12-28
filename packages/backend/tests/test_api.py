@@ -1,5 +1,6 @@
 """Tests for server.py - HTTP API endpoints."""
 
+import os
 import time
 from datetime import datetime
 from pathlib import Path
@@ -13,7 +14,7 @@ from tests.fixtures import EntityFactory
 
 
 @pytest.mark.asyncio
-async def test_mcp_session_accepts_both_url_spellings(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_mcp_session_accepts_both_url_spellings(monkeypatch: pytest.MonkeyPatch, duet_data: Path) -> None:
     import server
     from mcp.server.fastmcp import FastMCP
 
@@ -69,6 +70,14 @@ class TestHealthEndpoint:
         assert "version" in data
         assert data["version"] == "test"
         assert "uptime_seconds" in data
+        assert data["pid"] == os.getpid()
+
+    async def test_health_reports_the_version_it_started_with(self, client: AsyncClient, duet_data: Path) -> None:
+        import mcp_handler
+
+        (duet_data / "backend" / "VERSION").write_text("replaced", encoding="utf-8")
+        assert (await client.get("/health")).json()["version"] == "test"
+        assert mcp_handler.health()["version"] == "test", "HTTP and MCP report one version"
 
 
 @pytest.mark.asyncio

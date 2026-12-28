@@ -29,7 +29,6 @@ export interface TicketRecord {
     /** Absolute path of the ticket folder. */
     folder: string;
     /** The ticket's own `additional-projects`; null when it has none. */
-    // eslint-disable-next-line @typescript-eslint/naming-convention
     additional_projects?: string[] | null;
     /** Absolute path of the workspace that owns the ticket. */
     owner?: string;
@@ -45,7 +44,6 @@ export interface TicketRecord {
 export interface TicketActionResponse {
     /** Markdown for people and agents; a failure starts with `Error:`. */
     text: string;
-    // eslint-disable-next-line @typescript-eslint/naming-convention
     is_error: boolean;
     tickets: TicketRecord[];
 }

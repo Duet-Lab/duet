@@ -26,12 +26,18 @@ on:
     branches: [main]
     paths:
       - 'packages/host/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.nvmrc'
       - '.github/workflows/build-host.yml'
 
   pull_request:
     branches: [main]
     paths:
       - 'packages/host/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.nvmrc'
 
 jobs:
   build:
@@ -50,36 +56,32 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+        env:
+          # Checkout runs a bare `git init`; naming the initial branch keeps
+          # Git from printing a hint about the default branch name.
+          GIT_CONFIG_COUNT: 1
+          GIT_CONFIG_KEY_0: init.defaultBranch
+          GIT_CONFIG_VALUE_0: main
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version-file: .nvmrc
           cache: 'npm'
 
-      # npm 10.9.x (идёт с Node 22) падает при разрешении зависимостей без
-      # lock-файла: "Cannot read properties of null (reading 'edgesOut')".
-      # На npm 11 то же дерево ставится.
-      - name: Update npm
-        run: npm install -g npm@11
-
-      - name: Delete package-lock.json
-        # package-lock.json сгенерирован на macOS и не содержит platform-specific
-        # optional deps для Linux/Windows (rollup, esbuild, etc.)
-        run: node -e "try{require('fs').unlinkSync('package-lock.json')}catch{}"
-
       - name: Install dependencies
-        run: npm install
+        run: npm ci
 
       - name: Build Electron app
         working-directory: packages/host
-        run: npm run build:${{ matrix.platform }}
+        # Releases are made by hand from the artifacts, so the build never publishes.
+        run: npm run build:${{ matrix.platform }} -- --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false  # Отключаем code signing для CI
 
       - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: duet-host-${{ matrix.platform }}
           path: |
@@ -89,4 +91,4 @@ jobs:
             packages/host/dist/*.AppImage
             packages/host/dist/*.deb
             packages/host/dist/*.snap
-          if-no-files-found: ignore
+          if-no-files-found: error

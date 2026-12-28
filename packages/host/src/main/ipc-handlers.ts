@@ -7,6 +7,7 @@ import { app, ipcMain, dialog, shell, BrowserWindow } from 'electron'
 import { existsSync } from 'fs'
 import { join } from 'path'
 import {
+  getConfigFile,
   readConfig,
   writeConfig,
   readPort,
@@ -16,17 +17,14 @@ import {
   isValidMachineName,
   saveUserName
 } from '../core/config'
+import { copyDuetDataReadme } from '../core/deploy'
+import { installClaudeWrapper, claudeWrapperLogLine } from '../core/claudeWrapper'
 import {
-  resolveDeployStatus,
-  runDeploy,
-  readDeployedVersion,
-  getDeployWarning,
-  readBuildSha,
-  findPython,
-  validatePython,
-  pythonInstallHint
-} from '../core/deploy'
-import { appendBackendLog, getBackendStatus, startBackend, stopBackend } from '../core/backend'
+  DUET_CLI_INSTALL_URL,
+  findDuetCli,
+  runBackendCommand,
+  type CliBackendStatus
+} from '../core/duet-cli'
 import { fixAgentIssue } from '../core/ai-clients'
 import { listBackendSources } from '../core/backend-sources'
 import type { HostSync } from '../core/host-sync'
@@ -44,12 +42,10 @@ import type {
   RootWorkspaceEntry,
   DeployStatus,
   BackendStatus,
-  PythonStatus,
   ScanResult,
   WorkspacesCache,
   MigrationResult
 } from '../shared/types'
-import type { ChildProcess } from 'child_process'
 
 // =============================================================================
 // ТИПЫ
@@ -89,87 +85,121 @@ function broadcastBackendStatus(status: BackendStatus): void {
   }
 }
 
-let isStarting = false
-let currentBackendProc: ChildProcess | null = null
+// =============================================================================
+// BACKEND, THROUGH THE `duet` COMMAND
+// =============================================================================
 
-/**
- * Сохраняет ref на процесс и слушает exit.
- * Backend — long-running сервер, любое самостоятельное завершение = ошибка.
- * Намеренная остановка (ensureBackendStopped / deploy) обнуляет ref ДО stop.
- */
-function monitorBackendProcess(proc: ChildProcess, duetDataPath: string): void {
-  currentBackendProc = proc
-  proc.on('exit', (code, signal) => {
-    if (proc !== currentBackendProc) return // stale listener
-    currentBackendProc = null
-    const detail = signal ? `сигнал ${signal}` : `код ${code}`
-    // Durable trace: a process killed by signal can't log its own death
-    appendBackendLog(duetDataPath, 'ERROR', `Backend завершился неожиданно (${detail})`)
-    broadcastBackendStatus({ state: 'error', error: `Backend упал (${detail})` })
-  })
+/** Shown wherever Host would run `duet` and can't find it. */
+export const DUET_CLI_MISSING = `Duet CLI не установлен. Передайте агенту инструкцию по установке: ${DUET_CLI_INSTALL_URL}`
+
+// The last status the command reported, and whether the command was found at all. Host
+// reads both synchronously (tray, wizard) and refreshes them after every backend action.
+let cliStatus: CliBackendStatus | null = null
+let cliMissing = false
+let isStarting = false
+// The status a failed deploy left. The failure stays the deploy status until the
+// backend's status changes, for example after an agent fixed and redeployed it.
+let statusAtFailure: string | null = null
+
+const statusKey = (status: CliBackendStatus | null): string =>
+  JSON.stringify([status?.installed ?? null, status?.running?.version ?? null])
+
+/** Run `duet backend <action>` for the installation this Host manages: its own pointer file. */
+const backendCommand = (
+  action: Parameters<typeof runBackendCommand>[1],
+  options: Omit<Parameters<typeof runBackendCommand>[2] & object, 'pointer'> = {}
+): Promise<CliBackendStatus> =>
+  runBackendCommand(duetCli(), action, { ...options, pointer: getConfigFile() })
+
+/** The `duet` executable; records and throws when there is none. */
+function duetCli(): string {
+  const cli = findDuetCli()
+  cliMissing = cli === null
+  if (!cli) throw new Error(DUET_CLI_MISSING)
+  return cli
+}
+
+function toBackendStatus(status: CliBackendStatus): BackendStatus {
+  return status.running
+    ? { state: 'running', version: status.running.version, uptime: status.running.uptime_seconds }
+    : { state: 'stopped' }
+}
+
+/** Ask the command for the backend's status and remember it. */
+export async function refreshBackendStatus(): Promise<BackendStatus> {
+  try {
+    cliStatus = await backendCommand('status')
+    return toBackendStatus(cliStatus)
+  } catch (e) {
+    cliStatus = null
+    return { state: 'error', error: e instanceof Error ? e.message : String(e) }
+  }
+}
+
+/** Why the tray and the wizard should warn about the backend, from the last status; or null. */
+export function backendWarning(): string | null {
+  if (cliMissing) return DUET_CLI_MISSING
+  if (cliStatus?.state === 'not_installed') return 'Backend не установлен'
+  if (cliStatus?.state === 'restart_needed') {
+    return `Установлена ${cliStatus.installed}, работает ${cliStatus.running?.version}: нужен перезапуск`
+  }
+  return null
+}
+
+/** The deploy status the window shows: a deploy under way or failed, else what is installed. */
+export function resolveDeployStatus(active: DeployStatus): DeployStatus {
+  if (active.state === 'deploying') return active
+  if (active.state === 'error' && statusKey(cliStatus) === statusAtFailure) return active
+  if (cliMissing) return { state: 'error', error: DUET_CLI_MISSING }
+  if (!cliStatus?.installed) return { state: 'idle' }
+  const warningReason = backendWarning()
+  return {
+    state: 'deployed',
+    version: cliStatus.installed,
+    ...(warningReason ? { warningReason } : {})
+  }
 }
 
 /**
- * Запускает бэкенд (используется IPC handler и auto-start).
- * Идемпотентен: если бэкенд уже запущен или запускается, ничего не делает.
+ * Start the backend unless it runs (auto-start and the Start button). The server belongs to
+ * no caller: closing Host doesn't stop it.
  *
- * Перед спавном проверяется migration.critical: если settings/machine конфиг невалиден или
- * future-version — backend не запускается, broadcast'им error со ссылкой на DuetPathsPage.
+ * A critical migration status (settings or machine config invalid or of a future version)
+ * keeps the backend from starting; the error points to DuetPathsPage.
  */
-export async function ensureBackendRunning(
-  duetDataPath: string,
-  migrationStatus: MigrationResult
-): Promise<void> {
+export async function ensureBackendRunning(migrationStatus: MigrationResult): Promise<boolean> {
   if (migrationStatus.critical) {
-    broadcastBackendStatus({
-      state: 'error',
-      error: migrationStatus.critical.description
-    })
-    return
+    broadcastBackendStatus({ state: 'error', error: migrationStatus.critical.description })
+    return false
   }
-
-  // If we already own a running process, just broadcast its status
-  if (currentBackendProc) {
-    const port = readPort()
-    const status = await getBackendStatus(duetDataPath, port)
-    if (status.state === 'running') {
-      broadcastBackendStatus(status)
-      return
-    }
-  }
-
-  // Already starting? (in-memory guard against concurrent calls)
-  if (isStarting) return
+  if (isStarting) return false
   isStarting = true
-
   broadcastBackendStatus({ state: 'starting', message: 'Запуск backend...' })
-
   try {
-    const port = readPort()
-    // Always stop first — kills orphans from previous Host sessions
-    await stopBackend(port, currentBackendProc)
-    const proc = await startBackend(duetDataPath, port)
-    monitorBackendProcess(proc, duetDataPath)
-    const status = await getBackendStatus(duetDataPath, port)
-    broadcastBackendStatus(status)
+    cliStatus = await backendCommand('start')
+    broadcastBackendStatus(toBackendStatus(cliStatus))
+    return cliStatus.running !== null
   } catch (e) {
-    const error = e instanceof Error ? e.message : String(e)
-    broadcastBackendStatus({ state: 'error', error })
+    broadcastBackendStatus({ state: 'error', error: e instanceof Error ? e.message : String(e) })
+    return false
   } finally {
     isStarting = false
   }
 }
 
-/**
- * Останавливает бэкенд (используется IPC handler и stop-on-quit).
- */
-export async function ensureBackendStopped(): Promise<void> {
-  const proc = currentBackendProc
-  currentBackendProc = null // Detach monitor — intentional stop, not a crash
-  const port = readPort()
-  broadcastBackendStatus({ state: 'stopping' })
-  await stopBackend(port, proc)
-  broadcastBackendStatus({ state: 'stopped' })
+/** Stop or restart the backend (the Stop and Restart buttons): one command each. */
+export async function changeBackend(action: 'stop' | 'restart'): Promise<void> {
+  broadcastBackendStatus(
+    action === 'stop'
+      ? { state: 'stopping' }
+      : { state: 'starting', message: 'Перезапуск backend...' }
+  )
+  try {
+    cliStatus = await backendCommand(action)
+    broadcastBackendStatus(toBackendStatus(cliStatus))
+  } catch (e) {
+    broadcastBackendStatus({ state: 'error', error: e instanceof Error ? e.message : String(e) })
+  }
 }
 
 // =============================================================================
@@ -283,189 +313,92 @@ export const setupIpcHandlers = (context: IpcHandlersContext): void => {
 
   // === Deploy ===
 
-  ipcMain.handle('deploy:get-status', () => {
-    const appState = context.getAppState()
-    const resolved = resolveDeployStatus(appState, app.getVersion(), deployStatus)
-    // Enrich deployed/up_to_date with warning flag for renderer sidebar
-    if (resolved.state === 'deployed' || resolved.state === 'up_to_date') {
-      const resourcesPath = app.isPackaged
-        ? process.resourcesPath
-        : join(__dirname, '../../resources-dev')
-      const buildSha = readBuildSha(resourcesPath)
-      const machineConfig = readMachineConfig()
-      const devBackendPath =
-        typeof machineConfig?.devBackendPath === 'string' ? machineConfig.devBackendPath : undefined
-      const warningReason = getDeployWarning(appState, app.getVersion(), buildSha, devBackendPath)
-      return { ...resolved, ...(warningReason ? { warningReason } : {}) }
-    }
-    return resolved
+  ipcMain.handle('deploy:get-status', async () => {
+    await refreshBackendStatus()
+    return resolveDeployStatus(deployStatus)
   })
 
   ipcMain.handle('deploy:start', async () => {
-    // Guard: prevent concurrent deploys
     if (deployStatus.state === 'deploying') {
       throw new Error('Deploy already in progress')
     }
-
     const state = context.getAppState()
     if (state.status !== 'ready' || !state.duetDataPath) {
       throw new Error('App not ready for deploy')
     }
+    const duetDataPath = state.duetDataPath
 
-    const appVersion = app.getVersion()
-    const resourcesPath = getResourcesPath()
-
-    // Dev overrides: only when deployChannel === 'dev'
+    // DEV deploys the chosen source; PROD, the backend that ships inside the app.
     const machineConfig = readMachineConfig()
     const isDev = machineConfig?.deployChannel === 'dev'
-    const deployChannel = isDev ? ('dev' as const) : ('prod' as const)
-    const backendSourcePath =
-      isDev && typeof machineConfig?.devBackendPath === 'string'
+    const source = isDev
+      ? typeof machineConfig?.devBackendPath === 'string'
         ? machineConfig.devBackendPath
         : undefined
-
-    // Guard: PROD deploy in dev Electron — bundled backend doesn't exist
-    if (!isDev && !app.isPackaged) {
-      const bundledBackend = join(resourcesPath, 'backend')
-      if (!existsSync(bundledBackend)) {
-        throw new Error(
-          'PROD-деплой недоступен в dev-режиме. Соберите приложение или переключитесь на DEV.'
-        )
-      }
-    }
-
-    // Python path must be configured before deploy
-    const pythonPath =
-      typeof machineConfig?.pythonPath === 'string' ? machineConfig.pythonPath : null
-    if (!pythonPath) {
-      throw new Error('Укажите путь к Python в настройках')
+      : join(getResourcesPath(), 'backend')
+    if (!isDev && !existsSync(source as string)) {
+      throw new Error(
+        'PROD-деплой недоступен в dev-режиме. Соберите приложение или переключитесь на DEV.'
+      )
     }
 
     setDeployStatus({ state: 'deploying', message: 'Начинаю деплой...' }, context)
-
-    // Detach old monitor — deploy will stop and restart backend
-    currentBackendProc = null
-
+    const log = (message: string): void => {
+      sendDeployLog(message)
+      setDeployStatus({ state: 'deploying', message }, context)
+    }
     try {
-      const port = readPort()
-      const proc = await runDeploy(
-        {
-          resourcesPath,
-          duetDataPath: state.duetDataPath,
-          appVersion,
-          backendSourcePath,
-          deployChannel,
-          claudeWrapperLauncherSource: getClaudeWrapperLauncherSource()
-        },
-        port,
-        pythonPath,
-        (message) => {
-          sendDeployLog(message)
-          setDeployStatus({ state: 'deploying', message }, context)
-        }
-      )
-      if (proc) monitorBackendProcess(proc, state.duetDataPath)
-      // Connect the AI clients to the deployed backend's MCP server, including clients
-      // installed since the last configure. Skip if the backend didn't start: there is
-      // no server to connect to.
-      if (proc) {
-        try {
-          context.agents.configureAgents(state.duetDataPath, port)
-        } catch (e) {
-          sendDeployLog(
-            `Конфигурация агентов после деплоя не удалась: ${e instanceof Error ? e.message : String(e)}`
-          )
-        }
+      cliStatus = await backendCommand('deploy', { source, onProgress: log })
+      broadcastBackendStatus(toBackendStatus(cliStatus))
+      // What belongs to Host: its README in DuetData, the Claude wrapper for VS Code (its
+      // outcome is only logged), and the AI clients connected to the backend's MCP server.
+      copyDuetDataReadme(hostResource('duetdata-readme.md'), duetDataPath)
+      const wrapper = await installClaudeWrapper({
+        duetDataPath,
+        hostVersion: app.getVersion(),
+        launcherSourcePath: hostResource('claude-wrapper', 'launcher.cs')
+      })
+      log(claudeWrapperLogLine(wrapper))
+      try {
+        context.agents.configureAgents(duetDataPath, readPort())
+      } catch (e) {
+        log(
+          `Конфигурация агентов после деплоя не удалась: ${e instanceof Error ? e.message : String(e)}`
+        )
       }
-      // Read actual VERSION (includes build metadata) instead of plain appVersion
-      const deployedVersion = readDeployedVersion(state.duetDataPath) ?? appVersion
-      const postDeployReason = getDeployWarning(
-        context.getAppState(),
-        app.getVersion(),
-        readBuildSha(resourcesPath),
-        backendSourcePath
-      )
-      setDeployStatus(
-        {
-          state: 'deployed',
-          version: deployedVersion,
-          ...(postDeployReason ? { warningReason: postDeployReason } : {})
-        },
-        context
-      )
-      context.updateAppState() // Refresh tray icon (clear deploy warning)
+      setDeployStatus(resolveDeployStatus({ state: 'idle' }), context)
     } catch (e) {
       const error = e instanceof Error ? e.message : String(e)
       sendDeployLog(`ОШИБКА: ${error}`)
+      await refreshBackendStatus()
+      statusAtFailure = statusKey(cliStatus)
       setDeployStatus({ state: 'error', error }, context)
-      context.updateAppState() // Refresh tray icon on error too
     }
-  })
-
-  // === Python ===
-
-  ipcMain.handle('python:detect', async (): Promise<PythonStatus> => {
-    // Check saved path first
-    const machineConfig = readMachineConfig()
-    const saved = typeof machineConfig?.pythonPath === 'string' ? machineConfig.pythonPath : null
-
-    if (saved) {
-      const result = await validatePython(saved)
-      if (result.state === 'found') return result
-      // Saved path invalid — fall through to auto-detect
-    }
-
-    // Auto-detect
-    const cmd = await findPython()
-    if (!cmd) {
-      return { state: 'not_found', hint: pythonInstallHint() }
-    }
-    return validatePython(cmd)
-  })
-
-  ipcMain.handle('python:validate', async (_event, path: string): Promise<PythonStatus> => {
-    return validatePython(path)
-  })
-
-  ipcMain.handle('python:save', (_event, path: string) => {
-    setMachineConfigKey('pythonPath', path)
-  })
-
-  ipcMain.handle('dialog:select-file', async (_event, defaultPath?: string) => {
-    const result = await dialog.showOpenDialog({
-      properties: ['openFile', 'showHiddenFiles'],
-      title: 'Выберите Python',
-      ...(defaultPath ? { defaultPath } : {})
-    })
-    if (result.canceled || result.filePaths.length === 0) {
-      return null
-    }
-    return result.filePaths[0]
+    context.updateAppState() // Tray: the warning follows the new status
   })
 
   // === Backend ===
 
-  ipcMain.handle('backend:get-status', async () => {
-    const state = context.getAppState()
-    if (!state.duetDataPath) return { state: 'stopped' } as BackendStatus
-    const port = readPort()
-    return getBackendStatus(state.duetDataPath, port)
-  })
+  // A read: it refreshes the remembered status but publishes nothing (Idle contract).
+  ipcMain.handle('backend:get-status', (): Promise<BackendStatus> => refreshBackendStatus())
 
   ipcMain.handle('backend:start', async () => {
-    const state = context.getAppState()
-    if (!state.duetDataPath) throw new Error('App not configured')
     const migration = context.getMigrationStatus()
     if (migration.critical) {
       throw new Error(`Не могу запустить backend: ${migration.critical.description}`)
     }
-    await ensureBackendRunning(state.duetDataPath, migration)
+    await ensureBackendRunning(migration)
+    context.updateAppState()
   })
 
   ipcMain.handle('backend:stop', async () => {
-    const state = context.getAppState()
-    if (!state.duetDataPath) return
-    await ensureBackendStopped()
+    await changeBackend('stop')
+    context.updateAppState()
+  })
+
+  ipcMain.handle('backend:restart', async () => {
+    await changeBackend('restart')
+    context.updateAppState()
   })
 
   // === AI Agents ===
@@ -571,10 +504,12 @@ function getResourcesPath(): string {
 }
 
 /**
- * The Windows wrapper launcher source (DUE069) in dev: the source tree next to out/main/
- * (as platform/tray.ts resolves icons). Packaged: undefined, and runDeploy takes
- * <resourcesPath>/resources/claude-wrapper/launcher.cs, where extraResources puts it.
+ * A file Host ships in its `resources/`: packaged, `<resourcesPath>/resources/`, where
+ * extraResources puts it; in dev, the source tree next to out/main/ (as platform/tray.ts
+ * resolves tray icons).
  */
-function getClaudeWrapperLauncherSource(): string | undefined {
-  return app.isPackaged ? undefined : join(__dirname, '../../resources/claude-wrapper/launcher.cs')
+function hostResource(...parts: string[]): string {
+  return app.isPackaged
+    ? join(process.resourcesPath, 'resources', ...parts)
+    : join(__dirname, '../../resources', ...parts)
 }

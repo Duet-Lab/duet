@@ -15,7 +15,6 @@ import type {
   RootWorkspaceEntry,
   DeployStatus,
   BackendStatus,
-  PythonStatus,
   AgentInfo,
   ScanResult,
   WorkspacesCache,
@@ -92,18 +91,6 @@ const api = {
     }
   },
 
-  // === Python ===
-
-  detectPython: (): Promise<PythonStatus> => ipcRenderer.invoke('python:detect'),
-
-  validatePython: (path: string): Promise<PythonStatus> =>
-    ipcRenderer.invoke('python:validate', path),
-
-  savePythonPath: (path: string): Promise<void> => ipcRenderer.invoke('python:save', path),
-
-  selectFile: (defaultPath?: string): Promise<string | null> =>
-    ipcRenderer.invoke('dialog:select-file', defaultPath),
-
   // === Backend ===
 
   getBackendStatus: (): Promise<BackendStatus> => ipcRenderer.invoke('backend:get-status'),
@@ -111,6 +98,8 @@ const api = {
   startBackend: (): Promise<void> => ipcRenderer.invoke('backend:start'),
 
   stopBackend: (): Promise<void> => ipcRenderer.invoke('backend:stop'),
+
+  restartBackend: (): Promise<void> => ipcRenderer.invoke('backend:restart'),
 
   onBackendStatusChanged: (callback: (status: BackendStatus) => void): (() => void) => {
     const handler = (_event: Electron.IpcRendererEvent, status: BackendStatus): void => {

@@ -18,6 +18,7 @@ import faulthandler
 import functools
 import json
 import logging
+import os
 import signal
 import sys
 import time
@@ -36,6 +37,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Mount, Route
 
+import instance
 from config import (
     ConfigError,
     get_db_path,
@@ -44,6 +46,7 @@ from config import (
     get_port,
     get_root_workspace_folders,
     get_version,
+    running_version,
 )
 from services import navigator
 from services.agent_templates import AgentDeployError
@@ -136,13 +139,18 @@ def setup_logging() -> None:
 
 
 async def health_handler(request: Request) -> JSONResponse:
-    """GET /health - Health check with version and uptime."""
+    """GET /health - the version this server started with, its uptime, and its process.
+
+    The version is the one installed when the app was created (`running_version`), not
+    the file's current text: a deploy that replaced the files doesn't change what runs.
+    """
     uptime = int(time.time() - _start_time) if _start_time else 0
     return JSONResponse(
         {
             "status": "ok",
-            "version": get_version(),
+            "version": running_version(),
             "uptime_seconds": uptime,
+            "pid": os.getpid(),
         }
     )
 
@@ -471,8 +479,8 @@ async def _initial_scan_and_watch() -> None:
 
     Runs as a background task after the server starts listening: the scan
     walks all root workspace folders (CloudStorage mounts — seconds on a cold
-    cache) and must never block /health, or Host kills the backend during
-    startup. Every outcome — success with timing, or failure with full
+    cache) and must never block /health, or `duet backend start` gives up on the
+    server and ends it. Every outcome — success with timing, or failure with full
     traceback — is logged so a dead scan is always diagnosable.
     """
     try:
@@ -518,10 +526,10 @@ async def lifespan(app: Starlette):
     init_services(orientation_service, entities_service, _start_time)
     set_scan_runner(run_scan_with_cache)
 
-    logger.info(f"Duet backend started (version {get_version()})")
+    logger.info(f"Duet backend started (version {running_version()})")
 
     # Setup signal handlers for graceful shutdown
-    # add_signal_handler is Unix-only; on Windows host uses POST /stop
+    # add_signal_handler is Unix-only; `duet backend stop` uses POST /stop everywhere
     if sys.platform != 'win32':
         loop = asyncio.get_event_loop()
 
@@ -533,9 +541,9 @@ async def lifespan(app: Starlette):
             loop.add_signal_handler(sig, handle_signal)
 
     # Initial scan + manifest watcher — run as a background task, NOT inline.
-    # Inline scan delays uvicorn's listen socket: Host polls /health with a
-    # short budget and SIGKILLs the process if it doesn't answer in time —
-    # a silent death with nothing in the log. See _initial_scan_and_watch.
+    # Inline scan delays uvicorn's listen socket: `duet backend start` polls
+    # /health with a short budget and ends the process if it doesn't answer in
+    # time. See _initial_scan_and_watch.
     global _watcher, _initial_scan_task
     _watcher = ManifestWatcher(
         on_scan=run_scan_with_cache,
@@ -590,11 +598,13 @@ def create_app() -> Starlette:
         Mount("/mcp", app=mcp_app),
     ]
 
-    return Starlette(
+    app = Starlette(
         routes=routes,
         middleware=[Middleware(MCPPathMiddleware)],
         lifespan=lifespan,
     )
+    running_version()  # The snapshot is taken now, when the app the process runs is created.
+    return app
 
 
 async def run_server(port: int, host: str = "127.0.0.1") -> None:
@@ -620,13 +630,10 @@ async def run_server(port: int, host: str = "127.0.0.1") -> None:
 
     # Graceful shutdown: tell uvicorn to exit, then wait with timeout.
     #
-    # When managed by Host (normal mode):
-    #   Host sends SIGTERM → SIGKILL if needed. The timeout below never fires.
-    #
-    # When running standalone (dev/testing, no Host):
-    #   No external process to send SIGTERM. Without timeout, open MCP/SSE
-    #   connections would keep uvicorn alive forever after /stop.
-    #   The 1s timeout + cancel() is the only safety net.
+    # `duet backend stop` asks with /stop and waits for the process to exit;
+    # it never ends the process itself. Without the timeout, open MCP/SSE
+    # connections would keep uvicorn alive forever after /stop, so the 1 s
+    # timeout + cancel() is what makes /stop end the process.
     server.should_exit = True
     try:
         await asyncio.wait_for(server_task, timeout=SHUTDOWN_TIMEOUT_S)
@@ -685,6 +692,14 @@ def main() -> None:
 
     # Read port from config (validated above)
     port = get_port()
+
+    # One backend per DuetData: a second one, on another port, stops here.
+    try:
+        instance.hold(duet_data, port)
+    except instance.AlreadyRunning as e:
+        logger.error(f"Not starting: {e}")
+        print(f"Not starting: {e}", file=sys.stderr)
+        sys.exit(1)
 
     logger.info(f"Starting Duet backend on 127.0.0.1:{port}")
     logger.info(f"DuetData path: {duet_data}")

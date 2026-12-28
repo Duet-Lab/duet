@@ -62,8 +62,9 @@ def reset_cache() -> None:
 
     Call this after changing pointer file (for testing).
     """
-    global _pointer
+    global _pointer, _running_version
     _pointer = None
+    _running_version = None
 
 
 # === Path getters ===
@@ -290,6 +291,21 @@ def get_root_workspace_folders() -> list[str]:
 
     # Normalize Unicode: macOS filesystem may use NFD
     return [unicodedata.normalize("NFC", f) for f in resolved]
+
+
+_running_version: str | None = None
+
+
+def running_version() -> str:
+    """The version this process started with: VERSION as it was at the first call.
+
+    A deploy replaces VERSION while an old server may still run; HTTP and MCP
+    both report this one snapshot, so neither names files the process doesn't run.
+    """
+    global _running_version
+    if _running_version is None:
+        _running_version = get_version()
+    return _running_version
 
 
 def get_version() -> str:

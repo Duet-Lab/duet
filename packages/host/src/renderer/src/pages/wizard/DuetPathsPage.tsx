@@ -67,9 +67,13 @@ export function DuetPathsPage({
   const [userNameError, setUserNameError] = useState<string | null>(null)
   const [savingUserName, setSavingUserName] = useState(false)
 
-  useEffect(() => {
+  // A user name saved elsewhere replaces the field's value, adjusted during render
+  // (https://react.dev/learn/you-might-not-need-an-effect#adjusting-some-state-when-a-prop-changes).
+  const [shownUserName, setShownUserName] = useState(appState.userName)
+  if (appState.userName !== shownUserName) {
+    setShownUserName(appState.userName)
     setUserName(appState.userName)
-  }, [appState.userName])
+  }
   const [rootWorkspaces, setRootWorkspaces] = useState<RootWorkspaceEntry[]>([])
   const [folderError, setFolderError] = useState<string | null>(null)
   const [migrationStatus, setMigrationStatus] = useState<MigrationResult | null>(null)
@@ -554,8 +558,11 @@ export function DuetPathsPage({
               Ошибки по проектам ({migrationStatus.workspaceErrors.length})
             </p>
             <ul className="space-y-1">
-              {migrationStatus.workspaceErrors.map((err, i) => (
-                <li key={i} className="text-xs text-muted-foreground">
+              {migrationStatus.workspaceErrors.map((err) => (
+                <li
+                  key={`${err.path}|${err.description}`}
+                  className="text-xs text-muted-foreground"
+                >
                   <span className="text-red-600">⚠</span> {err.description}
                   <div className="text-[10px] break-all">{err.path}</div>
                 </li>

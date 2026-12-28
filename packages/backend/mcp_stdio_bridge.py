@@ -127,7 +127,8 @@ class Bridge:
             with urllib.request.urlopen(request, timeout=self.request_timeout) as answer:
                 return Response(answer.status, answer.headers, answer.read())
         except urllib.error.HTTPError as answer:
-            return Response(answer.code, answer.headers, answer.read())
+            with answer:
+                return Response(answer.code, answer.headers, answer.read())
 
     def _post(self, message: Any, session_id: str | None) -> Response:
         """POST, retrying connection failures until `connect_timeout` runs out."""

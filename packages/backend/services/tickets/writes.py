@@ -35,6 +35,8 @@ from services.tickets.model import (
     check_same_owner,
     disk_lock,
     find_project,
+    folder_lock,
+    MOVE_FOLDER_WAIT_SECONDS,
     find_ticket,
     group_numbers,
     load_owner,
@@ -236,25 +238,26 @@ def move_folder_and_write(ticket: Ticket, target: Path) -> None:
     failure and can simply retry. If moving it back fails too, the error
     spells out what is on disk, because a retry alone won't repair it.
     """
-    source = ticket.folder
-    _move_folder(ticket, target)
-    try:
-        write_index(ticket.index_path, ticket.frontmatter.render())
-        if not ticket.has_index:
-            ticket.has_index = ticket.created_index = True
-    except OSError as error:
+    with folder_lock(ticket.number, MOVE_FOLDER_WAIT_SECONDS):
+        source = ticket.folder
+        _move_folder(ticket, target)
         try:
-            target.rename(source)
-        except OSError as rollback_error:
-            raise TicketError(
-                f"{ticket.number} was left half-updated. Its folder is now `{target}`, but "
-                f"the new frontmatter couldn't be written ({error}) and the folder couldn't "
-                f"be moved back ({rollback_error}). Retrying won't fix this: tell the user "
-                f"that `{target / INDEX_FILENAME}` still has its old frontmatter.") from error
-        ticket.folder = source
-        raise TicketError(f"couldn't write `{target / INDEX_FILENAME}`: {error}. The folder "
-                          f"was moved back, so nothing was changed. Try again once the "
-                          f"drive is available.") from error
+            write_index(ticket.index_path, ticket.frontmatter.render())
+            if not ticket.has_index:
+                ticket.has_index = ticket.created_index = True
+        except OSError as error:
+            try:
+                target.rename(source)
+            except OSError as rollback_error:
+                raise TicketError(
+                    f"{ticket.number} was left half-updated. Its folder is now `{target}`, but "
+                    f"the new frontmatter couldn't be written ({error}) and the folder couldn't "
+                    f"be moved back ({rollback_error}). Retrying won't fix this: tell the user "
+                    f"that `{target / INDEX_FILENAME}` still has its old frontmatter.") from error
+            ticket.folder = source
+            raise TicketError(f"couldn't write `{target / INDEX_FILENAME}`: {error}. The folder "
+                              f"was moved back, so nothing was changed. Try again once the "
+                              f"drive is available.") from error
 
 
 def _move_folder(ticket: Ticket, target: Path) -> None:
@@ -601,7 +604,8 @@ def apply_move(owner: TicketOwner, item: Ticket, plan: MovePlan, today: date,
     if plan.date_field or write:
         move_folder_and_write(item, plan.target)
     else:
-        _move_folder(item, plan.target)
+        with folder_lock(item.number, MOVE_FOLDER_WAIT_SECONDS):
+            _move_folder(item, plan.target)
     closed_parent = _closed_parent(owner, item) if plan.source_shelf == "archive" else None
     item.shelf = plan.to
     return closed_parent

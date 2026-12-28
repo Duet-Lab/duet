@@ -196,7 +196,7 @@ export function enforceMetaInvariant(folders: RootWorkspaceEntry[]): void {
     const shouldBeMeta = i === 0
 
     let prevRaw: string | null = null
-    let data: Record<string, unknown> | null = null
+    let data: Record<string, unknown> | null
     if (existsSync(manifestPath)) {
       prevRaw = readFileSync(manifestPath, 'utf-8')
       try {

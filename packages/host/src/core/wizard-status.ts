@@ -24,7 +24,7 @@ import type {
 export type PageStatus = 'ok' | 'error' | 'warning' | 'skipped' | null
 
 /** Все страницы визарда (должен совпадать с navigation.ts WizardPage). */
-export type WizardPage = 'duet-paths' | 'python' | 'backend' | 'workspaces' | 'agents'
+export type WizardPage = 'duet-paths' | 'backend' | 'workspaces' | 'agents'
 
 export type PageStatuses = Partial<Record<WizardPage, PageStatus>>
 
@@ -36,7 +36,7 @@ export interface PageStatusInput {
   cachedScan: ScanResult | null
   /** Detected agents (null = not queried yet). */
   agents: AgentInfo[] | null
-  /** Deploy staleness flag from isDeployWarning() — channel mismatch, stale version, etc. */
+  /** The backend warning from `backendWarning()`: Duet CLI missing, not installed, restart needed. */
   hasDeployWarning?: boolean
   /** Schema-migration sweep result. Critical → DuetPathsPage error; per-workspace → error. */
   migrationStatus?: MigrationResult
@@ -98,14 +98,11 @@ export function computePageStatuses(input: PageStatusInput): PageStatuses {
     s['duet-paths'] = null
   }
 
-  // Page 3: Python — path configured in machine.json
-  s['python'] = appState.pythonPath ? 'ok' : null
-
-  // Page 4: Backend — deployed, stale (warning), or not deployed (null)
-  const isDeployed = deployStatus.state === 'deployed' || deployStatus.state === 'up_to_date'
+  // Page 2: Backend — installed, with a warning (CLI missing, restart needed), or not (null)
+  const isDeployed = deployStatus.state === 'deployed'
   s['backend'] = isDeployed ? (input.hasDeployWarning ? 'warning' : 'ok') : null
 
-  // Page 5: Workspaces — scanned with no errors. Derived via shared helper so renderer
+  // Page 3: Workspaces — scanned with no errors. Derived via shared helper so renderer
   // and main process stay in sync (review issue 5).
   if (cachedScan !== null) {
     s['workspaces'] = scanResultToPageStatus(cachedScan)
@@ -162,7 +159,7 @@ export function processStateToSeverity(state: ProcessState): Severity | null {
   return state === 'error' ? 'error' : null
 }
 
-const ALL_WIZARD_PAGES: WizardPage[] = ['duet-paths', 'python', 'backend', 'workspaces', 'agents']
+const ALL_WIZARD_PAGES: WizardPage[] = ['duet-paths', 'backend', 'workspaces', 'agents']
 
 /** Aggregate severity of all wizard pages (Settings tab). */
 export function getSettingsSeverity(statuses: PageStatuses): Severity | null {

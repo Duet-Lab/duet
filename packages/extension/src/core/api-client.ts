@@ -43,7 +43,6 @@ export interface WorkspaceEntity {
      * `"inherit"` — the tickets of the nearest ancestor with a code of its own
      * (`core/workspaces.ts:ticketsWorkspaceOf`) — or null: no tickets.
      */
-    // eslint-disable-next-line @typescript-eslint/naming-convention
     ticket_code: string | null;
 }
 

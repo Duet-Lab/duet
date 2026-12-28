@@ -1,4 +1,3 @@
-/* eslint-disable @typescript-eslint/naming-convention */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as path from 'path';
 import { formatAtReference, formatWorkspaceReference, formatTicketReference } from '../../core/pathUtils';

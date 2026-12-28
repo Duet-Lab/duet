@@ -1,17 +1,5 @@
-# host-test.yml
-#
-# ЧТО: GitHub Actions workflow для тестирования Duet Host.
-# ЗАЧЕМ: Автоматические unit и E2E тесты на всех платформах.
-# КТО ИСПОЛЬЗУЕТ: GitHub Actions при push/PR в packages/host/.
-#
-# ВИДЫ ТЕСТОВ:
-# - Unit тесты (vitest) — core/ модули
-# - E2E тесты (WebdriverIO) — запуск приложения, окно
-#
-# ПЛАТФОРМЫ:
-# - macOS (macos-latest)
-# - Windows (windows-latest)
-# - Ubuntu (ubuntu-latest) — с xvfb для headless GUI
+# Runs Host's typecheck, lint, and unit tests on macOS, Windows, and Linux.
+# The packaged app is launched by the macOS release build (e2e/packaged-preload.cjs).
 
 name: Test Duet Host
 
@@ -22,12 +10,18 @@ on:
     branches: [main]
     paths:
       - 'packages/host/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.nvmrc'
       - '.github/workflows/host-test.yml'
 
   pull_request:
     branches: [main]
     paths:
       - 'packages/host/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.nvmrc'
 
 jobs:
   test:
@@ -46,55 +40,23 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+        env:
+          # Checkout runs a bare `git init`; naming the initial branch keeps
+          # Git from printing a hint about the default branch name.
+          GIT_CONFIG_COUNT: 1
+          GIT_CONFIG_KEY_0: init.defaultBranch
+          GIT_CONFIG_VALUE_0: main
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version-file: .nvmrc
           cache: 'npm'
 
-      # npm 10.9.x (идёт с Node 22) падает при разрешении зависимостей без
-      # lock-файла: "Cannot read properties of null (reading 'edgesOut')".
-      # На npm 11 то же дерево ставится.
-      - name: Update npm
-        run: npm install -g npm@11
-
-      # package-lock.json сгенерирован на macOS и может не содержать
-      # platform-specific optional deps для Linux/Windows
-      - name: Delete package-lock.json
-        run: node -e "try{require('fs').unlinkSync('package-lock.json')}catch{}"
-
       - name: Install dependencies
-        run: npm install
+        run: npm ci
 
-      # ======================
-      # UNIT TESTS
-      # ======================
-      - name: Run unit tests
-        working-directory: packages/host
-        run: npm run test:run
-
-      # ======================
-      # BUILD (для E2E)
-      # ======================
-      - name: Build app for E2E tests
-        working-directory: packages/host
-        run: npx electron-vite build
-
-      # ======================
-      # E2E TESTS (WebdriverIO) — ЗАКОНСЕРВИРОВАНО
-      # Причина: нестабильность, broken symlink в monorepo
-      # Подробности: projects/260108_host_design/topic_host_e2e.md
-      # Включить: заменить "if: false" на оригинальное условие
-      # ======================
-      - name: Run E2E tests (macOS/Windows)
-        if: false  # ВЫКЛЮЧЕНО | было: matrix.platform != 'linux'
-        working-directory: packages/host
-        run: npm run test:e2e
-
-      # Linux требует virtual display для GUI
-      - name: Run E2E tests (Linux with xvfb)
-        if: false  # ВЫКЛЮЧЕНО | было: matrix.platform == 'linux'
-        working-directory: packages/host
-        run: xvfb-run --auto-servernum --server-args="-screen 0 1280x960x24" npm run test:e2e
+      # The same check as `npm run verify:host` locally: types, lint, unit tests.
+      - name: Typecheck, lint and unit tests
+        run: npm run verify:host

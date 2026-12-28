@@ -10,7 +10,7 @@ tsconfig.page.json
 tsconfig.tsbuildinfo
 vsc-extension-quickstart.md
 .mocharc.json
-.eslintrc.json
+eslint.config.mjs
 webpack.config.js
 node_modules/**
 out/**
@@ -21,3 +21,4 @@ dist/*.zip
 build-vsix.js
 esbuild.js
 vitest.config.mts
+dist/**/*.map

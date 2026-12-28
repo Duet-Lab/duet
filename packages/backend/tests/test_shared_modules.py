@@ -105,7 +105,7 @@ def test_distinct_bundles_can_supply_the_same_local_name(lab, tmp_path):
     one = tmp_path / "target"
     deploy("A", one, [OTHER, READER])
     assert index(one) == {"core:reader": READER, "core:paper": PAPER, "other:reader": OTHER}
-    prompt = (one / ".codex/duet-instructions.md").read_text()
+    prompt = (one / ".codex/duet-instructions.md").read_text(encoding="utf-8")
     assert "`core:reader`" in prompt and "`other:reader`" in prompt
 
 
@@ -244,5 +244,5 @@ def test_the_index_refuses_a_link(lab, tmp_path):
         pytest.skip(f"cannot create a symlink: {exc}")
     with pytest.raises(AgentInstallError, match="symlink"):
         deploy("A", target)
-    assert marker.read_text() == "original"
+    assert marker.read_text(encoding="utf-8") == "original"
     assert not (target / ".codex/duet-instructions.md").exists()

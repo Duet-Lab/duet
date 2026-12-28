@@ -1,0 +1,9 @@
+# Lint and Prettier expect LF; a Windows checkout must not turn these into CRLF.
+*.ts text eol=lf
+*.tsx text eol=lf
+*.js text eol=lf
+*.mjs text eol=lf
+*.cjs text eol=lf
+*.json text eol=lf
+*.css text eol=lf
+*.html text eol=lf

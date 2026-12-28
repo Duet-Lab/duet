@@ -23,7 +23,6 @@ const readyState = (): AppState => ({
   userNameError: null,
   pathExists: true,
   deployChannel: 'prod',
-  pythonPath: '/usr/bin/python3',
   hasDevBackendPath: false
 })
 
@@ -37,7 +36,7 @@ const createApi = (): {
   const answers: Record<string, unknown> = {
     getAppState: readyState(),
     getBackendStatus: { state: 'running' },
-    getDeployStatus: { state: 'up_to_date', version: '0.1.28' },
+    getDeployStatus: { state: 'deployed', version: '0.1.28' },
     getCachedScan: { status: 'ok', entities_count: 0, errors: [] },
     getAgents: [{ id: 'claude-code', name: 'Claude Code', status: 'configured', details: '' }],
     getMigrationStatus: { critical: null, workspaceErrors: [], migratedCount: 0 },

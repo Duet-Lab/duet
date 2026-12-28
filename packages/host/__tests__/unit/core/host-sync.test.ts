@@ -18,13 +18,12 @@ const readyState = (duetDataPath = '/data'): AppState => ({
   userNameError: null,
   pathExists: true,
   deployChannel: 'prod',
-  pythonPath: '/usr/bin/python3',
   hasDevBackendPath: false
 })
 
 const input = (appState: AppState = readyState()): RecomputeInput => ({
   appState,
-  deployStatus: { state: 'up_to_date', version: '0.1.28' },
+  deployStatus: { state: 'deployed', version: '0.1.28' },
   hasDeployWarning: false,
   migrationStatus: { critical: null, workspaceErrors: [], migratedCount: 0 }
 })

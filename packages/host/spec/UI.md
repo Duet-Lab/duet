@@ -14,7 +14,6 @@ Two-level: **tabs** select a category, **sidebar list** selects a page within th
 │  [⚙🔴] [▶]      │  ← icon-only tabs + severity│
 │ ──────────────── │                             │
 │ ✅ Duet: пути    │  Content (current page)     │
-│ ✅ Python        │                             │
 │ ✅ Backend       │                             │
 │ 🔴 Воркспейсы    │  ← error (red)             │
 │ 🟡 AI Агенты     │  ← warning (amber)         │
@@ -37,7 +36,7 @@ All navigation types defined in `renderer/src/navigation.ts`:
 | Type | Values |
 |------|--------|
 | `Tab` | `'settings'` \| `'apps'` |
-| `WizardPage` | `'duet-paths'` \| `'python'` \| `'backend'` \| `'workspaces'` \| `'agents'` |
+| `WizardPage` | `'duet-paths'` \| `'backend'` \| `'workspaces'` \| `'agents'` |
 | `AppPage` | `'app:duet-backend'` |
 | `Page` | `WizardPage` \| `AppPage` |
 
@@ -53,17 +52,16 @@ All navigation types defined in `renderer/src/navigation.ts`:
 
 ## Settings — Wizard
 
-5-step configuration wizard. Each step is a self-contained page with its own state and IPC calls. Status icons in sidebar reflect live configuration state.
+4-step configuration wizard. Each step is a self-contained page with its own state and IPC calls. Status icons in sidebar reflect live configuration state.
 
 ### Steps
 
 | # | Page | Label | Required | Depends on |
 |---|------|-------|----------|------------|
 | 1 | `duet-paths` | Duet: пути | yes | — |
-| 2 | `python` | Python 3.10+ | yes | — |
-| 3 | `backend` | Backend | yes | 1, 2 |
-| 4 | `workspaces` | Воркспейсы | yes | 1, 3 |
-| 5 | `agents` | AI Агенты | yes | 3 |
+| 2 | `backend` | Backend | yes | 1 |
+| 3 | `workspaces` | Воркспейсы | yes | 1, 2 |
+| 4 | `agents` | AI Агенты | yes | 2 |
 
 Dependencies declared in `WIZARD_STEPS[].dependsOn`. Enforced at runtime:
 - **Sidebar:** unavailable steps (deps not `ok` or `warning`) rendered with dimmed text. Navigation still allowed (user can read help text). Warning deps are satisfied — warning means "works but not ideal".
@@ -105,15 +103,13 @@ Pointer saves use partial updates: each page passes only its field(s) to `savePo
 
 The user-name field follows “Машина” and behaves like it: it starts from `AppState.userName` (`Human` by default) and saves on Enter and on blur through `config:set-user-name`; an unchanged valid value is not rewritten. When the stored value is invalid (`AppState.userNameError`), the field shows `Human` with that error and saving it is the repair, so the shortcut does not apply. A failed save shows the error under the field until the value is edited; the input is disabled until DuetConfig and machine are configured, during saving, or while migration has a critical error. A successful save adopts the canonical trimmed name. This preference lives in shared settings, not the pointer or machine file.
 
-**Step 2 — Python 3.10+.** Auto-detect on mount, manual file picker, `savePythonPath` to `{machine}.json`.
+**Step 2 — Backend.** Deploy status/button, channel toggle (DEV/PROD, visible when `hasDevBackendPath`), deploy logs from the progress lines of `duet backend deploy`. Shows the installed VERSION («Версия: …») and, from the last status the command reported, a warning when the `duet` command is missing (with the install link), the backend is not installed, or another version runs than is installed («нужен перезапуск»). A failed deploy shows the command's error until the backend's status changes.
 
-**Step 3 — Backend.** Deploy status/button, channel toggle (DEV/PROD, visible when `hasDevBackendPath`), deploy logs. VERSION displayed with full build metadata (e.g. `0.1.8+prod_abc1234`). Shows "(актуальна)" only when semver matches AND channel matches current mode. Channel mismatch warning: "Установлена DEV-версия — переустановите для PROD" (or vice versa). `VersionInfo` sub-component handles parsing and display.
+**Step 3 — Проекты.** Manual Scan button + results. Shows the project tree from cached `projects.json` / `workspaces.json` (built via `parent_id`, with icons; the meta project is labelled «мета-проект»). Error table is informational — scanner auto-heals collisions and missing manifests, errors are notifications with file paths. No Fix buttons for scan errors. If no root projects are configured («Корневые проекты не настроены»), shows message directing user to step 1.
 
-**Step 4 — Проекты.** Manual Scan button + results. Shows the project tree from cached `projects.json` / `workspaces.json` (built via `parent_id`, with icons; the meta project is labelled «мета-проект»). Error table is informational — scanner auto-heals collisions and missing manifests, errors are notifications with file paths. No Fix buttons for scan errors. If no root projects are configured («Корневые проекты не настроены»), shows message directing user to step 1.
+**Step 3 — Workspaces, a skipped scan.** Backend answers `skipped` when a scan finished moments ago or ran while the call waited for it (Backend spec, `/scan` behavior). Such an answer carries no errors of its own, so `root-workspaces:scan` returns the last completed scan from `scan.json` instead, warnings included; with no completed scan, the page says that none is available yet, and `scanResultToPageStatus` gives no status for a skipped result.
 
-**Step 4 — Workspaces, a skipped scan.** Backend answers `skipped` when a scan finished moments ago or ran while the call waited for it (Backend spec, `/scan` behavior). Such an answer carries no errors of its own, so `root-workspaces:scan` returns the last completed scan from `scan.json` instead, warnings included; with no completed scan, the page says that none is available yet, and `scanResultToPageStatus` gives no status for a skipped result.
-
-**Step 5 — AI Агенты.** The "Настроить все" button connects every installed AI client to the Duet MCP server (`configureAllAgents()`); the "Что настраивается?" help names the config file of each client. "Check" detects the clients again (`agents:refresh`); it is the only way to see client edits made outside Host, which Host does not watch. Until Host has determined the status (`agents === null`), the page says so and offers "Check". Agent cards show checked files list and issues. Fix button for fixable issues (e.g. `additionalDirectories`). Not-found agents show description + clickable install link (Claude Code, Codex, Antigravity, Claude Desktop, Posit Assistant). No `dark:` classes (light-only theme).
+**Step 4 — AI Агенты.** The "Настроить все" button connects every installed AI client to the Duet MCP server (`configureAllAgents()`); the "Что настраивается?" help names the config file of each client. "Check" detects the clients again (`agents:refresh`); it is the only way to see client edits made outside Host, which Host does not watch. Until Host has determined the status (`agents === null`), the page says so and offers "Check". Agent cards show checked files list and issues. Fix button for fixable issues (e.g. `additionalDirectories`). Not-found agents show description + clickable install link (Claude Code, Codex, Antigravity, Claude Desktop, Posit Assistant). No `dark:` classes (light-only theme).
 
 ## Apps Tab
 

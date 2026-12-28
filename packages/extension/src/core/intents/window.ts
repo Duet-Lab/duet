@@ -57,7 +57,6 @@ export function workspaceWindowOf(workspaceFile: string | undefined, workspacesD
  * are replaced, because the key is part of the marker's file name.
  */
 export function workspaceKey(name: string): string {
-    // eslint-disable-next-line no-control-regex
     return `@${name.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_')}`;
 }
 

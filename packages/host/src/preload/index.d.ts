@@ -16,7 +16,6 @@ export type {
   BackendSources,
   DeployStatus,
   BackendStatus,
-  PythonStatus,
   AgentStatus,
   AgentCheckedFile,
   AgentIssue,
@@ -44,7 +43,6 @@ import type {
   RootWorkspaceEntry,
   DeployStatus,
   BackendStatus,
-  PythonStatus,
   AgentInfo,
   ScanResult,
   WorkspacesCache,
@@ -75,16 +73,11 @@ export interface DuetAPI {
   onDeployLog: (callback: (message: string) => void) => () => void
   onDeployStatusChanged: (callback: (status: DeployStatus) => void) => () => void
 
-  // Python
-  detectPython: () => Promise<PythonStatus>
-  validatePython: (path: string) => Promise<PythonStatus>
-  savePythonPath: (path: string) => Promise<void>
-  selectFile: (defaultPath?: string) => Promise<string | null>
-
   // Backend
   getBackendStatus: () => Promise<BackendStatus>
   startBackend: () => Promise<void>
   stopBackend: () => Promise<void>
+  restartBackend: () => Promise<void>
   onBackendStatusChanged: (callback: (status: BackendStatus) => void) => () => void
 
   // AI Agents

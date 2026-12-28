@@ -166,7 +166,8 @@ export function ensureWorkspaceIndex(
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'ENOENT') {
       throw new Error(
-        `Не удалось прочитать ${INDEX_FILENAME}: ${e instanceof Error ? e.message : String(e)}`
+        `Не удалось прочитать ${INDEX_FILENAME}: ${e instanceof Error ? e.message : String(e)}`,
+        { cause: e }
       )
     }
   }
@@ -174,14 +175,15 @@ export function ensureWorkspaceIndex(
   try {
     next = mergeWorkspaceFrontmatter(text, fields)
   } catch (e) {
-    throw new Error(`${indexPath}: ${e instanceof Error ? e.message : String(e)}`)
+    throw new Error(`${indexPath}: ${e instanceof Error ? e.message : String(e)}`, { cause: e })
   }
   if (next === null) return false
   try {
     atomicWriteText(indexPath, next)
   } catch (e) {
     throw new Error(
-      `Не удалось записать ${INDEX_FILENAME}: ${e instanceof Error ? e.message : String(e)}`
+      `Не удалось записать ${INDEX_FILENAME}: ${e instanceof Error ? e.message : String(e)}`,
+      { cause: e }
     )
   }
   return true
@@ -210,7 +212,8 @@ export function createWorkspaceFiles(folderPath: string): void {
     atomicWriteJson(manifestPath, { version: MANIFEST_VERSION })
   } catch (e) {
     throw new Error(
-      `Не удалось создать ${MANIFEST_FILENAME}: ${e instanceof Error ? e.message : String(e)}`
+      `Не удалось создать ${MANIFEST_FILENAME}: ${e instanceof Error ? e.message : String(e)}`,
+      { cause: e }
     )
   }
 }

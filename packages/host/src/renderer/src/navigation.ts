@@ -17,7 +17,7 @@ export type Tab = 'settings' | 'apps'
 // =============================================================================
 
 /** Шаги визарда настроек. Порядок массива = порядок в сайдбаре. */
-export type WizardPage = 'duet-paths' | 'python' | 'backend' | 'workspaces' | 'agents'
+export type WizardPage = 'duet-paths' | 'backend' | 'workspaces' | 'agents'
 
 /** Страницы таба "Приложения". */
 export type AppPage = 'app:duet-backend'
@@ -37,8 +37,7 @@ export interface WizardStep {
 
 export const WIZARD_STEPS: WizardStep[] = [
   { page: 'duet-paths', label: 'Duet: пути', dependsOn: [] },
-  { page: 'python', label: 'Python 3.10+', dependsOn: [] },
-  { page: 'backend', label: 'Backend', dependsOn: ['duet-paths', 'python'] },
+  { page: 'backend', label: 'Backend', dependsOn: ['duet-paths'] },
   {
     page: 'workspaces',
     label: 'Проекты',

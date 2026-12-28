@@ -9,15 +9,26 @@
   "scripts": {
     "dev:host": "npm run dev --workspace=duet-host",
     "build:host": "npm run build --workspace=duet-host",
-    "verify": "npm run verify:host && npm run verify:extension && npm run verify:backend",
+    "verify": "npm run verify:host && npm run verify:extension && npm run verify:backend && npm run verify:cli",
     "verify:host": "npm run typecheck --workspace=duet-host && npm run lint --workspace=duet-host && npm run test:run --workspace=duet-host",
     "verify:extension": "npm run check-types --workspace=duet && npm run lint --workspace=duet && npm run test --workspace=duet",
-    "verify:backend": "cd packages/backend && python -m pytest"
+    "verify:backend": "cd packages/backend && python -m pytest",
+    "verify:cli": "uv run --locked pytest"
   },
   "keywords": [],
   "author": "ve68.org",
   "license": "MIT",
   "devDependencies": {
     "@playwright/test": "^1.59.0-alpha-2026-01-31"
+  },
+  "allowScripts": {
+    "@vscode/vsce-sign@2.1.1": true,
+    "electron-winstaller@5.4.0": true,
+    "electron@39.2.6": true,
+    "esbuild@0.25.12": true,
+    "esbuild@0.19.12": true,
+    "esbuild@0.28.2": true,
+    "esbuild@0.21.5": true,
+    "fsevents@2.3.3": true
   }
 }

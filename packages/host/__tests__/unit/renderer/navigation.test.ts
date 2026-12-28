@@ -21,7 +21,7 @@ describe('navigation', () => {
 
   describe('tabForPage', () => {
     it('returns "settings" for wizard pages', () => {
-      const wizardPages: WizardPage[] = ['duet-paths', 'python', 'backend', 'workspaces', 'agents']
+      const wizardPages: WizardPage[] = ['duet-paths', 'backend', 'workspaces', 'agents']
       for (const page of wizardPages) {
         expect(tabForPage(page)).toBe('settings')
       }
@@ -40,17 +40,17 @@ describe('navigation', () => {
   // =========================================================================
 
   describe('WIZARD_STEPS', () => {
-    it('has 5 steps', () => {
-      expect(WIZARD_STEPS).toHaveLength(5)
+    it('has 4 steps', () => {
+      expect(WIZARD_STEPS).toHaveLength(4)
     })
 
     it('has correct order', () => {
       const pages = WIZARD_STEPS.map((s) => s.page)
-      expect(pages).toEqual(['duet-paths', 'python', 'backend', 'workspaces', 'agents'])
+      expect(pages).toEqual(['duet-paths', 'backend', 'workspaces', 'agents'])
     })
 
-    it('first 2 steps have no dependencies', () => {
-      for (const step of WIZARD_STEPS.slice(0, 2)) {
+    it('the first step has no dependencies', () => {
+      for (const step of WIZARD_STEPS.slice(0, 1)) {
         expect(step.dependsOn).toEqual([])
       }
     })
@@ -107,7 +107,6 @@ describe('navigation', () => {
   describe('isStepAvailable', () => {
     const allOk: Partial<Record<WizardPage, PageStatus>> = {
       'duet-paths': 'ok',
-      python: 'ok',
       backend: 'ok',
       workspaces: 'ok',
       agents: 'ok'
@@ -115,7 +114,6 @@ describe('navigation', () => {
 
     it('returns true for steps with no dependencies', () => {
       expect(isStepAvailable('duet-paths', {})).toBe(true)
-      expect(isStepAvailable('python', {})).toBe(true)
     })
 
     it('returns true when all dependencies are ok', () => {
@@ -125,8 +123,7 @@ describe('navigation', () => {
     })
 
     it('returns false when a dependency is missing', () => {
-      expect(isStepAvailable('backend', { 'duet-paths': 'ok' })).toBe(false) // missing python
-      expect(isStepAvailable('backend', { python: 'ok' })).toBe(false) // missing duet-paths
+      expect(isStepAvailable('backend', {})).toBe(false) // missing duet-paths
     })
 
     it('returns false when a dependency has error status', () => {
@@ -148,7 +145,7 @@ describe('navigation', () => {
     })
 
     it('returns empty when all dependencies are ok', () => {
-      expect(getMissingDeps('backend', { 'duet-paths': 'ok', python: 'ok' })).toEqual([])
+      expect(getMissingDeps('backend', { 'duet-paths': 'ok' })).toEqual([])
     })
 
     it('returns labels of missing dependencies', () => {

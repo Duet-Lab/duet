@@ -25,8 +25,8 @@ export function StatusTable({ items }: { items: StatusTableItem[] }): React.Reac
   if (items.length === 0) return null
   return (
     <div className="space-y-2">
-      {items.map((item, i) => (
-        <StatusRow key={i} item={item} />
+      {items.map((item) => (
+        <StatusRow key={`${item.severity}|${item.message}|${item.detail ?? ''}`} item={item} />
       ))}
     </div>
   )

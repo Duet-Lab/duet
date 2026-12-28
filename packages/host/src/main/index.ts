@@ -19,19 +19,8 @@ import { app, BrowserWindow } from 'electron'
 import { existsSync, watch, type FSWatcher } from 'fs'
 import { join } from 'path'
 import { checkAppState, createInitialState, type AppState } from '../core/app-state'
-import {
-  getConfigFile,
-  readPort,
-  readMachineConfig,
-  readPointerStrict,
-  isValidMachineName
-} from '../core/config'
-import {
-  isDeployWarning,
-  readBuildSha,
-  readDeployedVersion,
-  resolveDeployStatus
-} from '../core/deploy'
+import { getConfigFile, readPort, readPointerStrict, isValidMachineName } from '../core/config'
+import { readDeployedVersion } from '../core/deploy'
 import {
   readCachedScan,
   getRootWorkspaceFolders,
@@ -51,7 +40,12 @@ import { runPostStartSetup } from '../core/startup-setup'
 import type { DeployStatus, MigrationResult } from '../shared/types'
 import { createTray, updateTrayIcon } from '../platform/tray'
 import { showWindow, setQuitting } from './window'
-import { setupIpcHandlers, ensureBackendRunning, ensureBackendStopped } from './ipc-handlers'
+import {
+  setupIpcHandlers,
+  ensureBackendRunning,
+  backendWarning,
+  resolveDeployStatus
+} from './ipc-handlers'
 
 // =============================================================================
 // APP STATE
@@ -382,20 +376,10 @@ const updateAppState = (): void => {
     startPointerWatcher()
   }
 
-  // Build metadata for deploy warning checks
-  const resourcesPath = app.isPackaged
-    ? process.resourcesPath
-    : join(__dirname, '../../resources-dev')
-  const buildSha = readBuildSha(resourcesPath)
-  const machineConfig = readMachineConfig()
-  const devBackendPath =
-    typeof machineConfig?.devBackendPath === 'string' ? machineConfig.devBackendPath : undefined
-
-  const hasDeployWarning = isDeployWarning(appState, app.getVersion(), buildSha, devBackendPath)
-
-  // Always resolve deploy status from disk (currentDeployStatus may be stale 'idle')
+  // From the last status `duet backend` reported (refreshed after every backend action)
+  const hasDeployWarning = appState.status === 'ready' && backendWarning() !== null
   if (appState.status === 'ready') {
-    currentDeployStatus = resolveDeployStatus(appState, app.getVersion(), currentDeployStatus)
+    currentDeployStatus = resolveDeployStatus(currentDeployStatus)
   }
 
   // Tray severity, agent status and window data; publishes only what changed.
@@ -503,9 +487,12 @@ if (gotTheLock) {
       currentMigrationStatus.critical === null
     ) {
       const duetDataPath = appState.duetDataPath
-      ensureBackendRunning(duetDataPath, currentMigrationStatus)
-        .then(() =>
-          runPostStartSetup(duetDataPath, {
+      ensureBackendRunning(currentMigrationStatus)
+        .then(async (running) => {
+          updateAppState()
+          // Scanning and connecting clients need a running backend.
+          if (!running) return
+          await runPostStartSetup(duetDataPath, {
             readPort,
             hasRootWorkspaces: () => getRootWorkspaceFolders().length > 0,
             readCachedScan,
@@ -514,7 +501,7 @@ if (gotTheLock) {
             configureAgents: hostSync.configureAgents,
             updateAppState
           })
-        )
+        })
         .catch((err) => {
           console.error('Auto-start backend failed:', err)
         })
@@ -530,23 +517,12 @@ if (gotTheLock) {
     // Ничего не делаем — приложение продолжает работать в трее
   })
 
-  // Обработка перед выходом: остановить бэкенд и watcher
-  let isQuitting = false
-  app.on('before-quit', (e) => {
+  // Before quitting: stop the watchers. The backend keeps running: it belongs to no
+  // caller, and `duet backend stop` stops it.
+  app.on('before-quit', () => {
     setQuitting(true)
     stopDataWatcher()
     stopConfigWatcher()
     stopPointerWatcher()
-
-    // Prevent re-entrant quit while stopping backend
-    if (isQuitting) return
-    isQuitting = true
-
-    if (appState.status === 'ready' && appState.duetDataPath) {
-      e.preventDefault()
-      ensureBackendStopped()
-        .catch((err) => console.error('Stop backend on quit failed:', err))
-        .finally(() => app.quit())
-    }
   })
 } // end if (gotTheLock)

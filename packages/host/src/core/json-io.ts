@@ -33,7 +33,11 @@ export function atomicWriteJson(filePath: string, data: unknown): void {
  */
 export function readJsonStrict(
   filePath: string
-): { kind: 'ok'; data: unknown } | { kind: 'missing' } | { kind: 'read_failed'; error: string } | { kind: 'invalid_json'; error: string } {
+):
+  | { kind: 'ok'; data: unknown }
+  | { kind: 'missing' }
+  | { kind: 'read_failed'; error: string }
+  | { kind: 'invalid_json'; error: string } {
   let raw: string
   try {
     raw = readFileSync(filePath, 'utf-8')

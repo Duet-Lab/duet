@@ -501,39 +501,25 @@ class TestPages:
         wait_until(lambda: writer.pending("ABC001") is None)
         assert read_page(folder)[0] == {"thread": "thr_b"} and os.listdir(folder) == [PAGES_FILE]
 
-    def test_writing_while_the_folder_moves(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(pages, "RETRY_DELAYS_SECONDS", (0.001,))
-        places = [tmp_path / "work", tmp_path / "archive"]
-        places[0].mkdir()
+    def test_a_folder_that_moves_while_the_file_is_replaced(self, tmp_path, monkeypatch):
+        old, new, a = tmp_path / "work", tmp_path / "archive", {"file": "@Lab/a.md"}
+        old.mkdir()
+        (old / PAGES_FILE).write_text(render_pages(Pages(open=(a,))), encoding="utf-8")
+        real_replace, moves = os.replace, []
 
-        def locate(number):
-            for place in places:
-                if place.exists():
-                    return place
-            raise FileNotFoundError(number)
+        def replace_after_a_move(src, dst):
+            # The ticket moves after its file was read and the new one written beside it.
+            if not moves:
+                moves.append(old.rename(new))
+            return real_replace(src, dst)
 
-        writer, stop = PageWriter(locate), threading.Event()
-
-        def move():
-            at = 0
-            while not stop.is_set():
-                places[at].rename(places[1 - at])
-                at = 1 - at
-
-        mover = threading.Thread(target=move)
-        mover.start()
-        try:
-            for i in range(300):
-                writer.save("ABC001", {"thread": f"thr_{i}"})
-                if i % 10 == 0:
-                    wait_until(lambda: writer.pending("ABC001") is None, 20)
-            wait_until(lambda: writer.pending("ABC001") is None, 20)
-        finally:
-            stop.set()
-            mover.join()
-        left = [place for place in places if place.exists()]
-        assert len(left) == 1 and read_page(left[0])[0] == {"thread": "thr_299"}
-
+        monkeypatch.setattr(os, "replace", replace_after_a_move)
+        writer = PageWriter(lambda number: old if old.exists() else new)
+        writer.save("ABC001", {"thread": "thr_a"})
+        wait_until(lambda: writer.pending("ABC001") is None)
+        assert moves and not old.exists()
+        assert read_pages(new, "ABC001") == (Pages({"thread": "thr_a"}, (a,)), None)
+        assert os.listdir(new) == [PAGES_FILE], "the temporary file that moved along is replaced"
 
 @pytest.fixture
 def lab(db, duet_data_builder, monkeypatch):

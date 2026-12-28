@@ -43,7 +43,6 @@ export const checkAppState = (): AppState => {
       ...base,
       pathExists: false,
       deployChannel: 'prod' as DeployChannel,
-      pythonPath: null,
       hasDevBackendPath: false
     }
   }
@@ -58,7 +57,6 @@ export const checkAppState = (): AppState => {
       ...base,
       pathExists: false,
       deployChannel: 'prod' as DeployChannel,
-      pythonPath: null,
       hasDevBackendPath: false
     }
   }
@@ -67,7 +65,6 @@ export const checkAppState = (): AppState => {
   const machineConfig = readMachineConfig()
   const channel = machineConfig?.deployChannel
   const deployChannel: DeployChannel = channel === 'dev' ? 'dev' : 'prod'
-  const pythonPath = typeof machineConfig?.pythonPath === 'string' ? machineConfig.pythonPath : null
   const hasDevBackendPath = typeof machineConfig?.devBackendPath === 'string'
 
   return {
@@ -75,7 +72,6 @@ export const checkAppState = (): AppState => {
     ...base,
     pathExists: true,
     deployChannel,
-    pythonPath,
     hasDevBackendPath
   }
 }
@@ -92,6 +88,5 @@ export const createInitialState = (): AppState => ({
   userNameError: null,
   pathExists: false,
   deployChannel: 'prod',
-  pythonPath: null,
   hasDevBackendPath: false
 })

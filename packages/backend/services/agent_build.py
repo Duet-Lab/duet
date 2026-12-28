@@ -20,7 +20,7 @@ from pathlib import Path
 from chevron.tokenizer import ChevronError, tokenize
 from normalization import normalize_path
 from .agent_templates import AgentDeployError, Templates, canonical, frontmatter, include_ref
-from .at_paths import resolve_at_path
+from .at_paths import canonical_at_path, resolve_at_path
 from .skill_files import DEV_CACHE_DIRS, SKILL_EXCLUDED_DIRS
 
 PROVIDERS = ("claude", "codex", "antigravity")
@@ -358,9 +358,21 @@ class _CompiledModule:
     origin: str = ""
 
 
-def _make_resolver(repos_path: Path | None, project_folders: Mapping[str, str | Path]):
+def _make_resolver(
+    repos_path: Path | None,
+    project_folders: Mapping[str, str | Path],
+    specs: Iterable[AgentSpec] = (),
+):
+    """Resolve alpha paths, reading the prompts of `specs` from the files discovery found.
+
+    An address is compared in NFC, but a file name keeps the form it was written
+    in. On a disk that tells NFC and NFD apart (Linux, Windows), a prompt found by
+    listing its folder may not be reachable through its own address again.
+    """
+    known = {canonical_at_path(spec.prompt_ref): spec.prompt_path for spec in specs}
+
     def resolve(ref: str) -> Path:
-        path = resolve_at_path(ref, repos_path, project_folders)
+        path = known.get(canonical_at_path(ref)) or resolve_at_path(ref, repos_path, project_folders)
         if path is None or not path.exists():
             raise AgentDeployError(ref, "source does not exist or is outside its alpha-path root")
         return path
@@ -647,7 +659,7 @@ def _build(
     modules_root: Path | None,
 ) -> AgentBuild:
     in_place = modules_root is None
-    resolve = _make_resolver(repos_path, project_folders)
+    resolve = _make_resolver(repos_path, project_folders, [spec])
     templates = Templates(resolve)
     templates.dependencies.add(spec.prompt_ref)
     compiled = _stage_module_closure(
@@ -802,6 +814,8 @@ def collect_dependencies(
     and transitive module `requires:` edges, surviving Mustache syntax or variable errors
     so bundle pre-flight always knows whether a broken agent depends on a given bundle.
     """
+    specs = list(specs)
+    resolve = _make_resolver(repos_path, project_folders, specs)
     deps: set[str] = set()
     visited_templates: set[str] = set()
     visited_modules: set[str] = set()
@@ -816,8 +830,11 @@ def collect_dependencies(
             return
         visited_templates.add(ref)
         deps.add(ref)
-        path = resolve_at_path(ref, repos_path, project_folders)
-        if path is None or path.is_symlink() or not path.is_file():
+        try:
+            path = resolve(ref)
+        except AgentDeployError:
+            return
+        if path.is_symlink() or not path.is_file():
             return
         try:
             text = path.read_text(encoding="utf-8")

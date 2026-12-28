@@ -30,7 +30,6 @@ describe('core/app-state', () => {
         userNameError: null,
         pathExists: false,
         deployChannel: 'prod',
-        pythonPath: null,
         hasDevBackendPath: false
       })
     })

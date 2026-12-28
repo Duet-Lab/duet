@@ -15,10 +15,7 @@ import { WIZARD_STEPS, APP_ITEMS, tabForPage, isStepAvailable } from '../../navi
 import type { Page, Tab, WizardPage } from '../../navigation'
 import type { ProcessState, Severity } from '../../../../shared/types'
 import type { PageStatus } from '../../../../core/wizard-status'
-import {
-  getSettingsSeverity,
-  processStateToSeverity
-} from '../../../../core/wizard-status'
+import { getSettingsSeverity, processStateToSeverity } from '../../../../core/wizard-status'
 
 // =============================================================================
 // TYPES
@@ -59,9 +56,7 @@ export function Sidebar({
 
   // Compute tab severities from children
   const settingsSeverity = getSettingsSeverity(pageStatuses)
-  const appsSeverity = backendProcessState
-    ? processStateToSeverity(backendProcessState)
-    : null
+  const appsSeverity = backendProcessState ? processStateToSeverity(backendProcessState) : null
 
   return (
     <aside className="w-64 bg-sidebar border-r border-border flex flex-col">

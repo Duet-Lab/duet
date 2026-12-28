@@ -291,7 +291,9 @@ describe('core/config', () => {
       })
       writeFileSync(join(ctx.duetConfigDir, 'settings.json'), '{ broken json', 'utf-8')
 
-      expect(() => setSettingsConfigKey('root_workspace_folders', ['/path'])).toThrow(/Invalid JSON/)
+      expect(() => setSettingsConfigKey('root_workspace_folders', ['/path'])).toThrow(
+        /Invalid JSON/
+      )
     })
 
     it('throws when pointer is not configured', () => {

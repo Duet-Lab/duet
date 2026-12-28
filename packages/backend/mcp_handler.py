@@ -17,7 +17,7 @@ from mcp.shared.exceptions import McpError
 from mcp.types import CallToolResult, ErrorData, INVALID_PARAMS, TextContent, ToolAnnotations
 from pydantic import Field, ValidationError
 
-from config import get_duet_data_path, get_version
+from config import get_duet_data_path, running_version
 from services.agent_templates import AgentDeployError
 from services.entities import EntitiesService
 from services.resolve_paths import render_markdown
@@ -868,6 +868,6 @@ def health() -> dict:
     uptime = int(time.time() - _start_time) if _start_time else 0
     return {
         "status": "ok",
-        "version": get_version(),
+        "version": running_version(),
         "uptime_seconds": uptime,
     }

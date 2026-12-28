@@ -43,7 +43,6 @@ export interface AppState {
   pathExists: boolean
   deployChannel: DeployChannel
   /** Python interpreter path from machine.json (null if not configured). */
-  pythonPath: string | null
   /** Whether devBackendPath is set in machine.json (controls DEV/PROD toggle visibility). */
   hasDevBackendPath: boolean
 }
@@ -54,22 +53,9 @@ export interface AppState {
 
 export type DeployStatus =
   | { state: 'idle' }
-  | { state: 'checking' }
-  | { state: 'up_to_date'; version: string; warningReason?: string }
   | { state: 'deploying'; message: string }
   | { state: 'deployed'; version: string; warningReason?: string }
   | { state: 'error'; error: string }
-
-// =============================================================================
-// PYTHON (IPC: python:detect, python:validate, python:save)
-// =============================================================================
-
-export type PythonStatus =
-  | { state: 'unknown' }
-  | { state: 'detecting' }
-  | { state: 'found'; path: string; version: string }
-  | { state: 'not_found'; hint: string }
-  | { state: 'invalid'; path: string; error: string }
 
 // =============================================================================
 // BACKEND (IPC: backend:get-status, backend:start, backend:stop, backend:status-changed)

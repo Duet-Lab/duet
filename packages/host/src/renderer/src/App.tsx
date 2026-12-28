@@ -5,7 +5,6 @@
 import { useState, useEffect, useMemo } from 'react'
 import { Layout } from './components/layout/Layout'
 import { DuetPathsPage } from './pages/wizard/DuetPathsPage'
-import { PythonPage } from './pages/wizard/PythonPage'
 import { BackendPage } from './pages/wizard/BackendPage'
 import { WorkspacesPage } from './pages/wizard/WorkspacesPage'
 import { WizardAgentsPage } from './pages/wizard/AgentsPage'
@@ -53,7 +52,6 @@ function App(): React.JSX.Element {
       }
     return {
       'duet-paths': forPage('duet-paths'),
-      python: forPage('python'),
       backend: forPage('backend'),
       workspaces: forPage('workspaces')
     }
@@ -166,8 +164,7 @@ function App(): React.JSX.Element {
 
   const handleBackendRestart = async (): Promise<void> => {
     try {
-      await window.api.stopBackend()
-      await window.api.startBackend()
+      await window.api.restartBackend()
     } catch (e) {
       console.error('Backend restart failed:', e)
     }
@@ -206,8 +203,6 @@ function App(): React.JSX.Element {
     switch (currentPage) {
       case 'duet-paths':
         return <DuetPathsPage appState={appState} onStatusChange={statusCallbacks['duet-paths']} />
-      case 'python':
-        return <PythonPage appState={appState} onStatusChange={statusCallbacks.python} />
       case 'backend':
         return <BackendPage appState={appState} onStatusChange={statusCallbacks.backend} />
       case 'workspaces':

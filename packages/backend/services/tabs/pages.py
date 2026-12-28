@@ -10,8 +10,8 @@ The ticket's notepad is always open and is never written to `open`. A file of
 the earlier form, a list of one page, is read as that page in `front`.
 
 One process writes the file, and every write goes one way: under the lock of
-the ticket's file, find the folder, read the file, change one key, replace the
-file. The folder can be on a drive that stalls, or be moving to another shelf
+the ticket's folder, which Duet's own moves hold too, find the folder, read the
+file, change one key, replace the file. The folder can be on a drive that stalls, or be moving to another shelf
 at this very moment. So the front page is accepted into memory at once and
 written by a thread of its own; until it is written, memory has the page and
 the file doesn't, and if Duet stops before that, the previous page stays. A
@@ -35,6 +35,7 @@ import yaml
 
 from fileio import replace_file
 from services.at_paths import AT_PREFIX, AtPathError, parse_at_path
+from services.tickets.model import FolderBusy, folder_lock
 
 logger = logging.getLogger(__name__)
 
@@ -192,10 +193,6 @@ def read_pages(folder: Path, number: str) -> tuple[Pages | None, str | None]:
         return None, f"{path}: {reason}"
 
 
-class _Busy(OSError):
-    """Another write to the same file is still under way."""
-
-
 @dataclass
 class _Pending:
     page: dict
@@ -217,7 +214,6 @@ class PageWriter:
         self._canonical = canonical
         self._lock = threading.Lock()
         self._pending: dict[str, _Pending] = {}
-        self._files: dict[str, threading.Lock] = {}
 
     def save(self, number: str, page: dict) -> None:
         """Accept the front page and return at once. It replaces one that is still waiting."""
@@ -252,8 +248,8 @@ class PageWriter:
             return replace(pages, open=tuple(row for row in pages.open if row not in (page, as_asked)))
         try:
             return self._update(number, change, LOCK_TIMEOUT_SECONDS).open
-        except _Busy as error:
-            raise PageError("another write to this ticket's open pages is still running; "
+        except FolderBusy as error:
+            raise PageError("another write into this ticket's folder is still running; "
                             "the drive may be stalled. Nothing was changed. Try again.") from error
         except OSError as error:
             raise PageError(f"couldn't write the open pages of {number}: {error}") from error
@@ -295,11 +291,9 @@ class PageWriter:
         A temporary file that moved along with the folder has the same name
         every time, so the next attempt overwrites it.
         """
-        with self._lock:
-            file_lock = self._files.setdefault(number, threading.Lock())
-        if not file_lock.acquire(timeout=timeout):
-            raise _Busy()
-        try:
+        # The folder's lock keeps Duet's own moves out, a rollback included;
+        # a move made outside Duet is what the attempts below are for.
+        with folder_lock(number, timeout):
             for _ in range(MOVE_ATTEMPTS):
                 try:
                     folder = self._locate(number)
@@ -321,8 +315,6 @@ class PageWriter:
                 except FileNotFoundError as error:
                     gone = error
             raise gone
-        finally:
-            file_lock.release()
 
     @staticmethod
     def _parse(path: Path, raw: bytes, number: str) -> Pages:

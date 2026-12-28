@@ -156,7 +156,8 @@ export const setMachineConfigKey = (key: string, value: unknown): void => {
     existing = JSON.parse(readFileSync(machineConfigPath, 'utf-8'))
   } catch (e) {
     throw new Error(
-      `Invalid JSON in ${machineConfigPath}: ${e instanceof Error ? e.message : String(e)}`
+      `Invalid JSON in ${machineConfigPath}: ${e instanceof Error ? e.message : String(e)}`,
+      { cause: e }
     )
   }
   existing[key] = value
@@ -214,7 +215,8 @@ export const setSettingsConfigKey = (key: string, value: unknown): void => {
     existing = JSON.parse(readFileSync(settingsPath, 'utf-8'))
   } catch (e) {
     throw new Error(
-      `Invalid JSON in ${settingsPath}: ${e instanceof Error ? e.message : String(e)}`
+      `Invalid JSON in ${settingsPath}: ${e instanceof Error ? e.message : String(e)}`,
+      { cause: e }
     )
   }
   if (!existing || typeof existing !== 'object' || Array.isArray(existing)) {

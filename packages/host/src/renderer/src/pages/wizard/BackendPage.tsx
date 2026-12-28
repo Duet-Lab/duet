@@ -1,5 +1,5 @@
 /*
- * Шаг 4: Backend — деплой в DuetData + переключатель DEV/PROD.
+ * Шаг 2: Backend — деплой через `duet backend deploy` + переключатель DEV/PROD.
  * Перенос логики компонентов секции из InstallPage.
  */
 import { useState, useEffect, useRef } from 'react'
@@ -21,7 +21,9 @@ interface BackendPageProps {
 
 export function BackendPage({ appState, onStatusChange }: BackendPageProps): React.ReactElement {
   const [deployStatus, setDeployStatus] = useState<DeployStatus>({ state: 'idle' })
-  const [logs, setLogs] = useState<string[]>([])
+  // Each line keeps the number it arrived with: the key of its row.
+  const [logs, setLogs] = useState<{ id: number; text: string }[]>([])
+  const nextLogIdRef = useRef(0)
   const logRef = useRef<HTMLDivElement>(null)
 
   const isReady = appState.status === 'ready'
@@ -32,18 +34,20 @@ export function BackendPage({ appState, onStatusChange }: BackendPageProps): Rea
 
     const unsubStatus = window.api.onDeployStatusChanged((status) => {
       setDeployStatus(status)
-      const deployed = status.state === 'deployed' || status.state === 'up_to_date'
+      const deployed = status.state === 'deployed'
       const hasWarning = deployed && 'warningReason' in status && !!status.warningReason
       onStatusChange(deployed ? (hasWarning ? 'warning' : 'ok') : null)
     })
     const unsubLog = window.api.onDeployLog((message) => {
-      setLogs((prev) => [...prev, message])
+      // The number is taken here: an updater must be pure (Strict Mode may call it twice).
+      const id = nextLogIdRef.current++
+      setLogs((prev) => [...prev, { id, text: message }])
     })
     return () => {
       unsubStatus()
       unsubLog()
     }
-  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  }, []) // eslint-disable-line @eslint-react/exhaustive-deps
 
   // Re-fetch deploy status when channel changes (warningReason depends on channel)
   useEffect(() => {
@@ -53,12 +57,12 @@ export function BackendPage({ appState, onStatusChange }: BackendPageProps): Rea
 
   // Set initial status and update on deploy status change
   useEffect(() => {
-    const deployed = deployStatus.state === 'deployed' || deployStatus.state === 'up_to_date'
+    const deployed = deployStatus.state === 'deployed'
     if (deployed) {
       const hasWarning = 'warningReason' in deployStatus && !!deployStatus.warningReason
       onStatusChange(hasWarning ? 'warning' : 'ok')
     }
-  }, [deployStatus]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [deployStatus]) // eslint-disable-line @eslint-react/exhaustive-deps
 
   // Auto-scroll log
   useEffect(() => {
@@ -106,7 +110,7 @@ export function BackendPage({ appState, onStatusChange }: BackendPageProps): Rea
   }
 
   const isDeploying = deployStatus.state === 'deploying'
-  const isDeployed = deployStatus.state === 'deployed' || deployStatus.state === 'up_to_date'
+  const isDeployed = deployStatus.state === 'deployed'
   const isDev = appState.deployChannel === 'dev'
 
   return (
@@ -121,9 +125,7 @@ export function BackendPage({ appState, onStatusChange }: BackendPageProps): Rea
 
       {!isReady && (
         <div className="bg-card rounded-xl border border-border p-6">
-          <p className="text-sm text-muted-foreground">
-            Сначала настройте DuetData (шаг 1) и Python (шаг 3).
-          </p>
+          <p className="text-sm text-muted-foreground">Сначала настройте DuetData (шаг 1).</p>
         </div>
       )}
 
@@ -181,13 +183,9 @@ export function BackendPage({ appState, onStatusChange }: BackendPageProps): Rea
             </div>
           </div>
 
-          {/* Version */}
-          {'version' in deployStatus && deployStatus.version && (
-            <VersionInfo
-              version={deployStatus.version}
-              isUpToDate={deployStatus.state === 'up_to_date'}
-              currentChannel={appState.deployChannel}
-            />
+          {/* Installed version */}
+          {deployStatus.state === 'deployed' && (
+            <p className="text-sm text-muted-foreground">Версия: {deployStatus.version}</p>
           )}
 
           {/* Deploy warning */}
@@ -232,8 +230,8 @@ export function BackendPage({ appState, onStatusChange }: BackendPageProps): Rea
             ref={logRef}
             className="bg-background rounded-lg border border-border p-3 max-h-48 overflow-y-auto font-mono text-xs text-muted-foreground space-y-0.5"
           >
-            {logs.map((line, i) => (
-              <div key={i}>{line}</div>
+            {logs.map((line) => (
+              <div key={line.id}>{line.text}</div>
             ))}
           </div>
         </div>
@@ -245,41 +243,6 @@ export function BackendPage({ appState, onStatusChange }: BackendPageProps): Rea
 // =============================================================================
 // Sub-components
 // =============================================================================
-
-function VersionInfo({
-  version,
-  isUpToDate,
-  currentChannel
-}: {
-  version: string
-  isUpToDate: boolean
-  currentChannel: 'dev' | 'prod'
-}): React.ReactElement {
-  // Parse channel from version metadata: `0.1.8+dev_xxx` or `0.1.8+prod_xxx`
-  const versionChannel = version.includes('+dev_')
-    ? 'dev'
-    : version.includes('+prod_')
-      ? 'prod'
-      : null
-  const channelMismatch = versionChannel !== null && versionChannel !== currentChannel
-  const isActual = isUpToDate && !channelMismatch
-
-  return (
-    <div className="text-sm text-muted-foreground space-y-1">
-      <p>
-        Версия: {version}
-        {isActual && ' (актуальна)'}
-      </p>
-      {channelMismatch && (
-        <p className="text-amber-500 text-xs">
-          {currentChannel === 'prod'
-            ? 'Установлена DEV-версия — переустановите для PROD'
-            : 'Установлена PROD-версия — переустановите для DEV'}
-        </p>
-      )}
-    </div>
-  )
-}
 
 function ChannelToggle({
   channel,

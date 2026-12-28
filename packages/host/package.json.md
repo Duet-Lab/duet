@@ -30,22 +30,6 @@
 | `npm run format` | Форматирование Prettier |
 | `npm run typecheck` | Проверка типов TypeScript (node + web) |
 
-### Lifecycle скрипты
-
-| Команда | Когда запускается | Описание |
-|---------|-------------------|----------|
-| `postinstall` | После `npm install` | Пересобирает нативные модули под Electron (`electron-rebuild -v`) |
-
-**Зачем postinstall?**
-
-Нативные зависимости (C/C++/Rust) компилируются под конкретную версию Node.js.
-Electron использует свою версию Node.js, поэтому нативные модули нужно пересобрать.
-
-`electron-rebuild -v`:
-- `-v` — verbose output, показывает прогресс (без этого выглядит как зависание)
-- Автоматически находит нативные зависимости и пересобирает их
-- Для модулей с prebuilt бинарниками (better-sqlite3) — скачивает готовый
-
 ## Dependencies
 
 **Runtime** (`dependencies`):
@@ -54,7 +38,6 @@ Electron использует свою версию Node.js, поэтому на
 |-------|----------|
 | `@electron-toolkit/preload` | Утилиты для preload-скриптов |
 | `@electron-toolkit/utils` | Общие утилиты Electron |
-| `better-sqlite3` | SQLite база данных (нативный модуль) |
 | `@radix-ui/react-slot` | Примитив для shadcn/ui компонентов |
 | `class-variance-authority` | Утилита для вариантов CSS классов (shadcn/ui) |
 | `clsx` | Условное объединение CSS классов |
@@ -68,7 +51,6 @@ Electron использует свою версию Node.js, поэтому на
 | `electron` | Electron runtime |
 | `electron-builder` | Сборка дистрибутивов (DMG, EXE, AppImage) |
 | `electron-vite` | Сборка с Vite для Electron |
-| `@electron/rebuild` | Пересборка нативных модулей |
 | `react`, `react-dom` | UI фреймворк |
 | `typescript`, `vite` | Сборка и типизация |
 | `tailwindcss` | CSS фреймворк (v4) |

@@ -24,12 +24,7 @@ export function SeverityIcon({ severity, size = 'md' }: SeverityIconProps): Reac
         style={{ width: px, height: px }}
       >
         <svg width={innerPx} height={innerPx} viewBox="0 0 10 10" fill="none">
-          <path
-            d="M3 3L7 7M7 3L3 7"
-            stroke="white"
-            strokeWidth={strokeW}
-            strokeLinecap="round"
-          />
+          <path d="M3 3L7 7M7 3L3 7" stroke="white" strokeWidth={strokeW} strokeLinecap="round" />
         </svg>
       </div>
     )

@@ -45,7 +45,8 @@ from services.tickets.branch_info import (
     BRANCH_FIELD, PARKED_FIELD, REPOS_FIELD, BranchFields, worktree_path,
 )
 from services.tickets.model import (
-    SHELVES, TicketOwner, Ticket, TicketEnv, TicketError, disk_lock, find_ticket,
+    SHELVES, TicketOwner, Ticket, TicketEnv, TicketError, disk_lock,
+    folder_lock, find_ticket,
     allowed_workspaces, location_lines, parse_number, record, resolve_owner,
 )
 from services.tickets.writes import (
@@ -521,6 +522,12 @@ class _Checked:
     target: str
 
 
+# How long closing or shelving a ticket with branches waits for a write into its
+# folder. Nothing is held yet but the ticket's own lock, so it may wait as long as
+# any explicit operation.
+FOLDER_WAIT_SECONDS = 20
+
+
 def _move_with_branches(env: TicketEnv, number: str, to: str, fields: BranchFields,
                         parked_plan: _ParkedPlan | None) -> str:
     """Close or shelve a ticket with a branch. Runs under the ticket's lock."""
@@ -529,6 +536,16 @@ def _move_with_branches(env: TicketEnv, number: str, to: str, fields: BranchFiel
                for alias in fields.repos}
     checked = [_check_ready(env, number, alias, branch, targets[alias]) for alias in fields.repos]
 
+    # A write into the folder that is under way is found before a worktree or a
+    # branch is removed, not after: the folder is held from here to the move.
+    with folder_lock(number, FOLDER_WAIT_SECONDS):
+        return _remove_and_move(env, number, to, branch, fields, targets, checked, parked_plan)
+
+
+def _remove_and_move(env: TicketEnv, number: str, to: str, branch: str, fields: BranchFields,
+                     targets: dict[str, str | None], checked: list["_Checked"],
+                     parked_plan: _ParkedPlan | None) -> str:
+    """Remove each repo's worktree and branch, then move the folder. Runs under the folder's lock."""
     with disk_lock():
         owner, item = _load(env, number)
         plan_move(owner, item, to, env.today)

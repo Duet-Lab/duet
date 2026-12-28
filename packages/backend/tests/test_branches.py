@@ -27,6 +27,7 @@ from services.resolve_paths import WorkspaceRef, render_markdown, resolve_paths
 from services.tickets import run
 from services.tickets.frontmatter import Frontmatter
 from services.tickets.views import find_for_orientation, ticket_orientation
+from services.tickets import model
 from services.tickets.model import TicketEnv
 from mcp.types import CallToolResult
 
@@ -486,6 +487,33 @@ def _write_parked(world: World, mapping: dict[str, str]) -> None:
 
 
 class TestCloseWithBranch:
+    def test_a_busy_folder_stops_the_close_before_anything_is_removed(self, world: World, monkeypatch) -> None:
+        """A write into the ticket's folder that holds it is found before a worktree or a branch goes."""
+        world.ok("add_worktree", ticket=NUMBER, repo="Duet", branch=BRANCH)
+        main = world.push_to_main("Duet", "squash.txt")
+        sh(world.clone("Duet"), "fetch", "-q", "origin", "main")
+        sh(world.worktree("Duet"), "reset", "-q", "--hard", main)
+        monkeypatch.setattr(branches, "FOLDER_WAIT_SECONDS", 0.2)
+        held, release = threading.Event(), threading.Event()
+
+        def page_write() -> None:
+            with model.folder_lock(NUMBER):
+                held.set()
+                release.wait(10)
+
+        writer = threading.Thread(target=page_write)
+        writer.start()
+        try:
+            assert held.wait(5)
+            before = snapshot(world)
+            text = world.error("move_ticket", ticket=NUMBER, to="archive")
+            assert "Nothing was changed" in text
+            assert snapshot(world) == before, "the worktree, the branch, and the fields are all still there"
+        finally:
+            release.set()
+            writer.join()
+        world.ok("move_ticket", ticket=NUMBER, to="archive")
+
     def test_ready_branch_is_removed_and_the_ticket_closed(self, world: World) -> None:
         world.ok("add_worktree", ticket=NUMBER, repo="Duet", branch=BRANCH)
         work = commit(world.worktree("Duet"), "feature.txt")

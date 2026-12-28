@@ -26,13 +26,12 @@ const baseAppState: AppState = {
   userNameError: null,
   pathExists: true,
   deployChannel: 'prod',
-  pythonPath: '/usr/bin/python3',
   hasDevBackendPath: false
 }
 
 const baseInput: PageStatusInput = {
   appState: baseAppState,
-  deployStatus: { state: 'up_to_date', version: '1.0.0' },
+  deployStatus: { state: 'deployed', version: '1.0.0' },
   cachedScan: null,
   agents: null
 }
@@ -47,10 +46,9 @@ function makeAgent(id: string, status: 'configured' | 'needs_setup' | 'not_found
 
 describe('core/wizard-status', () => {
   describe('computePageStatuses', () => {
-    it('marks pages 1-3 as ok when all configured and deployed', () => {
+    it('marks the paths and the backend as ok when all configured and deployed', () => {
       const s = computePageStatuses(baseInput)
       expect(s['duet-paths']).toBe('ok')
-      expect(s['python']).toBe('ok')
       expect(s['backend']).toBe('ok')
     })
 
@@ -76,14 +74,6 @@ describe('core/wizard-status', () => {
         appState: { ...baseAppState, duetConfigPath: null }
       })
       expect(s['duet-paths']).toBeNull()
-    })
-
-    it('marks python as null when pythonPath missing', () => {
-      const s = computePageStatuses({
-        ...baseInput,
-        appState: { ...baseAppState, pythonPath: null }
-      })
-      expect(s['python']).toBeNull()
     })
 
     it('marks backend as null when not deployed', () => {
@@ -340,7 +330,6 @@ describe('core/wizard-status', () => {
   describe('getSettingsSeverity', () => {
     const allOk = {
       'duet-paths': 'ok' as const,
-      python: 'ok' as const,
       backend: 'ok' as const,
       workspaces: 'ok' as const,
       agents: 'ok' as const

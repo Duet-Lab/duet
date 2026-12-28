@@ -28,4 +28,5 @@ console.log(`Version bumped to ${newVersion} (package.json + root package-lock.j
 const outputFile = `dist/duet-${newVersion}.vsix`;
 
 console.log(`Building VSIX: ${outputFile}`);
-execSync(`vsce package --no-dependencies -o ${outputFile}`, { stdio: 'inherit' });
+// Built into a file only, never published: no license file to package.
+execSync(`vsce package --no-dependencies --skip-license -o ${outputFile}`, { stdio: 'inherit' });

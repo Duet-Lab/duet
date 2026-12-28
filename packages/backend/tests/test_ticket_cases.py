@@ -40,6 +40,7 @@ import sys
 import threading
 import time
 import unicodedata
+from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
 
@@ -54,6 +55,8 @@ import services.tickets.writes as tickets_writes
 from mcp.types import CallToolResult
 from mcp_handler import mcp
 from services.resolve_paths import WorkspaceRef
+import services.tabs.pages as pages_module
+from services.tabs.pages import PAGES_FILE, Pages, PageWriter, read_pages, render_pages
 from services.tickets import ACTIONS, Result, run
 from services.tickets.frontmatter import Frontmatter
 from services.tickets.naming import count_words, humanize_name, next_number, to_pascal_case
@@ -606,6 +609,49 @@ def fail_writes(monkeypatch: pytest.MonkeyPatch) -> None:
 
 class TestRollback:
     """A write that fails halfway must leave the disk as it was, so a retry just works."""
+
+    def test_a_page_write_waits_for_the_rollback(self, lab: Path, monkeypatch) -> None:
+        """A file Duet writes into the folder never lands between a move and its rollback."""
+        source, a, b = lab / "work" / "DUE008_CoreProtocols", {"file": "@Lab/a.md"}, {"file": "@Lab/b.md"}
+        (source / PAGES_FILE).write_text(render_pages(Pages(open=(a,))), encoding="utf-8")
+        events, moved, waiting, wrote = [], threading.Event(), threading.Event(), threading.Event()
+        real_lock, moves = pages_module.folder_lock, []
+
+        @contextmanager
+        def watched_lock(number: str, timeout: float = -1):
+            waiting.set()  # The page write is about to take the folder's lock.
+            with real_lock(number, timeout):
+                yield
+
+        def locate(number: str) -> Path:
+            events.append("page write")
+            wrote.set()
+            return next(lab.glob(f"**/{number}_*"))
+
+        def refuse(path: Path, text: str) -> None:
+            # The folder is in the archive now; the page write is asked before it comes back.
+            moved.set()
+            assert waiting.wait(5)
+            # A write that didn't wait for the lock gets in here; one that waits doesn't.
+            wrote.wait(0.5)
+            events.append("move refused")
+            raise OSError("disk unavailable")
+
+        writer = PageWriter(locate)
+        with monkeypatch.context() as patch:
+            patch.setattr(tickets_writes, "write_index", refuse)
+            patch.setattr(pages_module, "folder_lock", watched_lock)
+            moving = threading.Thread(target=lambda: moves.append(
+                call(lab, "move_ticket", ticket="DUE008", to="archive")))
+            moving.start()
+            assert moved.wait(5)
+            opening = threading.Thread(target=lambda: writer.set_open("DUE008", b, True))
+            opening.start()
+            moving.join()
+            opening.join()
+        assert moves[0].is_error and "moved back" in moves[0].text
+        assert events == ["move refused", "page write"]
+        assert read_pages(source, "DUE008") == (Pages(open=(a, b)), None)
 
     def test_close_is_rolled_back_and_retry_succeeds(self, lab: Path, monkeypatch) -> None:
         before = tree_of(lab)

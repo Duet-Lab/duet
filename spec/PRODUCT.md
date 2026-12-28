@@ -19,8 +19,8 @@ Duet is an organizational technology for indie creators: in the age of AI their 
        │                                            │ instructions
        │                                            │ (written by Host)
 ┌──────┴──────────────┐                  ┌──────────┴──────────────┐
-│ Backend (Python)    │ ◀── spawns ──────│ Host (Electron tray)    │
-│ HTTP API + MCP      │     + deploys    │ Wizard + deployer       │
+│ Backend (Python)    │ ◀── `duet` ──────│ Host (Electron tray)    │
+│ HTTP API + MCP      │  deploys, starts │ Wizard, client setup    │
 │ Owns entities.db    │                  │ Single writer of every  │
 │ Strict reader of    │                  │ config (pointer,        │
 │ configs & manifests │                  │ DuetConfig, manifests,  │
@@ -36,9 +36,10 @@ Duet is an organizational technology for indie creators: in the age of AI their 
 
 | Component | Package | Language | Role | Spec |
 |-----------|---------|----------|------|------|
-| **Host** | `packages/host` | TypeScript/Electron | Tray app. Writes pointer file. Deploys backend and the machine's Claude wrapper. Configures AI clients | [`spec/COMPONENT.md`](../packages/host/spec/COMPONENT.md) |
+| **Host** | `packages/host` | TypeScript/Electron | Tray app. Writes pointer file. Runs `duet backend` to deploy and start the backend; installs the machine's Claude wrapper. Configures AI clients | [`spec/COMPONENT.md`](../packages/host/spec/COMPONENT.md) |
 | **Extension** | `packages/extension` | TypeScript/VS Code | UI (tree views, commands). Thin client over Backend HTTP API; opens workspace windows of projects and of tickets | [`spec/COMPONENT.md`](../packages/extension/spec/COMPONENT.md) |
 | **Backend** | `packages/backend` | Python | HTTP API + MCP. Owns DB. Strict reader of config and manifests | [`spec/COMPONENT.md`](../packages/backend/spec/COMPONENT.md) |
+| **CLI** | `src/duet` | Python | The `duet` command, installed with `uv`: deploys, starts, stops and reports the backend for people, agents and Host; `duet host update` builds Host from the clone and installs it; `duet vsix update` builds the extension and installs it into every local VS Code-family editor | [`README.md`](../README.md#installing), [Backend Lifecycle & Version](#backend-lifecycle--version) |
 
 **Platform instructions.** Duet ships no prompt and installs none for the whole machine: Host connects AI clients to the Duet MCP server only. Instruction bundles live inside project folders under `<Project>/instructions/<bundle>/`, declaring reusable skill-modules (`modules/<name>/`), Mustache prompt fragments (`parts/<LEVEL>-<name>.md`), and agents (`agents/<Agent>.md`). Every project folder runs `GeneralPurpose`, an additive layer over the client's own coding instructions; an agent of its own is chosen only for a BB thread. A project declares standalone `skills` for the clients and bundle `modules` for the agents of its tickets in BB in `context.json`. Duet builds base agent folders (`DuetData/agents/<Agent>/`) and BB ticket workspace folders (`DuetData/workspaces/bb/<code>/<ticket>/<Agent>/`); see [Deploy Instructions](#deploy-instructions).
 
@@ -293,11 +294,11 @@ DuetData/
 │       ├── tickets/{owner folder}/{number}.json      # what is expanded in a ticket, per machine
 │       └── windows/{program}/{window key}.json       # settings of the view that belong to one window
 ├── backend/
-│   ├── VERSION                    # installed backend version (written by Host)
+│   ├── VERSION                    # installed backend version (written by `duet backend deploy`)
 │   ├── server.py                  # backend code (deployed by Host)
 │   ├── claude_wrapper.py          # logic of the Claude wrapper (deployed by Host); Host copies it into a release in bin/
 │   └── requirements.txt
-├── bin/                           # the machine's Claude wrapper, installed by Host on every backend deploy (see Agent Chat Launch)
+├── bin/                           # the machine's Claude wrapper, installed by Host after every backend deploy it starts (see Agent Chat Launch)
 │   ├── claude-wrapper             # the launcher the editors' `claudeCode.claudeProcessWrapper` names: a shell script on macOS and Linux, `claude-wrapper.exe` compiled with the system `csc.exe` on Windows; runs the backend's interpreter `DuetData/.venv/bin/python3` (Windows: `DuetData\.venv\Scripts\python.exe`) with `-I -S` on the release script, or `claude` unchanged when either is missing (on Windows also when the interpreter cannot be started)
 │   ├── claude-wrapper.json        # {"protocol": 1, "hostVersion", "release"}: the set the launcher runs
 │   └── claude-wrapper-releases/
@@ -348,7 +349,7 @@ DuetConfig/
 | Field | Who reads | Purpose |
 |-------|-----------|---------|
 | `port` | Extension, Backend | HTTP port for backend |
-| `pythonPath`, `deployChannel`, `devBackendPath` | Host | Host-specific machine settings |
+| `deployChannel`, `devBackendPath` | Host | Host-specific machine settings: which backend Host deploys |
 | `@alias` keys | Backend | Machine-specific path resolution (see @Alias Resolution) |
 
 ### @Alias Resolution
@@ -392,24 +393,24 @@ Aliases from `git_repos` live in a global `{alias}.git` namespace shared with `r
 
 ## Cross-Component Contracts
 
-### Backend Spawn & Version Flow
+### Backend Lifecycle & Version
 
 ```
-Host (app.getVersion())
-    │ deploy.ts → writes DuetData/backend/VERSION
-    ▼
-Backend (reads VERSION → returns via /health)
-    │
-    ▼
-Host (isDeployNeeded: app version > deployed → redeploy)
-Extension (checks /health → detects when backend is up)
+duet backend deploy  → copies the backend into DuetData/backend/, sets up DuetData/.venv,
+                       writes DuetData/backend/VERSION, starts the server, checks /health
+Backend              → reads VERSION once when it starts; /health returns that version and its pid
+duet backend status  → installed VERSION vs the running version: running | restart_needed | stopped | not_installed
 ```
 
-- **Host** is the single owner of backend process lifecycle (start, stop, health).
-- `spawn(venvPython, [server.py], { stdio: ['ignore', 'ignore', 'pipe'] })` — attached child (no `detached`, no `unref`), dies with Host. stderr piped during startup for diagnostics; closed once `/health` confirms ready.
-- Auto-start on Host startup (when ready + deployed). Auto-start after deploy. Stop on Host quit.
+- **The `duet` command** (`src/duet/backend.py`) is the one owner of the backend's lifecycle: `status`, `start`, `stop`, `restart`, `deploy`. People, agents and Host all go through it; Host has no implementation of its own.
+- A started backend belongs to no caller: it runs as a process of its own and keeps running when the command or Host exits, until `duet backend stop`. It logs to `DuetData/backend.log`; its own stdout and stderr, which hold what it says before its log is set up, go to `DuetData/backend-console.log`, rewritten at each start.
+- Commands that change the backend take turns: each holds `DuetData/.locks/backend.lock` from its first look at the server to the status it reports. A server counts as this installation's only when `/duet-data-path` names this DuetData.
+- One server per DuetData: the server holds `DuetData/.locks/server.lock` while it runs, with its pid and port in the file, so a second one — on another port after the config changed — refuses to start, and the command names where the first one runs instead of starting another.
+- `stop` asks with `POST /stop` and succeeds only once the port is closed and the process the server reported has exited. It never ends a process itself; a server that doesn't exit is an error.
+- `deploy` prepares the new tree beside the installed one, installs its packages, writes VERSION only then, starts it and checks the status it ends with; any failure in that step sets the new tree aside and puts the previous one back — started again only if it was running — or leaves nothing installed when there was none. A deploy either puts its version into service or leaves things as they were, apart from the shared `.venv`, which is not rolled back.
+- `VERSION` is `<duet version>+<commit>[.dirty].<deploy time to the microsecond>` (no commit for a source outside Git), taken under the lock and never equal to the installed one. A running version other than the installed one means a restart is needed.
+- Host auto-starts the backend on startup (when ready + deployed) through `duet backend start` and doesn't stop it on quit.
 - **Extension** checks `/health` once on activation (no polling). Port read from `DuetConfig/{machine}.json` (default 19680).
-- Host writes its version to `DuetData/backend/VERSION` after successful deploy; Backend returns it via `/health`; Host checks for mismatch and redeploys on upgrade.
 
 ### Orientation
 
@@ -655,7 +656,8 @@ Products and components are described by **single canonical spec files** — no 
 | `DuetConfig/{machine}.json` | **writes** | reads (port) | reads (port, @aliases) | — |
 | Project `context.json` manifests | **writes** (migrations, self-heal, a new root project) | reads from disk (only that the folder is a project) | reads (strict v4) | — |
 | Project `INDEX.md` | **writes** frontmatter only — `folder-type: project` and `name` of a new root project, and `name`, `icon`, `ticket-code` moved out of a manifest upgraded from below v4; only fields that are missing, the body untouched | reads frontmatter from disk (`name`, `icon`, `ticket-code`) | reads frontmatter (scan: `name`, `icon`, `ticket-code`; live: `description`, and `ticket-code` for the ticket tools and `resolve_paths`); **writes** one line, a missing `ticket-code`, when the person assigns a code in the BB navigator | edit (the project's own rules) |
-| `DuetData/backend/VERSION` | **writes** | — | reads | — |
+| `DuetData/backend/VERSION` | — (the `duet` command **writes** it) | — | reads | — |
+| `DuetData/.locks/` | — (the `duet` command holds `backend.lock`) | — | holds `server.lock` while it runs | — |
 | `DuetData/backend.log` | — | — | **writes** | — |
 | `DuetData/data/entities.db` | — | — | **writes** | — |
 | `DuetData/data/{scan,workspaces}.json` | reads (wizard, file watcher) | — | **writes** | — |
@@ -726,12 +728,12 @@ npm run verify:backend  # pytest
 
 **Important:** `electron-vite build` uses esbuild which skips TypeScript checks (`noUnusedLocals` etc.). Always run `npm run typecheck` separately.
 
-**Release-before-commit rule.** Build scripts modify the working tree (`package.json` version bump, the same version in the root `package-lock.json`, `resources/BUILD_SHA`). The release commands MUST run before staging the commit so those edits are part of the same commit as the code changes. Sequence:
+**Release-before-commit rule.** Build scripts modify the working tree (`package.json` version bump, the same version in the root `package-lock.json`). The release commands MUST run before staging the commit so those edits are part of the same commit as the code changes. Sequence:
 
 1. Make code changes; ensure `npm run verify` passes.
 2. `cd packages/host && npm run release` (or `cd packages/extension && npm run vsix` for Extension).
 3. Copy the artifacts into `DuetData/`: `packages/host/dist/Duet-{version}.dmg` and `packages/extension/dist/duet-{version}.vsix`. Always, on every release: the user installs Host and the Extension from there.
-4. Commit: code + bumped `version` together — the package's `package.json` and the root `package-lock.json`, which the release script updates through `scripts/sync-lockfile-version.cjs` (`resources/BUILD_SHA` is gitignored — it ships inside the build, not in the commit).
+4. Commit: code + bumped `version` together — the package's `package.json` and the root `package-lock.json`, which the release script updates through `scripts/sync-lockfile-version.cjs`.
 5. Push — only when the user has said so in so many words.
 
-Per-package build & release pipelines: each component's `Engineering` chapter. CI workflows: `.github/workflows/build-host.yml` (build artifacts for macOS/Windows/Linux on push to main if `packages/host/` changed), `.github/workflows/host-test.yml` (vitest on the same trigger; E2E disabled — monorepo symlink issues) and `.github/workflows/backend-test.yml` (the backend's pytest suite on macOS/Windows/Linux, on a push to any branch that changes `packages/backend/` or `tests/shared/`). No auto-publish — artifacts are downloaded manually from Actions → GitHub Release.
+Per-package build & release pipelines: each component's `Engineering` chapter. CI workflows: `.github/workflows/build-host.yml` (build artifacts for macOS/Windows/Linux on push to main if `packages/host/` changed), `.github/workflows/host-test.yml` (typecheck, lint and vitest on the same trigger), `.github/workflows/backend-test.yml` (the backend's pytest suite on macOS/Windows/Linux, on a push to any branch that changes `packages/backend/` or `tests/shared/`) and `.github/workflows/cli-test.yml` (the `duet` command's tests and its `uv tool install` on macOS/Windows/Linux). The packaged app is launched by the macOS release build (`packages/host/e2e/packaged-preload.cjs`). No auto-publish — artifacts are downloaded manually from Actions → GitHub Release.

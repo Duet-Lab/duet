@@ -9,10 +9,11 @@ import json
 import os
 import stat
 import tomllib
+import unicodedata
 
 import pytest
 
-from services.agent_build import find_agent
+from services.agent_build import collect_agent_dependencies, find_agent
 from services.agent_templates import AgentDeployError, AgentInstallError
 from services.deploy_instructions import (
     CLAUDE_DISALLOWED_TOOL,
@@ -893,3 +894,13 @@ def test_calibration_file_visible_false_and_command_disambiguation(agent_lab):
     # `!памятка` is claimed by the domain command, so built-in help keeps only `!help`.
     assert "| `!help` | Explain what chat commands you have. | — |" in claude_text
     assert "| `!памятка` | Domain memo. | @Library/Memo.md |" in claude_text
+
+
+def test_the_partials_of_a_prompt_named_in_nfd_are_its_dependencies(agent_lab):
+    """A prompt found by listing its folder is read from there, though its address is in NFC."""
+    ws, home, bundle, write_agent, _ = agent_lab
+    name = unicodedata.normalize("NFD", "한글")
+    (bundle / "agents/Role.md").unlink()
+    write_agent(name=name)
+    spec = find_agent(name, lab_homes(ws, home))
+    assert "@Library/instructions/core/parts/TXT-nested.md" in collect_agent_dependencies(spec, None, lab_homes(ws, home))

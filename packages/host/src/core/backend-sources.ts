@@ -57,7 +57,7 @@ export function listBackendSources(devBackendPath: string | undefined): BackendS
   const sources: BackendSource[] = []
   const main = join(repos, `${alias}.git`, BACKEND_SUBPATH)
   if (existsSync(main)) sources.push({ label: 'main', path: main })
-  let entries: string[] = []
+  let entries: string[]
   try {
     entries = readdirSync(repos).sort()
   } catch {

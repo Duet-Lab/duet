@@ -14,11 +14,12 @@ If you try it anyway, two things are worth knowing. Your own data stays in folde
 
 ## What is in the repository
 
-A monorepo with three components. The `duet-core` prompt and the skills live in [duet-work](https://github.com/Duet-Lab/duet-work).
+A monorepo with four components. The `duet-core` prompt and the skills live in [duet-work](https://github.com/Duet-Lab/duet-work).
 
 | Package | What it is | Spec |
 |---------|------------|------|
-| `packages/host` | Electron tray app. Runs the setup wizard, writes all configuration, deploys and runs the backend, configures AI clients. | [`packages/host/spec/COMPONENT.md`](packages/host/spec/COMPONENT.md) |
+| `src/duet` | The `duet` command (Python, installed with `uv`). Deploys, starts, stops, and reports the backend; people, agents, and Host all use it. | [`spec/PRODUCT.md`](spec/PRODUCT.md#backend-lifecycle--version) |
+| `packages/host` | Electron tray app. Runs the setup wizard, writes all configuration, runs `duet backend` to deploy and start the backend, configures AI clients. | [`packages/host/spec/COMPONENT.md`](packages/host/spec/COMPONENT.md) |
 | `packages/backend` | Python HTTP API and MCP server. Scans project folders, keeps the registry, compiles instruction bundles, answers agents (`orientation`, `project_tree`, `resolve_paths`, tickets, `deploy_instructions`). | [`packages/backend/spec/COMPONENT.md`](packages/backend/spec/COMPONENT.md) |
 | `packages/extension` | VS Code extension. Tree views over projects and tickets, project and ticket workspace windows, a thin client of the backend. | [`packages/extension/spec/COMPONENT.md`](packages/extension/spec/COMPONENT.md) |
 
@@ -31,12 +32,39 @@ This is how the author installs Duet. Nothing is signed, nothing is published to
 ### Requirements
 
 - macOS or Windows. Linux builds come out of CI but have not been used.
-- Python 3.10 or newer, on `PATH` or anywhere you can point the wizard at. The backend runs in a virtual environment that Host creates.
+- [uv](https://docs.astral.sh/uv/getting-started/installation/), which installs the `duet` command and a Python for it. The backend runs in a virtual environment that `duet` creates.
 - VS Code 1.104 or newer.
 - `git`, if any of your projects declares repositories: the backend clones them with the system git.
-- Node.js 22 and npm, only to build the VS Code extension.
+- Node.js 24 (the version in `.nvmrc`) and npm, to build Duet Host and the VS Code extension.
 
-### 1. Duet Host
+### 1. The `duet` command
+
+Clone the repository and install the command from it, in editable mode, so it runs the code of this clone:
+
+```bash
+git clone https://github.com/Duet-Lab/duet.git
+cd duet
+uv tool install --editable .
+uv tool update-shell
+```
+
+The last command adds the folder of `uv`'s commands to `PATH`; open a new terminal afterwards. Then `duet help` works from any folder, on macOS, Windows, and Linux. After a `git pull` that changes the command's dependencies, run `uv tool install --editable . --reinstall`.
+
+`duet backend status` says whether the backend is installed and running; `deploy`, `start`, `stop`, and `restart` do the rest. Each prints its progress, and with `--json` one JSON object, for agents and for Host. `duet backend deploy` installs `packages/backend` of the clone the command runs from, or another folder given with `--source`. A started backend keeps running until `duet backend stop`, whoever started it. Commands that change the backend take turns, so Host and several agents can call them at once.
+
+The command covers the backend only. What belongs to Duet Host — the Claude wrapper for VS Code, the AI clients' settings, the README in `DuetData` — is updated by a deploy started from Host, not by `duet backend deploy` from a terminal.
+
+### 2. Duet Host
+
+With the clone from step 1, the command builds Host from it and installs it:
+
+```bash
+duet host update
+```
+
+It builds with the clone's current version, quits a running Host, puts the new one in place (`/Applications/Duet.app` on macOS; on Windows by running its installer silently; `~/Applications/Duet.AppImage` on Linux), and starts it. Run it again after pulling or changing Host. The backend keeps running meanwhile.
+
+Without a local build, take an installer from CI instead:
 
 There are no GitHub Releases. Every push to `main` that touches `packages/host` runs the [Build Duet Host](https://github.com/Duet-Lab/duet/actions/workflows/build-host.yml) workflow, and the installers are attached to the run as artifacts: `duet-host-mac` (`.dmg`), `duet-host-win` (`.exe`), `duet-host-linux` (`.AppImage`, `.deb`, `.snap`). Open the latest green run on `main`, scroll to *Artifacts*, download your platform. You need to be signed in to GitHub to download, and artifacts expire 90 days after the run.
 
@@ -50,44 +78,33 @@ xattr -dr com.apple.quarantine /Applications/Duet.app
 
 Windows SmartScreen shows "Windows protected your PC". Choose *More info*, then *Run anyway*.
 
-### 2. VS Code extension
+### 3. VS Code extension
 
-The extension is not published anywhere, and CI does not build it. Build it from the source you are installing Host from:
-
-```bash
-git clone https://github.com/Duet-Lab/duet.git
-cd duet
-npm install
-cd packages/extension
-npx vsce package --no-dependencies -o dist/duet.vsix
-```
-
-Then install it: in VS Code, open the Extensions view, choose *Install from VSIX...* from the `...` menu, and pick `dist/duet.vsix`. Or from a shell:
+The extension is not published anywhere, and CI does not build it. The command builds it from the clone from step 1 and installs it into every editor of the VS Code family on the computer — VS Code, VSCodium, Cursor, Positron, Antigravity IDE, and the like — each through its own command line:
 
 ```bash
-code --install-extension dist/duet.vsix
+duet vsix update
 ```
 
-If you work with a coding agent, cloning the repository and asking the agent to run these steps is a fine way to do it.
+Reload the open editor windows afterwards. The build keeps the extension's current version; the VSIX stays in `packages/extension/dist/`.
 
-### 3. First run
+### 4. First run
 
-Launch Duet Host. On the first run it opens a five-step wizard:
+Launch Duet Host. On the first run it opens a four-step wizard:
 
 1. **Paths.** Choose `DuetData` (local state, backend, logs), `DuetConfig` (settings; put it on a synced drive if you want several machines to share them), and a name for this machine. Host writes a pointer to these at `~/.org.ve68.duet`.
-2. **Python.** Host looks for Python 3.10+ or takes the path you give.
-3. **Backend.** Host copies the bundled backend into `DuetData/backend`, creates the virtual environment, and starts the server.
-4. **Projects.** Add the root folders of your projects. The first one becomes the meta-project, the operating layer over the others.
-5. **AI clients.** Host detects installed clients and offers to configure each one.
+2. **Backend.** Host runs `duet backend deploy`: the command copies the backend into `DuetData/backend`, creates the virtual environment, and starts the server.
+3. **Projects.** Add the root folders of your projects. The first one becomes the meta-project, the operating layer over the others.
+4. **AI clients.** Host detects installed clients and offers to configure each one.
 
 Then open VS Code. The extension reads the pointer file, finds the running backend, and shows your projects in the Duet view.
 
 ## Developing
 
 ```bash
-npm install
+npm ci
 npm run dev:host      # Host with hot reload
 npm run verify        # typecheck, lint, and tests for every package
 ```
 
-For the extension, open the repository in VS Code and press F5. The backend can be run by hand from `packages/backend` with `python server.py`; see its spec for the environment. The build and release sequence, including the rule that a release runs before the commit it belongs to, is in [`spec/PRODUCT.md`](spec/PRODUCT.md), *Pre-commit Verification*.
+For the extension, open the repository in VS Code and press F5. After changing the backend, `duet backend deploy` puts it into service; `uv run pytest` runs the command's own tests. The build and release sequence, including the rule that a release runs before the commit it belongs to, is in [`spec/PRODUCT.md`](spec/PRODUCT.md), *Pre-commit Verification*.

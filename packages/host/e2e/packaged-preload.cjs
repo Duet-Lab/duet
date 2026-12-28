@@ -37,6 +37,7 @@ async function checkDmg(dmg) {
     try {
       const window = await app.firstWindow({ timeout: 20000 })
       await window.waitForLoadState('domcontentloaded')
+      assert.equal(await window.title(), 'Duet', 'The window is not titled Duet')
       assert.equal(
         await window.evaluate(() => typeof window.api?.getAppState),
         'function',

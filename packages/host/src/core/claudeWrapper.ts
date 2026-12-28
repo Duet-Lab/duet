@@ -533,7 +533,7 @@ async function publishWindowsLauncher(
     try {
       await compile(csc, cscArgs(sourceFile, tempExe))
     } catch (e) {
-      throw new Error(`сборка запускателя не удалась: ${reasonOf(e)}`)
+      throw new Error(`сборка запускателя не удалась: ${reasonOf(e)}`, { cause: e })
     }
     if (!existsSync(tempExe)) {
       throw new Error('сборка запускателя не создала claude-wrapper.exe')
@@ -568,7 +568,8 @@ async function publishWindowsLauncherFile(
         await pause(LAUNCHER_RENAME_RETRY_MS)
         continue
       }
-      if (existsSync(launcherPath)) throw new Error('запускатель занят (открыт чат Claude)')
+      if (existsSync(launcherPath))
+        throw new Error('запускатель занят (открыт чат Claude)', { cause: e })
       throw e
     }
   }

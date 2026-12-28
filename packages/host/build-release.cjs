@@ -8,8 +8,7 @@
  * - Windows: dist/Duet-{version}-setup.exe
  * - Linux: dist/Duet-{version}.AppImage
  *
- * IMPORTANT: When Host installs backend, it must write this version
- * to DuetData/backend/VERSION for version tracking.
+ * On macOS the built DMG is then launched outside the checkout (e2e/packaged-preload.cjs).
  */
 const { execSync, execFileSync } = require('child_process');
 const fs = require('fs');
@@ -27,13 +26,6 @@ pkg.version = newVersion;
 fs.writeFileSync(packagePath, JSON.stringify(pkg, null, 2) + '\n', 'utf8');
 syncLockfileVersion(__dirname, newVersion);
 console.log(`Version bumped to ${newVersion} (package.json + root package-lock.json)`);
-
-// Write BUILD_SHA for production version tracking
-// Runtime reads this from resources/BUILD_SHA to verify deployed version provenance
-const sha = execSync('git rev-parse --short HEAD', { encoding: 'utf8' }).trim();
-const buildShaPath = path.join(__dirname, 'resources', 'BUILD_SHA');
-fs.writeFileSync(buildShaPath, sha, 'utf8');
-console.log(`Build SHA: ${sha}`);
 
 // Determine platform from args (default: mac)
 const args = process.argv.slice(2);
@@ -59,4 +51,3 @@ if (platform === 'mac') {
 }
 
 console.log(`\n✅ Release built: ${artifacts[platform]}`);
-console.log(`\n📝 Remember: Host must write version ${newVersion} to DuetData/backend/VERSION when installing backend.`);

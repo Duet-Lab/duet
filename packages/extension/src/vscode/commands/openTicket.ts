@@ -236,7 +236,6 @@ function asEntity(owner: TicketOwner): WorkspaceEntity {
     return {
         id: '', type: 'workspace', name: owner.name, icon: null, path: '', absolute_path: owner.absolute_path,
         parent_id: null, meta: owner.meta, git_repos: owner.git_repos, reference_repos: owner.reference_repos,
-        // eslint-disable-next-line @typescript-eslint/naming-convention
         ticket_code: null
     };
 }

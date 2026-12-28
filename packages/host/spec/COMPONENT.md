@@ -1,15 +1,15 @@
 # Host
 
-Electron tray app that writes the pointer file, deploys backend to DuetData, and configures AI clients.
+Electron tray app that writes the pointer file, runs `duet backend` to deploy and start the backend, and configures AI clients.
 
 > Domain model (workspaces, manifests, invariants), pointer file, file ownership, cross-component contracts (backend spawn, schema migration policy): see [/spec/PRODUCT.md](/spec/PRODUCT.md). UI navigation and per-page contracts: see [UI.md](UI.md). This file documents what Host itself owns.
 
 ## Purpose
 
-Host is the **single writer** of system configuration and the **owner of backend lifecycle**. Three responsibilities:
+Host is the **single writer** of system configuration. The backend's lifecycle belongs to the `duet` command (`src/duet`); Host calls it. Three responsibilities:
 
 1. **Pointer + config.** Writes `~/.org.ve68.duet`. Writes and migrates `DuetConfig/settings.json` and `{machine}.json`. Writes and migrates workspace manifests (`context.json`) on disk and creates the `INDEX.md` frontmatter of a new workspace. Enforces structural invariants (meta workspace at position 0).
-2. **Deployment.** Deploys backend Python code from bundled `extraResources` to `DuetData/backend/`, manages venv + dependencies, installs the machine's Claude wrapper in `DuetData/bin/`, writes `VERSION`, owns process spawn / stop / health monitoring.
+2. **Deployment.** Runs `duet backend deploy` with the source it has chosen (the bundled backend in PROD, the DEV source otherwise) and `duet backend start`/`stop`/`restart` for its buttons and auto-start; after a deploy it started, installs the machine's Claude wrapper in `DuetData/bin/` and the DuetData README.
 3. **AI client integration.** Registers the Duet MCP server in Claude Code, Codex, Antigravity, Claude Desktop and Posit Assistant. Prompts are not its job: Backend deploys a workspace's prompt into the workspace folder.
 
 Everything in this file describes how Host fulfils these three roles. UI surfaces (tray, wizard, pages) — see [UI.md](UI.md).
@@ -34,7 +34,7 @@ Everything in this file describes how Host fulfils these three roles. UI surface
 | **Thin shell** | `main/`, `platform/`, `preload/` — only wiring. All non-trivial logic in `core/`. If logic in shell grows beyond a one-liner → extract to `core/` |
 | **No framework imports in core/** | `core/` has zero Electron imports. Testable with plain Node.js |
 | **Shared types** | `shared/types.ts` is the single source of truth for all types crossing process boundary (IPC). Core modules re-export from shared. No type duplication |
-| **Unit tests target core/** | Test pure `core/` functions directly. Shell code is tested only where it carries a contract — IPC handlers, preload channel mapping, tray update decisions, renderer effects (Behaviors → Idle) — with a minimal mocked `electron` module or jsdom; Electron's own behavior is never tested. The rest of the shell is validated by TypeScript + E2E |
+| **Unit tests target core/** | Test pure `core/` functions directly. Shell code is tested only where it carries a contract — IPC handlers, preload channel mapping, tray update decisions, renderer effects (Behaviors → Idle) — with a minimal mocked `electron` module or jsdom; Electron's own behavior is never tested. The rest of the shell is validated by TypeScript and by launching the packaged app in the macOS release build |
 | **Pure functions over state** | Prefer pure functions with explicit args over closures capturing module state |
 | **Spec-driven** | Code + spec changes in same commit. Read `spec/` before changes, update after |
 
@@ -99,7 +99,6 @@ Host uses Electron `requestSingleInstanceLock()`. Second instance shows window o
 | `app:get-state` | renderer → main | Get current AppState |
 | `app-state-changed` | main → renderer | Push AppState when it changed (Idle contract); `showWindow()` also sends it on show |
 | `dialog:select-folder` | renderer → main | Open system folder picker |
-| `dialog:select-file` | renderer → main | Open system file picker |
 | `config:save-pointer` | renderer → main | Save pointer file (partial updates supported — missing fields preserved). Creates default DuetConfig files when both `duetConfigPath` and `machine` are present. Calls `updateAppState()`, returns new AppState |
 | `shell:open-path` | renderer → main | Open path in Finder/Explorer |
 | `config:set-user-name` | renderer → main | Validate and save shared `user_name`; reject a critical migration state; update AppState and return it |
@@ -110,12 +109,9 @@ Host uses Electron `requestSingleInstanceLock()`. Second instance shows window o
 | `deploy:start` | renderer → main | Start deploy (async). Broadcasts status + log events |
 | `deploy:status-changed` | main → renderer | Push deploy status updates |
 | `deploy:log` | main → renderer | Push deploy log messages |
-| `python:detect` | renderer → main | Auto-detect Python 3.10+ (checks saved path first) |
-| `python:validate` | renderer → main | Validate a specific Python path |
-| `python:save` | renderer → main | Save `pythonPath` to `{machine}.json` |
-| `backend:get-status` | renderer → main | Get backend status (stopped/starting/running/error) |
-| `backend:start` | renderer → main | Start backend |
-| `backend:stop` | renderer → main | Stop backend |
+| `backend:get-status` | renderer → main | Get backend status (stopped/starting/running/error) from `duet backend status`; publishes nothing |
+| `backend:start` | renderer → main | Start backend: `duet backend start` |
+| `backend:stop` | renderer → main | Stop backend: `duet backend stop` |
 | `backend:status-changed` | main → renderer | Push backend status updates |
 | `agents:get` | renderer → main | Return the stored agent status (`AgentInfo[] \| null`) — no detection, no side effects |
 | `agents:refresh` | renderer → main | The "Check" button: detect again, store, refresh state; returns the stored status |
@@ -179,7 +175,7 @@ Full icon table and behavior: see [UI.md](UI.md). Severity-driven: tray icon ref
 - Read handlers never call `updateAppState()` and never publish. Otherwise a renderer that re-reads on a push and a handler that pushes on a read form a loop.
 - The renderer does not re-request data on every AppState update: an effect keyed on the whole `appState` object re-runs on each push. Each value is read once on mount and then followed through its own push channel. A targeted reaction to a specific input that changed (for example `BackendPage` re-reading the deploy status when `appState.deployChannel` changes) is fine: it ends after one read.
 - Page status callbacks are stable and an unchanged report is ignored (Severity Framework), so the window settles after it loads.
-- Background work started for an operation stops when the operation ends: `startBackend` aborts its `/health` polling once the backend is healthy or has exited.
+- Background work started for an operation stops when the operation ends: each `duet backend` call is a process that exits with its answer.
 
 Recompute and publishing live in `core/host-sync.ts` (no Electron imports, unit-tested); `main/index.ts:updateAppState()` reads AppState, manages watchers and calls `hostSync.recompute()`.
 
@@ -196,24 +192,17 @@ The inputs are a refresh-policy key, not a full fingerprint: detection also read
 
 ### Deploy Service
 
-Deploys backend from bundled resources to DuetData.
+Host does not deploy the backend itself: the `duet` command owns the backend's lifecycle (`src/duet/backend.py` in the repository root; DUE101). Host runs `duet backend <action> --json` (`core/duet-cli.ts:runBackendCommand`), shows the progress lines the command prints to stderr in the deploy log, and takes the one JSON object it prints to stdout: the status (`state` `not_installed` | `stopped` | `running` | `restart_needed`, `installed`, `running`, `port`, `duet_data`) or `{"error": "..."}` with a non-zero exit.
 
-| Component | Source (extraResources) | Target | Method |
-|-----------|------------------------|--------|--------|
-| Backend | `backend/` | `DuetData/backend/` | Atomic swap (filtered): `.new` → rename → `.old` → delete |
-| Claude wrapper | `DuetData/backend/claude_wrapper.py` (deployed above), `resources/claude-wrapper/launcher.cs` | `DuetData/bin/` | Immutable release folder + launcher published by rename + description (see *Claude wrapper* below) |
+**Finding the command** (`core/duet-cli.ts:findDuetCli`): `duet` (`duet.exe` on Windows) in `PATH`, then in `UV_TOOL_BIN_DIR`, `XDG_BIN_HOME` and `~/.local/bin` (`%USERPROFILE%\.local\bin`), where `uv tool install` puts commands: an app started from the Dock, Finder or the Start menu gets a short `PATH`. Without the command, every backend action fails with «Duet CLI не установлен» and a link to the install instructions (`DUET_CLI_INSTALL_URL`); the tray and the Backend page show the same. There is no second implementation to fall back on.
 
-**Deploy filter:** copy operations exclude dev artifact directories (`.venv`, `__pycache__`, `.pytest_cache`, `node_modules`, `.git`). Prevents copying dev environment when deploying from source (`devBackendPath`).
+**Deploy** (`deploy:start`): `duet backend deploy --source <source>`. **Deploy channel:** when `deployChannel === 'dev'` in `{machine}.json`, deploy uses `devBackendPath` from machine config instead of bundled resources. Toggle via IPC `config:set-deploy-channel`. When the main clone has worktrees of ticket branches, the Backend page shows a «Ветка» dropdown under the DEV banner: `main` and the branches; choosing one sets `devBackendPath` to its `packages/backend`, and the next deploy takes the backend from there. If the chosen worktree has since been removed, the dropdown stays, shows «выбранная ветка удалена» and lets you pick an existing source (`shared/backend-source-choice.ts:showSourceChoice`). PROD deploys the backend that ships inside the app, `<resourcesPath>/backend`.
 
-**Deploy channel:** when `deployChannel === 'dev'` in `{machine}.json`, deploy uses `devBackendPath` from machine config instead of bundled resources. Toggle via IPC `config:set-deploy-channel`. When the main clone has worktrees of ticket branches, the Backend page shows a «Ветка» dropdown under the DEV banner: `main` and the branches; choosing one sets `devBackendPath` to its `packages/backend`, and the next deploy takes the backend from there. If the chosen worktree has since been removed, the dropdown stays, shows «выбранная ветка удалена» and lets you pick an existing source (`shared/backend-source-choice.ts:showSourceChoice`).
+**PROD deploy guard:** when `deployChannel === 'prod'` and the bundled backend doesn't exist (Electron not packaged), deploy refuses with «PROD-деплой недоступен в dev-режиме. Соберите приложение или переключитесь на DEV.»
 
-**Version comparison:** uses `compareSemver(appVersion, deployed)` — strips build metadata per semver spec before comparing. Deploy only when app version is newer (not on downgrade or same version).
+After a deploy that succeeded, Host sets up what is its own: it copies `resources/duetdata-readme.md` to `DuetData/README.md` (`core/deploy.ts:copyDuetDataReadme`), installs the Claude wrapper (below), and configures the AI clients through the agent status owner, whatever their status, which connects them to the deployed backend and reaches clients installed since the last configure. A deploy that failed sets none of them up; its error is the command's, for example «Version … is installed, but it did not start», with the tail of `backend.log`. A deploy made by an agent from a terminal doesn't update the wrapper: the next deploy from Host does.
 
-**PROD deploy guard:** when `deployChannel === 'prod'` and Electron is not packaged (`!app.isPackaged`), deploy checks if bundled backend exists. If not → throws human-readable error: "PROD-деплой недоступен в dev-режиме. Соберите приложение или переключитесь на DEV." Prevents cryptic "Backend source not found" errors in development.
-
-**Flow:** PROD guard → VERSION check (semver) → skip if not newer → **stop backend** (POST `/stop` + grace sleep — no SIGTERM/SIGKILL because deploy has no process reference, see *Backend stop before deploy* below) → deploy backend (atomic swap) → Python check → venv + pip → **Claude wrapper** (outcome logged, never fails the deploy) → write VERSION (only on full success).
-
-**Claude wrapper (DUE069).** The Claude Code extension for VS Code starts every `claude` process through the program in its machine-scoped setting `claudeCode.claudeProcessWrapper`; Duet's wrapper adds `--agent <name>` to agent chats (the logic is `backend/claude_wrapper.py`, see the Backend spec; the launch protocol and the setting are the Extension's, see the Extension spec, *Agent chats*). The wrapper is one per machine, shared by every VS Code fork, so Host installs it on every deploy, into `DuetData/bin/`:
+**Claude wrapper (DUE069).** The Claude Code extension for VS Code starts every `claude` process through the program in its machine-scoped setting `claudeCode.claudeProcessWrapper`; Duet's wrapper adds `--agent <name>` to agent chats (the logic is `backend/claude_wrapper.py`, see the Backend spec; the launch protocol and the setting are the Extension's, see the Extension spec, *Agent chats*). The wrapper is one per machine, shared by every VS Code fork, so Host installs it after every deploy it starts, into `DuetData/bin/`:
 
 | Path | What |
 |------|------|
@@ -222,14 +211,14 @@ Deploys backend from bundled resources to DuetData.
 | `claude-wrapper.exe` (Windows) | `resources/claude-wrapper/launcher.cs` compiled on the machine with the .NET Framework compiler that ships with Windows (`%WINDIR%\Microsoft.NET\Framework64\v4.*\csc.exe`, the highest `v4.*` with a `csc.exe`; arguments `/nologo /target:exe /optimize+ /codepage:65001 /out:<temp exe> <source>`). It must be an `.exe`: the extension starts the setting without a shell, and `.cmd` / `.ps1` fail there with `spawn EINVAL`. The two paths are embedded as C# literals with every non-ASCII char escaped as `\uXXXX`. The launcher takes `GetCommandLineW`, drops its own name and passes the rest on unchanged; if `DuetData\.venv\Scripts\python.exe` (from `venvPythonPath` too) and the release script exist it starts `<python> -I -S <release script> <rest>`, else (or if that process cannot be created) `<rest>` itself, which is `claude`. The child is created suspended and with `CREATE_NO_WINDOW` (the Claude extension starts the launcher hidden, so a console child must not get a window of its own), put into a job object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` and then resumed; the job handle is not inherited and stays open until the launcher exits, so closing the chat ends the whole tree. Standard handles are inherited (`STARTF_USESTDHANDLES`), the working folder and environment are unchanged, the exit code is the child's. A job that cannot be created or assigned gives a warning on stderr and the launch goes on. `claude` is never started a second time after Python started |
 | `claude-wrapper.json` | `{"protocol": <n>, "hostVersion": "<Host version>", "release": "<release id>"}` — the set the launcher runs; `<n>` is the released script's protocol, as in its `release.json`. The Extension reads it for button readiness |
 
-Steps (`core/claudeWrapper.ts:installClaudeWrapper`, called by `runDeploy` after venv + pip):
+Steps (`core/claudeWrapper.ts:installClaudeWrapper`, called by the `deploy:start` handler after `duet backend deploy` succeeded):
 
 1. **Release.** Read `DuetData/backend/claude_wrapper.py` once; its id and its protocol (`core/claudeWrapper.ts:wrapperProtocolOf`, the line `^PROTOCOL = (\d+)$`, CRLF allowed) come from those bytes. A script without that line is not released: the step fails. A complete `claude-wrapper-releases/<id>/` (its `release.json` exists and its `claude_wrapper.py` hashes to the id) is reused and never rewritten. Otherwise an incomplete folder under the id (a removal that stopped partway) is first renamed aside to `.tmp-<id>-<random>`, and the same bytes and `release.json` are written into a temp folder `.tmp-<id>-<random>` next to it and renamed into place.
 2. **Launcher**, built on every deploy (it has its own source, and a launcher fix must reach the install even when the Python code did not change): into a temp file in `bin/` (`.claude-wrapper-<random>.tmp`, or `.tmp.exe` from `csc.exe`), `chmod 755` on POSIX, then one rename onto the permanent name. On Windows a rename failing with `EPERM`/`EBUSY`/`EACCES` is tried 5 times, 200 ms apart, since an antivirus scan of the new `.exe` holds it briefly. The published path always holds a finished executable that points at a finished release. Removing the temp files after the rename never fails the step (a leftover waits for cleanup), so once the launcher is replaced the description follows.
 3. **Description**, written (atomic JSON write) only after the launcher rename succeeded. Between the two the description is still the old one; that is not protected, because the protocol number inside each launch request protects the launch.
 4. **Cleanup** (after a successful step only): remove releases other than the one the description now names and one previous — the one the description named before this deploy, or, if that is the same release, no longer exists or there was none, the newest other by its `release.json` mtime (a running launch or a busy launcher may still use it) — plus leftover `.tmp-*` release folders and `.claude-wrapper-*` temp files in `bin/`. A release is renamed to `.tmp-<id>-<random>` before it is deleted, so a deletion that stops partway never leaves an incomplete folder under a release id. A removal that fails is left for the next deploy.
 
-Outcomes, logged as one deploy log line on the Backend page; none of them fails the deploy or the backend start:
+Outcomes, logged as one deploy log line on the Backend page; none of them fails the deploy:
 
 | Outcome | When | Log line |
 |---------|------|----------|
@@ -237,69 +226,29 @@ Outcomes, logged as one deploy log line on the Backend page; none of them fails 
 | `kept` | The step failed before replacing an installed launcher: the launcher is busy (on Windows a running `.exe` cannot be replaced while a chat is open: `EPERM`/`EBUSY`/`EACCES` on every rename attempt while a launcher is installed gives «запускатель занят (открыт чат Claude)»; on POSIX the rename error itself is the reason), `csc.exe` failed, or the backend has no `claude_wrapper.py` or no `PROTOCOL` line in it. The previous launcher, its release and description stay untouched and consistent | «Обёртка Duet: сохранена прежняя рабочая версия — <reason>. Закройте чаты Claude и повторите деплой» (the deploy button works at the same Host version too) |
 | `not_installed` | No working set: the first install failed (no `csc.exe`, no `launcher.cs`, no `claude_wrapper.py` or no `PROTOCOL` line in it, a rename error — with no launcher installed the OS error is the reason), or the description could not be written after the launcher was published | «Обёртка Duet не установлена: <reason>» |
 
-`launcher.cs` ships as a file: `electron-builder.yml` copies `resources/` to `<resourcesPath>/resources/` (extraResources), so packaged `runDeploy` reads `<resourcesPath>/resources/claude-wrapper/launcher.cs`; in dev `main/ipc-handlers.ts` passes `packages/host/resources/claude-wrapper/launcher.cs` (relative to `out/main/`, as `platform/tray.ts` resolves tray icons) in `DeployPaths.claudeWrapperLauncherSource`. Only Windows reads it.
+`launcher.cs` ships as a file: `electron-builder.yml` copies `resources/` to `<resourcesPath>/resources/` (extraResources), so the packaged deploy handler reads `<resourcesPath>/resources/claude-wrapper/launcher.cs`; in dev `main/ipc-handlers.ts` passes `packages/host/resources/claude-wrapper/launcher.cs` (relative to `out/main/`, as `platform/tray.ts` resolves tray icons) as the launcher source. Only Windows reads it.
 
-**Post-deploy configure:** after `runDeploy()` completes and the backend has started, the deploy IPC handler configures the AI clients through the agent status owner, whatever their status. This connects them to the deployed backend and reaches clients installed since the last configure. If the backend did not start, there is no server to connect to, and the step is skipped.
+**Status and warnings.** Host remembers the last status the command reported (`main/ipc-handlers.ts`) and refreshes it after every backend action and on `backend:get-status` / `deploy:get-status`, which publish nothing (Idle contract). From it `backendWarning()` gives the tray and the Backend page their warning: the command is missing, the backend is not installed, or a version other than the installed one runs («нужен перезапуск»). `resolveDeployStatus()` gives the window `deployed` with the installed version, `idle` when none is installed, and keeps a deploy under way or failed as it is.
 
-**VERSION file:** `DuetData/backend/VERSION` contains version with build metadata:
-
-| Channel | Format | Example |
-|---------|--------|---------|
-| PROD | `{semver}+prod_{sha}` | `0.1.8+prod_abc1234` |
-| DEV | `{semver}+dev_{timestamp}` | `0.1.8+dev_2604041330` |
-| Fallback | `{semver}` | `0.1.8` (no BUILD_SHA, dev electron) |
-
-SHA (PROD): `git rev-parse --short HEAD` at build time → `resources/BUILD_SHA` → baked into bundle. Timestamp (DEV): `YYMMDDHHMM` at deploy time.
-
-VERSION is NOT written if any step fails (Python not found, pip failed, etc.). The Claude wrapper step is the exception: its outcome is only logged, and VERSION is written after it whatever it is.
-
-**Deploy warning** (`isDeployWarning`): channel-aware staleness check for tray icon.
-- PROD: warns on dev version deployed, SHA mismatch, or semver upgrade needed.
-- DEV: warns on prod version deployed, semver change, or source `.py` files newer than deploy timestamp.
-- Backward compatible: plain semver (no metadata) falls back to semver-only check.
-
-**Backend stop before deploy:** `stopBackend(port, null, opts)` — deploy passes `null` for `proc` (the process reference doesn't survive across the IPC boundary), so the deploy stop path is POST `/stop` (2s timeout) + blind `sleep(STOP_GRACE_PERIOD_MS)`, no SIGTERM/SIGKILL. The grace sleep is enough for backend's own `SHUTDOWN_TIMEOUT_S` plus a 1s margin; if backend was already dead, the fetch fails silently and we proceed to file operations. Errors don't abort deploy.
-
-**Pure functions** (extracted from Electron shell):
-- `resolveDeployStatus(appState, appVersion, activeStatus)` → `DeployStatus` — used by IPC handler `deploy:get-status`
-- `isDeployWarning(appState, appVersion, buildSha?, devBackendPath?)` → boolean — used by `main/index.ts` for tray icon
-- `parseVersionMeta(version)` → `VersionMeta` — parse `semver+channel_identifier`
-- `readBuildSha(resourcesPath)` → `string | null` — read bundled BUILD_SHA
-- `formatDeployTimestamp(date?)` / `parseDeployTimestamp(ts)` — YYMMDDHHMM format
-- `isSourceNewer(dirPath, since)` → boolean — check if `.py` files changed after deploy (DEV mode)
-- Claude wrapper plan (`core/claudeWrapper.ts`): `claudeWrapperLayout(duetDataPath, platform)` (interpreter from `core/backend.ts:venvPythonPath`), `releaseIdOf(bytes)`, `wrapperProtocolOf(text)`, `shellQuote` / `posixLauncherText(python, script)`, `csharpStringLiteral` / `launcherCSharpSource(template, python, script)`, `findCsc(windir, listDir, exists)` / `cscArgs(source, out)`, `releasesToRemove(entries, current, previouslyDescribed)`, `claudeWrapperLogLine(result)`; `installClaudeWrapper(install, deps)` runs the step with injectable platform, rename, retry pause and compiler. `CLAUDE_WRAPPER_PROTOCOL` is the protocol of the wrapper this Host version ships; the install never writes it, and a unit test checks it equals the Extension's `LAUNCH_PROTOCOL` and the script's `PROTOCOL`
-
-Implementation: `core/deploy.ts`, `core/claudeWrapper.ts`.
+Implementation: `core/duet-cli.ts`, `core/deploy.ts`, `core/claudeWrapper.ts`.
 
 ### Backend Lifecycle
 
-Host is the single owner of backend process lifecycle (start, stop, health monitoring).
+The backend belongs to no caller: `duet backend start` starts it as a process of its own, and it keeps running after Host quits. `duet backend stop` stops it.
 
-**Start:** `startBackend(duetDataPath, port)` — spawn venv Python with `server.py`, attached child (no `detached`, no `unref`) so the backend dies with Host. `stdio: ['ignore', 'ignore', 'pipe']` — stderr is piped for diagnostics during startup so a crash surfaces in `BackendStatus.error`; the pipe is closed after `/health` confirms the backend is up (backend logs to file from there). Poll `/health` until ready. Kill process if health check fails after all retries.
+**Auto-start on startup:** when `status === 'ready'`, VERSION exists (`readDeployedVersion() !== null`) and no migration is critical → `ensureBackendRunning()`: `duet backend start`, which leaves a running backend as it is. A critical migration status keeps the backend from starting and points to DuetPathsPage.
 
-**Stop:** `stopBackend(port, proc?, opts?)` — POST `/stop` (2s timeout) → wait grace period (`waitForExit` when `proc` provided, blind `sleep` when it isn't). If `proc` is null (e.g. deploy path, where the process reference is not available across IPC boundary) the function returns here — no SIGTERM/SIGKILL fallback. When `proc` is provided (normal shutdown, `before-quit`) it continues: SIGTERM → grace → SIGKILL. No PID file. Never throws (backend may not be running).
+**Start and Stop buttons:** `backend:start` and `backend:stop` run `duet backend start` and `duet backend stop`. An in-memory `isStarting` flag keeps auto-start and a click from starting twice (the single-instance lock guarantees one Host process).
 
-**Health:** `checkHealth(port)` — GET `/health` with 2s timeout. Returns `{version, uptime}` or null.
+**Quit:** `before-quit` stops the watchers only; the backend keeps running.
 
-**Status:** `getBackendStatus(duetDataPath, port)` → `BackendStatus` (stopped | starting | running | stopping | error).
+**IPC push:** `backend:status-changed` broadcasts `BackendStatus` during start, stop and deploy.
 
 **File watcher:** `main/index.ts` watches `DuetData/data/` via `fs.watch` (debounce 500ms). Detects external changes (a Backend scan) and triggers `updateAppState()`, which refreshes the tray and publishes the cached scan when it changed (`root-workspaces:scan-changed`). Lifecycle managed by `updateAppState()`: starts when `duetDataPath` appears, restarts on path change, retries when `data/` directory appears after deploy. Stopped on quit. Non-critical: silently handles missing directory or watch errors.
-
-**Auto-start on startup:** when `status === 'ready'` and VERSION file exists (`readDeployedVersion() !== null`) → `ensureBackendRunning()`. Deploy warnings (channel mismatch, stale version) do NOT block auto-start — backend is functional with warnings.
 
 **Auto-scan on startup:** after backend auto-start succeeds, if `root_workspace_folders` is non-empty and `readCachedScan()` returns `null` (scan never ran) → `triggerScan(port)`. Populates sidebar status for wizard step 4 without manual visit.
 
 **Auto-configure agents on startup:** after backend auto-start and auto-scan, Host configures the AI clients when none of them is `configured` in the stored agent status (`hostSync.getAgents()`; Agent Status); a status not determined yet (`null`) counts as none. There is no second detection and no marker file. If at least one client is `configured`, the others wait for "Настроить все" or the next backend deploy. If the user removes the Duet server from every client, the next startup connects them again. While no client is `configured` (for example, the only one has an `additionalDirectories` issue), every startup repeats the configure, which writes the same values; with no client installed it writes nothing. The result becomes the stored agent status. Both auto-scan and auto-configure finish with a single `updateAppState()` call. Implementation: `core/startup-setup.ts`.
-
-**Auto-start after deploy:** `runDeploy()` calls `startBackend()` after writing VERSION.
-
-**Stop on quit:** `before-quit` handler calls `ensureBackendStopped()` with re-entrance guard.
-
-**Concurrent start guard:** in-memory `isStarting` flag in `ipc-handlers.ts` prevents race between auto-start and user click (single-instance lock guarantees one Host process).
-
-**IPC push:** `backend:status-changed` broadcasts `BackendStatus` during start/stop operations.
-
-Implementation: `core/backend.ts`.
 
 ### AI Clients
 
@@ -471,15 +420,13 @@ Each page produces `StatusItem[]` — single source of truth for all levels abov
 | 1. Duet paths | DuetData / DuetConfig / machine not set | error | "Выберите папку…" / "Укажите имя машины" |
 | 1. Duet paths | Schema migration critical | error | `{description}` — backend blocked until resolved |
 | 1. Duet paths | Schema migration per-workspace error | error | `{description}` (one per offending workspace) |
-| 2. Python | Not found / version < 3.10 | error | "Python 3.10+ не найден" / "Python {version} — нужен 3.10+" |
-| 3. Backend | Not deployed | error | "Backend не установлен" |
-| 3. Backend | Deploy error | error | `{error message}` |
-| 3. Backend | Channel mismatch | warning | "Установлена DEV-версия — переустановите для PROD" |
-| 3. Backend | Stale version | warning | "Версия устарела — переустановите" |
-| 4. Workspaces | Scan error — `invalid_manifest`, `unrecognized_manifest_version`, `missing_workspace_name`, `invalid_workspace_index`, other unknown codes | error | `{description}` (per scan error): the folder is not registered |
-| 4. Workspaces | Scan error — `name_collision`, `repo_collision`, `ticket_code_collision`, `invalid_ticket_code` | warning | `{description}`: the workspace stays registered, one name, repo or ticket code is set aside. Code: `SCAN_WARNING_CODES` in `core/wizard-status.ts`, also used by the Workspaces page |
-| 5. AI Agents | needs_setup | warning | "{agent}: не сконфигурирован" |
-| 5. AI Agents | Issue | warning | `{description}` (fixable issues) |
+| 2. Backend | Not deployed | error | "Backend не установлен" |
+| 2. Backend | Deploy error, or the `duet` command missing | error | `{error message}` / "Duet CLI не установлен…" |
+| 2. Backend | Another version runs than is installed | warning | "Установлена …, работает …: нужен перезапуск" |
+| 3. Workspaces | Scan error — `invalid_manifest`, `unrecognized_manifest_version`, `missing_workspace_name`, `invalid_workspace_index`, other unknown codes | error | `{description}` (per scan error): the folder is not registered |
+| 3. Workspaces | Scan error — `name_collision`, `repo_collision`, `ticket_code_collision`, `invalid_ticket_code` | warning | `{description}`: the workspace stays registered, one name, repo or ticket code is set aside. Code: `SCAN_WARNING_CODES` in `core/wizard-status.ts`, also used by the Workspaces page |
+| 4. AI Agents | needs_setup | warning | "{agent}: не сконфигурирован" |
+| 4. AI Agents | Issue | warning | `{description}` (fixable issues) |
 
 **Four-level aggregation:**
 
@@ -531,7 +478,7 @@ Pages 1–4 also report status dynamically via `onStatusChange` callbacks, which
 - `getSettingsSeverity(statuses)` — aggregate all wizard pages.
 
 **Tray integration** in `core/host-sync.ts:recompute()`, called by `main/index.ts:updateAppState()`:
-- `deploySeverity` — from `isDeployWarning()` (VERSION mismatch → warning).
+- `deploySeverity` — from `backendWarning()` (the `duet` command missing, backend not installed, restart needed → warning).
 - `settingsSeverity` — from `getSettingsSeverity(computePageStatuses(...))`.
 - `overallSeverity = maxSeverity([deploySeverity, settingsSeverity])`.
 - `updateTrayIcon(appStatus, overallSeverity)` — AppStatus != ready forces warning; otherwise uses severity. An update identical to the current icon and tooltip is skipped (Behaviors → Idle).
@@ -557,7 +504,7 @@ Per-package pipeline (full release contract: see /spec/PRODUCT.md → Pre-commit
 npm run release [-- --mac|--win|--linux]   # default: --mac
 ```
 
-`build-release.cjs`: bump patch in `package.json` and the root `package-lock.json` (`scripts/sync-lockfile-version.cjs`) → write `resources/BUILD_SHA` (git short SHA) → `electron-vite build` → `electron-builder` → `dist/Duet-{version}.dmg`. Before reporting a successful macOS release, the build mounts that DMG read-only outside the checkout and starts the packaged app with an isolated home, config pointer, and Chromium profile. The smoke test calls `window.api.getAppState()` from the first window and waits for onboarding to render. This catches missing preload dependencies that a development checkout can supply. It requires a macOS GUI session. The verified DMG is then copied into `DuetData/` (release rule in [PRODUCT.md → Pre-commit Verification](../../../spec/PRODUCT.md#pre-commit-verification)).
+`build-release.cjs`: bump patch in `package.json` and the root `package-lock.json` (`scripts/sync-lockfile-version.cjs`) → `electron-vite build` → `electron-builder` → `dist/Duet-{version}.dmg`. Before reporting a successful macOS release, the build mounts that DMG read-only outside the checkout and starts the packaged app with an isolated home, config pointer, and Chromium profile. The smoke test calls `window.api.getAppState()` from the first window and waits for onboarding to render. This catches missing preload dependencies that a development checkout can supply. It requires a macOS GUI session. The verified DMG is then copied into `DuetData/` (release rule in [PRODUCT.md → Pre-commit Verification](../../../spec/PRODUCT.md#pre-commit-verification)).
 
 | Tool | Role |
 |------|------|
@@ -581,8 +528,8 @@ npm run typecheck    # tsc
 
 | Suite | Files | What |
 |-------|-------|------|
-| Unit | `__tests__/unit/core/`, `__tests__/unit/main/`, `__tests__/unit/platform/`, `__tests__/unit/shared/`, `__tests__/unit/renderer/` | core-flow, config, app-state, deploy, Claude wrapper (real POSIX install into a temp DuetData with a space, Cyrillic and `'` in its path, a fake claude run through the published launcher incl. missing interpreter / script, protocol read from the script, release reuse and rebuild of an incomplete release folder, publish order, busy launcher, cleanup through `.tmp-` renames, a launch across the backend folder swap; Windows build with an injected compiler incl. rename retries and a build leftover after publication; one launch protocol across Extension, Backend and Host), backend, backend start, apps, ai-clients, agent-status, host-sync, startup setup, root-workspaces, workspace-index, schema-migrations, wizard-status, agents IPC, user-name IPC, deploy → agents configure, preload channels, Idle structure, tray updates, App idle (jsdom), user name and AI agents pages, mappers, navigation |
-| E2E | Disabled (CI) | WebdriverIO, monorepo symlink issues |
+| Unit | `__tests__/unit/core/`, `__tests__/unit/main/`, `__tests__/unit/platform/`, `__tests__/unit/shared/`, `__tests__/unit/renderer/` | core-flow, config, app-state, deploy, Claude wrapper (real POSIX install into a temp DuetData with a space, Cyrillic and `'` in its path, a fake claude run through the published launcher incl. missing interpreter / script, protocol read from the script, release reuse and rebuild of an incomplete release folder, publish order, busy launcher, cleanup through `.tmp-` renames, a launch across the backend folder swap; Windows build with an injected compiler incl. rename retries and a build leftover after publication; one launch protocol across Extension, Backend and Host), backend (venv interpreter path), apps, ai-clients, agent-status, host-sync, startup setup, root-workspaces, workspace-index, schema-migrations, wizard-status, agents IPC, user-name IPC, deploy → agents configure, `duet` command lookup and results, preload channels, Idle structure, tray updates, App idle (jsdom), user name and AI agents pages, mappers, navigation |
+| Packaged launch | `e2e/packaged-preload.cjs`, run by `build-release.cjs` on macOS | Playwright starts the DMG's app outside the checkout with an isolated home: window titled Duet, preload IPC (`getAppState()` → `no_config`), the setup page renders |
 
 **Testability:**
 
@@ -600,10 +547,10 @@ npm run typecheck    # tsc
 |------------------------|---------|
 | All IPC types (single source of truth) | `shared/types.ts` |
 | Severity type, StatusItem, PageStatus | `shared/types.ts` (types), `core/wizard-status.ts` (functions) |
-| VERSION metadata parsing + writing | `core/deploy.ts` (`parseVersionMeta`, `writeVersion`, `readBuildSha`) |
-| Claude wrapper install (release, launcher, description, cleanup, outcomes) | `core/claudeWrapper.ts`, called from `core/deploy.ts:runDeploy()` |
+| Running `duet backend …`, finding the command | `core/duet-cli.ts` |
+| Claude wrapper install (release, launcher, description, cleanup, outcomes) | `core/claudeWrapper.ts`, called from `main/ipc-handlers.ts` (`deploy:start`) |
 | Windows wrapper launcher source | `resources/claude-wrapper/launcher.cs` |
-| Deploy warning logic (channel-aware) | `core/deploy.ts:isDeployWarning()` |
+| Backend warning (CLI missing, not installed, restart needed) | `main/ipc-handlers.ts:backendWarning()` |
 | Pointer file path / machine config | `core/config.ts` |
 | What triggers tray icon change | `main/index.ts:updateAppState()` → `core/host-sync.ts:recompute()` |
 | Who owns the agent status, when it is detected | `core/agent-status.ts`, `core/host-sync.ts` (Behaviors → Agent Status) |
