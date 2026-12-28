@@ -428,6 +428,12 @@ def _tab_routes() -> list[Route]:
     def close_page(ticket, page) -> dict:
         return get_tabs_service().close_page(ticket, page)
 
+    def update_page(ticket, page) -> dict:
+        return get_tabs_service().update_page(ticket, page)
+
+    def search_results(ticket, search, text) -> dict:
+        return get_tabs_service().save_search_results(ticket, search, text)
+
     def folders(ticket) -> dict:
         return get_orientation_service().focus_folders(_text(ticket))
 
@@ -466,6 +472,8 @@ def _tab_routes() -> list[Route]:
         # These read and write on drives that may stall, so they share no threads with the routes above.
         Route("/tabs/open-page", _local_json(open_page, ("ticket", "page"), threads=2), methods=["POST"]),
         Route("/tabs/close-page", _local_json(close_page, ("ticket", "page"), threads=2), methods=["POST"]),
+        Route("/tabs/update-page", _local_json(update_page, ("ticket", "page"), threads=2), methods=["POST"]),
+        Route("/tabs/search-results", _local_json(search_results, ("ticket", "search", "text"), threads=2), methods=["POST"]),
         Route("/focus/folders", _local_json(folders, ("ticket",), threads=2), methods=["POST"]),
         Route("/paths/resolve", _local_json(resolve, ("addresses",), threads=4), methods=["POST"]),
     ]

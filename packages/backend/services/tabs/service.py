@@ -12,7 +12,7 @@ from services import navigator
 from services.agent_templates import AgentDeployError
 from services.resolve_paths import list_ticket_folders
 from services.tabs.locks import DeployBusy, deploy_lock
-from services.tabs.pages import PageError, PageWriter, check_open_page, check_page
+from services.tabs.pages import PageError, PageWriter, check_open_page, check_page, check_search
 from services.tabs.store import ACTIVE, BASKET, PINNED, UNSET, Layout, Tab, TabError, is_new_intent
 from services.tabs.tickets import TicketFacts, read_tickets
 from services.tickets.model import TicketError, TicketLookupError, owner_for_code, owners_with_codes, parse_number
@@ -88,18 +88,44 @@ class TabsService:
         return self._set_open(ticket, page, True)
 
     def close_page(self, ticket: object, page: object) -> dict:
-        """Close a page of the tab's sidebar. The page need not exist any more."""
+        """Close a page of the tab's sidebar. The page need not exist any more. A search is closed by its ID."""
         return self._set_open(ticket, page, False)
 
-    def _set_open(self, ticket: object, page: object, opened: bool) -> dict:
-        number = _number(ticket)
-        if not self.store.exists(number):
-            raise TabError(f"{number} has no tab")
+    def update_page(self, ticket: object, page: object) -> dict:
+        """Change an open search in its place. One that isn't open stays closed. Returns the open pages."""
+        number = self._with_tab(ticket)
         try:
+            return {"open": list(self._pages.update_search(number, self._canonical(check_search(page))))}
+        except PageError as error:
+            raise TabError(str(error)) from error
+
+    def save_search_results(self, ticket: object, search: object, text: object) -> dict:
+        """Keep the results of an open search in the ticket's folder. Returns `{address}` once they are on disk."""
+        number = self._with_tab(ticket)
+        if not isinstance(search, str) or not isinstance(text, str):
+            raise TabError("`search` must be a search ID and `text` the report")
+        try:
+            return {"address": self._pages.write_report(number, search, text)}
+        except PageError as error:
+            raise TabError(str(error)) from error
+
+    def _set_open(self, ticket: object, page: object, opened: bool) -> dict:
+        number = self._with_tab(ticket)
+        try:
+            if not opened and isinstance(page, dict) and set(page) == {"search"}:
+                # Closing a search deletes its report, unless the report itself is pinned.
+                closed, deleted, problem = self._pages.close_search(number, check_page(page)["search"])
+                return {"open": list(closed), "deleted": deleted, **({"deleteError": problem} if problem else {})}
             asked = check_open_page(page)
             return {"open": list(self._pages.set_open(number, self._canonical(asked), opened, asked))}
         except PageError as error:
             raise TabError(str(error)) from error
+
+    def _with_tab(self, ticket: object) -> str:
+        number = _number(ticket)
+        if not self.store.exists(number):
+            raise TabError(f"{number} has no tab")
+        return number
 
     def open_ticket(self, existing: object = None, workspace: object = None, new: object = None,
                     home: object = False, instead: object = None, project: object = None) -> dict:
@@ -235,7 +261,7 @@ class TabsService:
             "ticket": tab.number, "place": place, "sectionId": section, "name": facts.name, "icon": facts.icon,
             "color": tab.color, "shelf": facts.shelf,
             "paused": tab.paused.isoformat() if tab.paused and place == BASKET else None,
-            "page": facts.page, "open": list(facts.open), "errors": errors,
+            "page": _front(facts.page, facts.open), "open": list(facts.open), "errors": errors,
         }
 
     def _canonical(self, page: dict) -> dict:
@@ -245,14 +271,20 @@ class TabsService:
         its ticket. An address that leads nowhere any more is kept as it is, so it can
         still be closed.
         """
-        if "file" not in page:
-            return page
+        if "file" in page:
+            return {**page, "file": self._one_address([page["file"]])[0]}
+        if "in" in page:
+            # A search looks in each place once, however it was reached.
+            return {**page, "in": list(dict.fromkeys(self._one_address(page["in"])))}
+        return page
+
+    def _one_address(self, addresses: list[str]) -> list[str]:
         try:
-            found = self._orientation.locate_paths([page["file"]])[0]
+            found = self._orientation.locate_paths(addresses)
         except Exception:  # A drive that doesn't answer must not lose the page.
-            logger.exception("Couldn't find the one address of %s", page["file"])
-            return page
-        return {**page, "file": found["canonical"]} if "canonical" in found else page
+            logger.exception("Couldn't find the one address of %s", ", ".join(addresses))
+            return addresses
+        return [item.get("canonical", address) for item, address in zip(found, addresses)]
 
     def _deploy(self, agent: str, number: str) -> str | None:
         try:
@@ -271,6 +303,13 @@ class TabsService:
             return _ticket_folder(self._orientation.ticket_codes(), number)
         except (TicketLookupError, FileNotFoundError):
             return _ticket_folder(owners_with_codes(self._orientation.ticket_env().workspaces), number)
+
+
+def _front(page: dict | None, open_pages: tuple[dict, ...]) -> dict | None:
+    """The page to return to. A search that is closed is none, even while its ID waits to be written."""
+    if page and "search" in page and not any(row.get("search") == page["search"] for row in open_pages):
+        return None
+    return page
 
 
 def _ticket_folder(codes: list, number: str) -> Path:

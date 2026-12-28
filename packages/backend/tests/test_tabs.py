@@ -25,7 +25,7 @@ from services.orientation import OrientationService
 from services.tabs import colors, locks as locks_module, pages, service as service_module, store as store_module
 from services.tabs.locks import deploy_lock
 from services.tabs.pages import (
-    PAGES_FILE, PageError, Pages, PageWriter, check_open_page, check_page, read_pages, render_pages,
+    PAGES_FILE, PageError, Pages, PageWriter, check_open_page, check_page, check_search, read_pages, render_pages,
 )
 from services.tabs.store import TabError, TabStore
 from services.tabs.yaml_edit import YamlFileError, list_notes, load_mapping, set_key
@@ -421,6 +421,104 @@ class TestPages:
             (tmp_path / PAGES_FILE).write_text(text, encoding="utf-8")
             found, error = read_pages(tmp_path, "ABC001")
             assert found is None and PAGES_FILE in error, text
+
+    def test_a_search_round_trip_beside_other_pages(self, tmp_path):
+        search = check_search({"search": "s_abc123", "in": ["@Lab/notes", "@Repo.git"], "query": "Корзина \"x\"",
+                               "regex": True, "include": ["*.md"], "exclude": ["*.mp4", " *.mp4 ", ""]})
+        assert search == {"search": "s_abc123", "in": ["@Lab/notes", "@Repo.git"], "query": 'Корзина "x"', "regex": True,
+                          "case": False, "word": False, "include": ["*.md"], "exclude": ["*.mp4"]}
+        kept = ({"file": "@Lab/a.md"}, search, {"url": "https://example.com/"})
+        (tmp_path / PAGES_FILE).write_text(render_pages(Pages({"search": "s_abc123"}, kept)), encoding="utf-8")
+        assert read_pages(tmp_path, "ABC001") == (Pages({"search": "s_abc123"}, kept), None)
+
+    def test_a_search_is_defined_in_open_and_referred_to_elsewhere(self):
+        assert check_page({"search": "s_abc123"}) == {"search": "s_abc123"}
+        for page in ({"search": "s_abc123", "in": ["@Lab"]}, {"search": "x"}, {"search": "s_ABC123"}):
+            with pytest.raises(PageError):
+                check_page(page)
+        assert check_open_page({"search": "s_abc123", "in": ["@Lab/"]})["in"] == ["@Lab"]
+        for page in ({"search": "s_abc123"}, {"search": "s_abc123", "in": []}, {"search": "s_abc123", "in": ["notes"]},
+                     {"search": "s_abc123", "in": ["@Lab"], "regex": "yes"}, {"search": "s_abc123", "in": ["@Lab"], "x": 1},
+                     {"search": "s_abc123", "in": ["@Lab"], "query": "a\nb"}, {"search": "s_abc123", "in": ["@Lab"], "include": "*.md"}):
+            with pytest.raises(PageError):
+                check_open_page(page)
+
+    def test_one_search_defined_twice_is_not_resolved_by_a_guess(self, tmp_path):
+        a = check_search({"search": "s_abc123", "in": ["@Lab"], "query": "a"})
+        b = {**a, "query": "b"}
+        (tmp_path / PAGES_FILE).write_text(render_pages(Pages(open=(a, a))), encoding="utf-8")
+        assert read_pages(tmp_path, "ABC001") == (Pages(open=(a,)), None), "the same text twice is a repeat"
+        (tmp_path / PAGES_FILE).write_text(render_pages(Pages(open=(a, b))), encoding="utf-8")
+        found, error = read_pages(tmp_path, "ABC001")
+        assert found is None and "s_abc123" in error
+
+    def test_a_search_is_created_changed_in_place_and_closed_by_its_id(self, tmp_path):
+        writer, f = PageWriter(lambda number: tmp_path), {"file": "@Lab/a.md"}
+        one = check_search({"search": "s_one111", "in": ["@Lab"], "query": "a"})
+        twin = {**one, "search": "s_two222"}
+        assert writer.set_open("ABC001", one, True) == (one,)
+        assert writer.set_open("ABC001", f, True) == (one, f)
+        assert writer.set_open("ABC001", twin, True) == (one, f, twin), "the same search twice is two pages"
+        changed = {**one, "query": "b"}
+        assert writer.set_open("ABC001", changed, True) == (one, f, twin), "opening doesn't change a search"
+        assert writer.update_search("ABC001", changed) == (changed, f, twin), "a change keeps the place"
+        assert writer.set_open("ABC001", {"search": "s_one111"}, False) == (f, twin)
+        assert writer.update_search("ABC001", changed) == (f, twin), "a late change doesn't bring a closed search back"
+
+    def test_the_results_of_an_open_search_are_kept_beside_its_ticket(self, tmp_path, monkeypatch):
+        writer = PageWriter(lambda number: tmp_path)
+        search = check_search({"search": "s_abc123", "in": ["@Lab"], "query": "x"})
+        report = '---\nformat: "duet-search-results/1"\nsearch: "s_abc123"\n---\n'
+        with pytest.raises(PageError, match="isn't open"):
+            writer.write_report("ABC001", "s_abc123", report)
+        assert not (tmp_path / "searches").exists(), "a closed search leaves nothing behind"
+        writer.set_open("ABC001", search, True)
+        assert writer.write_report("ABC001", "s_abc123", report) == "@ABC001/searches/s_abc123.md"
+        assert (tmp_path / "searches/s_abc123.md").read_text(encoding="utf-8") == report
+        for text, reason in (("# notes\n", "must start"), (report + "x" * pages.MAX_REPORT_BYTES, "at most")):
+            with pytest.raises(PageError, match=reason):
+                writer.write_report("ABC001", "s_abc123", text)
+        assert (tmp_path / "searches/s_abc123.md").read_text(encoding="utf-8") == report, "the previous report stays"
+        with pytest.raises(PageError):
+            writer.write_report("ABC001", "../x", report)
+
+    def test_a_results_folder_that_leads_elsewhere_is_refused(self, tmp_path):
+        ticket, elsewhere = tmp_path / "ticket", tmp_path / "elsewhere"
+        ticket.mkdir()
+        elsewhere.mkdir()
+        (ticket / "searches").symlink_to(elsewhere)
+        writer = PageWriter(lambda number: ticket)
+        writer.set_open("ABC001", check_search({"search": "s_abc123", "in": ["@Lab"]}), True)
+        with pytest.raises(PageError, match="not a plain folder"):
+            writer.write_report("ABC001", "s_abc123", '---\nformat: "duet-search-results/1"\n---\n')
+        assert os.listdir(elsewhere) == []
+
+    def test_closing_a_search_deletes_its_report_unless_the_report_is_pinned(self, tmp_path):
+        writer = PageWriter(lambda number: tmp_path)
+        one = check_search({"search": "s_abc123", "in": ["@Lab"]})
+        two = check_search({"search": "s_def456", "in": ["@Lab"]})
+        report = lambda id: f'---\nformat: "duet-search-results/1"\nsearch: "{id}"\n---\n'
+        for search in (one, two):
+            writer.set_open("ABC001", search, True)
+            writer.write_report("ABC001", search["search"], report(search["search"]))
+        pinned = {"file": "@ABC001/searches/s_def456.md"}
+        writer.set_open("ABC001", pinned, True)
+        assert writer.close_search("ABC001", "s_abc123") == ((two, pinned), ["@ABC001/searches/s_abc123.md"], None)
+        assert not (tmp_path / "searches/s_abc123.md").exists()
+        assert writer.close_search("ABC001", "s_def456") == ((pinned,), [], None), "a pinned report stays"
+        writer.set_open("ABC001", pinned, False)
+        assert writer.close_search("ABC001", "s_def456") == ((), [], None), "closing again takes nothing"
+        assert (tmp_path / "searches/s_def456.md").exists()
+
+    def test_only_this_searchs_own_report_is_deleted(self, tmp_path):
+        writer = PageWriter(lambda number: tmp_path)
+        (tmp_path / "searches").mkdir()
+        mine = tmp_path / "searches/s_abc123.md"
+        for text in ("my own notes\n", '---\nformat: "duet-search-results/1"\nsearch: "s_other1"\n---\n'):
+            mine.write_text(text, encoding="utf-8")
+            writer.set_open("ABC001", check_search({"search": "s_abc123", "in": ["@Lab"]}), True)
+            assert writer.close_search("ABC001", "s_abc123")[1] == []
+            assert mine.read_text(encoding="utf-8") == text
 
     def test_opening_and_closing(self, tmp_path):
         writer, a, b = PageWriter(lambda number: tmp_path), {"file": "@Lab/a.md"}, {"file": "@Lab/b"}
@@ -825,6 +923,45 @@ class TestRoutes:
         refused = await local.post("/tabs/open-page", json={"ticket": "ABC001", "page": {"thread": "thr_a"}})
         assert refused.status_code == 409 and "thread" in refused.json()["error"]
         assert (await local.post("/tabs/open-page", json={"ticket": "ABC003", "page": a})).status_code == 409, "no tab"
+
+    async def test_a_search_page(self, lab, local):
+        search = {"search": "s_abc123", "in": ["@Lab/work/ABC001_PlainThing", "@ABC001", "@Desk"], "query": "x"}
+        kept = (await local.post("/tabs/open-page", json={"ticket": "ABC001", "page": search})).json()["open"]
+        assert [row["in"] for row in kept] == [["@ABC001", "@Desk"]], "each place once, under its one address"
+        await local.post("/tabs/save-page", json={"ticket": "ABC001", "page": {"search": "s_abc123"}})
+        wait_until(lambda: get_tabs_service()._pages.pending("ABC001") is None)
+        changed = {**search, "query": "y"}
+        answer = (await local.post("/tabs/update-page", json={"ticket": "ABC001", "page": changed})).json()
+        assert answer["open"][0]["query"] == "y"
+        tab = (await listed(local))["ABC001"]
+        assert tab["page"] == {"search": "s_abc123"} and tab["open"] == answer["open"]
+        closed = (await local.post("/tabs/close-page", json={"ticket": "ABC001", "page": {"search": "s_abc123"}})).json()
+        assert closed == {"open": [], "deleted": []}, "no report was there to delete"
+        assert (await listed(local))["ABC001"]["page"] is None, "a closed search is no page to return to"
+        late = await local.post("/tabs/update-page", json={"ticket": "ABC001", "page": changed})
+        assert late.json() == {"open": []}, "and a late change doesn't open it again"
+        refused = await local.post("/tabs/update-page", json={"ticket": "ABC001", "page": {"file": "@Lab/a.md"}})
+        assert refused.status_code == 409
+
+    async def test_a_closed_search_waiting_to_be_the_front_page(self, lab, local, monkeypatch):
+        search = {"search": "s_abc123", "in": ["@Desk"]}
+        await local.post("/tabs/open-page", json={"ticket": "ABC001", "page": search})
+        await local.post("/tabs/close-page", json={"ticket": "ABC001", "page": {"search": "s_abc123"}})
+        release = threading.Event()
+        monkeypatch.setattr(PageWriter, "_update", lambda *args, **kwargs: release.wait(5) and Pages())
+        await local.post("/tabs/save-page", json={"ticket": "ABC001", "page": {"search": "s_abc123"}})
+        assert (await listed(local))["ABC001"]["page"] is None
+        release.set()
+
+    async def test_the_results_of_a_search_page(self, lab, local):
+        search = {"search": "s_abc123", "in": ["@Desk"], "query": "x"}
+        report = '---\nformat: "duet-search-results/1"\n---\n'
+        refused = await local.post("/tabs/search-results", json={"ticket": "ABC001", "search": "s_abc123", "text": report})
+        assert refused.status_code == 409
+        await local.post("/tabs/open-page", json={"ticket": "ABC001", "page": search})
+        kept = await local.post("/tabs/search-results", json={"ticket": "ABC001", "search": "s_abc123", "text": report})
+        assert kept.json() == {"address": "@ABC001/searches/s_abc123.md"}
+        assert (lab["root"] / "work/ABC001_PlainThing/searches/s_abc123.md").read_text(encoding="utf-8") == report
 
     async def test_the_folders_of_a_focus_ticket(self, lab, local, monkeypatch):
         home = lab["root"].parent
