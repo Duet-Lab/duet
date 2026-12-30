@@ -38,7 +38,7 @@ from services.manifest import (
 )
 from services.resolve_paths import WorkspaceRef
 from services.tickets.branches import take_ticket, ticket_lock
-from services.tickets.frontmatter import FieldError
+from services.tickets.frontmatter import ADDITIONAL_PROJECTS, FieldError, Frontmatter
 from services.tickets.model import (
     Ticket, TicketEnv, TicketError, TicketOwner, disk_lock, find_project, load_owner,
     owners_with_codes, parse_number, ticket_record, tickets_project,
@@ -53,6 +53,10 @@ logger = logging.getLogger("duet")
 CURATION = "project-curation"
 OPEN_SHELVES = ("work", "backlog")
 _UNSET = object()
+
+
+class UnknownProject(TicketError):
+    """No project with this name is registered."""
 
 
 def _chosen_project(project: object, workspace: object) -> tuple[str, object]:
@@ -491,6 +495,39 @@ def create(env: TicketEnv, project: object = _UNSET, name: str = "", *,
     with disk_lock():
         ref, owner = _confirmed_owner(env, raw)
         return ticket_record(_create(env, ref, owner, name).ticket, env.repos)
+
+
+def planned_ticket(env: TicketEnv, project: str) -> tuple[TicketOwner, Ticket]:
+    """The ticket `create` would make from this project, and its owner. Nothing is written.
+
+    For what depends on a ticket's projects before the ticket is there, such as the
+    agents offered in it. The number `000` is never given out, and the owner comes
+    without its tickets.
+
+    Raises:
+        UnknownProject: no such project is registered.
+        TicketError: a ticket can't be created from it.
+    """
+    try:
+        ref = find_project(env.workspaces, project)
+    except TicketError as error:
+        raise UnknownProject(str(error)) from error
+    _check_identity(ref)
+    declared = _owner_on_disk(env, ref)
+    if declared is None:
+        raise TicketError(f"{ref.name} has no tickets: it has no `{TICKET_CODE_FIELD}`. Assign it a code first.")
+    _check_one_owner(env, declared)
+    if gap := _registry_gap(env, ref, declared):
+        raise TicketError(gap)
+    owner = tickets_project(env.workspaces, ref)[0]
+    desk = ref.name if _place(ref.folder) != _place(owner.folder) else None
+    frontmatter = Frontmatter(present=True, body="")
+    if desk:
+        frontmatter.set(ADDITIONAL_PROJECTS, [f"@{desk}"])
+    number = f"{declared['code']}000"
+    folder = Path(owner.folder)
+    return (TicketOwner(owner.name, declared["code"], folder, [], desk),
+            Ticket(number, "", folder / "work" / number, "work", frontmatter, owner=folder))
 
 
 def _create(env: TicketEnv, ref: WorkspaceRef, owner: TicketOwner, name: str, **fields) -> CreatedTicket:

@@ -36,6 +36,8 @@ class TicketFacts:
     # The pages kept open in the sidebar, in its order. Empty when the file can't be read: `errors` says so.
     open: tuple[dict, ...] = ()
     errors: tuple[str, ...] = ()
+    # The names of the projects it belongs to: its additional projects in their order, then its owner.
+    projects: tuple[str, ...] = ()
 
 
 class _Shelves(TicketOwner):
@@ -113,7 +115,13 @@ def _facts(owner: _Shelves, number: str, directory: WorkspaceDirectory) -> Ticke
         errors.append(problem)
     return TicketFacts(number, _name(ticket), _icon(ticket, owner, root, directory), ticket.shelf,
                        ticket.folder, pages.front if pages else None, pages.open if pages else (),
-                       tuple(errors))
+                       tuple(errors), _projects(context.addresses or [], owner, directory))
+
+
+def _projects(addresses: list[str], owner: _Shelves, directory: WorkspaceDirectory) -> tuple[str, ...]:
+    """The projects at `addresses`, then the owner, each once. An address that leads nowhere is left out."""
+    found = [ref for ref, problem in map(directory.resolve, addresses) if ref and not problem]
+    return tuple(dict.fromkeys(ref.name for ref in [*found, owner.ref]))
 
 
 def _name(ticket: Ticket) -> str | None:

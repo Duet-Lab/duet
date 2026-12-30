@@ -35,6 +35,7 @@ import functools
 import re
 import tempfile
 import unicodedata
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date
@@ -65,6 +66,7 @@ from services.agent_build import (
 from services.at_paths import AT_PREFIX
 from services.bundle_names import installed_bundles
 from services.manifest import INHERIT, MANIFEST_FILENAME, Manifest, read_manifest
+from services.navigator import planned_ticket
 from services.resolve_paths import (
     MAX_GROUPING_DEPTH,
     STATUS_DIRS,
@@ -74,7 +76,9 @@ from services.resolve_paths import (
     locate_paths as _locate_paths,
 )
 from services.tickets import Result as TicketResult, TicketEnv, run as _run_ticket_action
-from services.tickets.model import TicketError, TicketLookupError, TicketStorageError, parse_number
+from services.tickets.model import (
+    Ticket, TicketError, TicketLookupError, TicketOwner, TicketStorageError, parse_number,
+)
 from services.tickets.workspaces import WorkspaceDirectory
 from services.tickets.context_text import code
 from services.focus import (
@@ -319,11 +323,15 @@ class OrientationService:
         return [e.id for e in self._meta_root_entities(entities) if e.id in refs]
 
     def _build_ticket_context(self, number: str) -> Context:
+        return self._build_context(lambda env, directory: find_for_orientation(env, parse_number(number), directory))
+
+    def _build_context(self, find: Callable[[TicketEnv, WorkspaceDirectory], tuple[TicketOwner, Ticket]]) -> Context:
         entities = self.db.get_workspaces()
         refs = self._refs_by_id(entities)
-        env = TicketEnv(list(refs.values()), date.today(), get_repos_path())
+        env = TicketEnv(list(refs.values()), date.today(), get_repos_path(),
+                        scanned_codes={e.name: e.ticket_code for e in entities})
         directory = WorkspaceDirectory(env)
-        owner, ticket = find_for_orientation(env, parse_number(number), directory)
+        owner, ticket = find(env, directory)
         return build_context(
             owner,
             ticket,
@@ -838,21 +846,27 @@ class OrientationService:
         return get_duet_data_path() / "agents"
 
     @_one_registry
-    def list_agents(self, ticket: str | None = None) -> list[dict]:
+    def list_agents(self, ticket: str | None = None, project: str | None = None) -> list[dict]:
         """Discover all agents across registered projects; mark which the form offers and in what order.
 
         An agent is `visible` only where a project's `agents` declares it (see
         `context_agents`); `rank` is its place on the form and `offered_by` the
         project that declares it there, both None when hidden.
-        Without `ticket`, every agent some project declares is visible. Hidden
+        With `project`, the form is that of a ticket created from this project
+        now. Without either, every agent some project declares is visible. Hidden
         agents stay listed: they can still be started by name.
+
+        Raises:
+            UnknownProject, TicketError: no ticket can be created from `project`.
         """
         entities = self.db.get_workspaces()
         refs = self._refs_by_id(entities)
         project_folders = {ref.name: str(ref.folder) for ref in refs.values()}
         specs = discover_agents(project_folders, strict=False)
 
-        if ticket is None:
+        if project is not None:
+            order = context_agents(self._build_context(lambda env, _: planned_ticket(env, project)))
+        elif ticket is None:
             order = [(name, ref.name) for ref in refs.values() for name in _declared_agents(ref.folder)]
         else:
             try:

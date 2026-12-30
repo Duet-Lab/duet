@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
+import shutil
 import threading
 import time
 from datetime import datetime
@@ -662,6 +664,69 @@ async def listed(client) -> dict[str, dict]:
 
 @pytest.mark.asyncio
 class TestRoutes:
+    async def test_a_tab_names_the_projects_of_its_ticket(self, lab, local):
+        tabs = await listed(local)
+        assert tabs["ABCX01"]["projects"] == ["Desk", "Lab"]
+        assert tabs["ABC001"]["projects"] == ["Desk", "Lab"], "a child without its own list takes its parent's"
+        assert tabs["ABC002"]["projects"] == ["Lab"]
+        index = lab["root"] / "work/ABCX01_OldName/INDEX.md"
+        index.write_text('---\nadditional-projects: ["@Gone", "@Desk", "@Lab"]\n---\n', encoding="utf-8")
+        program = (await listed(local))["ABCX01"]
+        assert program["projects"] == ["Desk", "Lab"], "what leads nowhere is left out, the rest stays"
+        assert "@Gone" in program["errors"][0]
+        shutil.rmtree(index.parent)
+        assert (await listed(local))["ABCX01"]["projects"] == []
+        await local.post("/tabs/new-intent", json={})
+        assert (await listed(local))[None]["projects"] == []
+
+    async def test_a_project_offers_the_agents_its_new_ticket_will(self, lab, local):
+        def declare(project: Path, agents: dict) -> None:
+            path = project / "context.json"
+            path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), "agents": agents}), encoding="utf-8")
+
+        async def shelf(query: str) -> list[tuple]:
+            answer = await local.get("/agents" + query)
+            assert answer.status_code == 200, answer.text
+            return [(row["name"], row["visible"], row["rank"], row["offered_by"]) for row in answer.json()["agents"]]
+
+        folder = lab["root"] / "instructions/core/agents"
+        folder.mkdir(parents=True, exist_ok=True)
+        for name in ("Host", "Keeper", "DeskHand"):
+            (folder / f"{name}.md").write_text(f"---\nname: {name}\ndescription: x\n---\nPrompt.\n", encoding="utf-8")
+        declare(lab["root"], {"Host": "subtree", "Keeper": "project"})
+        declare(lab["root"] / "Desk", {"DeskHand": "project", "Host": "subtree"})
+        shelves = {}
+        for name in ("Lab", "Desk"):
+            before = await shelf(f"?project={name}")
+            made = await local.post("/navigator/open", json={"project": name, "new": ""})
+            assert before == await shelf(f"?ticket={made.json()['ticket']['number']}")
+            shelves[name] = [(row[0], row[3]) for row in sorted((r for r in before if r[1]), key=lambda r: r[2])]
+        assert shelves == {"Lab": [("Host", "Lab"), ("Keeper", "Lab")],
+                           "Desk": [("DeskHand", "Desk"), ("Host", "Desk"), ("Keeper", "Lab")]}
+
+    async def test_a_shelf_is_refused_where_no_ticket_can_be_made(self, lab, local):
+        assert (await local.get("/agents?project=Nowhere")).status_code == 404
+        assert (await local.get("/agents?project=Lab&ticket=ABC001")).status_code == 400
+        index = lab["root"] / "INDEX.md"
+        index.write_text(index.read_text(encoding="utf-8").replace("ticket-code: ABC", "x: y"), encoding="utf-8")
+        refused = await local.get("/agents?project=Lab")
+        assert refused.status_code == 409 and "ticket-code" in refused.json()["error"]
+
+    @pytest.mark.parametrize("name, was, now, reason", [
+        ("Lab", "ticket-code: ABC", "ticket-code: XYZ", "last scan"),
+        ("Lab", 'name: "Lab"', "name: Other", "is named Other"),
+        ("Desk", "ticket-code: inherit", "ticket-code: ABC", "also declared"),
+    ])
+    async def test_a_shelf_is_refused_like_the_ticket_would_be(self, lab, local, name, was, now, reason):
+        index = (lab["root"] if name == "Lab" else lab["root"] / name) / "INDEX.md"
+        text = index.read_text(encoding="utf-8")
+        assert was in text
+        index.write_text(text.replace(was, now), encoding="utf-8")
+        shelf = await local.get("/agents?project=Lab")
+        ticket = await local.post("/navigator/open", json={"project": "Lab", "new": ""})
+        assert (shelf.status_code, ticket.status_code) == (409, 409)
+        assert reason in shelf.json()["error"] and reason in ticket.json()["error"]
+
     async def test_a_tab_shows_its_ticket(self, lab, local):
         found = await listed(local)
         program, plain, done = (found[n] for n in ("ABCX01", "ABC001", "ABC002"))

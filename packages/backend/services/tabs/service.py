@@ -261,7 +261,8 @@ class TabsService:
             "ticket": tab.number, "place": place, "sectionId": section, "name": facts.name, "icon": facts.icon,
             "color": tab.color, "shelf": facts.shelf,
             "paused": tab.paused.isoformat() if tab.paused and place == BASKET else None,
-            "page": _front(facts.page, facts.open), "open": list(facts.open), "errors": errors,
+            "page": _front(facts.page, facts.open), "open": list(facts.open), "projects": list(facts.projects),
+            "errors": errors,
         }
 
     def _canonical(self, page: dict) -> dict:
@@ -335,7 +336,7 @@ def _describe_new(number: str, layout: Layout) -> dict:
     return {
         "ticket": None, "new": number, "place": ACTIVE, "sectionId": None, "name": None, "icon": None,
         "color": layout.new_colors.get(number), "shelf": None, "paused": None, "page": None, "open": [],
-        "errors": [],
+        "projects": [], "errors": [],
     }
 
 

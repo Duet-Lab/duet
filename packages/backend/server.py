@@ -50,6 +50,7 @@ from config import (
 )
 from services import navigator
 from services.agent_templates import AgentDeployError
+from services.navigator import UnknownProject
 from db import DatabaseManager
 from watcher import ManifestWatcher
 from mcp_handler import (
@@ -180,8 +181,11 @@ async def workspaces_handler(request: Request) -> JSONResponse:
 
 
 async def agents_handler(request: Request) -> JSONResponse:
-    """GET /agents - Discover instruction-bundle agents (optional ?ticket=DUE118 filter)."""
+    """GET /agents - Discover instruction-bundle agents, offered in ?ticket=DUE118 or in a new ticket of ?project=DuetLab."""
     ticket_param = request.query_params.get("ticket")
+    project = request.query_params.get("project")
+    if project is not None and ticket_param is not None:
+        return JSONResponse({"error": "pass only one of 'ticket' and 'project'", "code": "BAD_REQUEST"}, status_code=400)
     ticket: str | None = None
     if ticket_param is not None:
         try:
@@ -192,9 +196,13 @@ async def agents_handler(request: Request) -> JSONResponse:
                 status_code=400,
             )
     try:
-        agents = await anyio.to_thread.run_sync(get_orientation_service().list_agents, ticket)
+        agents = await anyio.to_thread.run_sync(get_orientation_service().list_agents, ticket, project)
     except TicketStorageError as error:
         return JSONResponse({"error": str(error), "code": "UNAVAILABLE"}, status_code=503)
+    except UnknownProject as error:
+        return JSONResponse({"error": str(error), "code": "NOT_FOUND"}, status_code=404)
+    except TicketError as error:
+        return JSONResponse({"error": str(error), "code": "REFUSED"}, status_code=409)
     except AgentDeployError as error:
         return JSONResponse({"error": str(error), "code": error.code}, status_code=error.status)
     return JSONResponse({"agents": agents})
