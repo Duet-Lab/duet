@@ -167,7 +167,7 @@ def test_complete_build_and_idempotent_reinstall(agent_lab):
         assert "Сократ" in text and "@Library/instructions/core/agents/Role.md" in text
         assert f"## Heading\n{marker}\n---\nafter" in text and "unused: metadata" not in text
         assert "`.duet/modules/a/SKILL.md` | use a & review" in text
-        assert "`!help`, `!памятка`" in text and "`!alpha`" in text
+        assert "| `!help`, `!памятка` | Show the person a short card:" in text and "`!alpha`" in text
 
     assert json.loads((ws / ".claude/settings.json").read_text(encoding="utf-8")) == {"agent": "Role"}
     assert '"duet-instructions.md"' in (ws / ".codex/config.toml").read_text(encoding="utf-8")
@@ -880,20 +880,47 @@ def test_prompt_state_survives_mid_install_and_withdrawal_failures(tmp_path):
     assert codex_after["project_doc_max_bytes"] == 65536
 
 
-def test_calibration_file_visible_false_and_command_disambiguation(agent_lab):
+def test_calibration_file_and_visible_false_stay_out_of_the_prompt(agent_lab):
     ws, _, bundle, write_agent, run = agent_lab
     put(bundle / "agents/Role-calibration.md", "---\nkey: secret\n---\nCommon calibration reading.\n")
+    write_agent(modules=(), extra_front="visible: false\n", body="Body\n{{{duet.catalog}}}\n")
+    run()
+    assert "visible:" not in (ws / ".claude/agents/Role.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(("call", "shown"), [
+    ("!памятка", "`!памятка`, `!help`"),
+    ("!HELP", "`!HELP`, `!памятка`"),
+    ("`!card`, `!help`", "`!card`, `!help`, `!памятка`"),
+    ("!help, !памятка", "`!help`, `!памятка`"),
+])
+def test_an_agent_that_declares_one_name_of_the_help_command_owns_both(agent_lab, call, shown):
+    """`!help` and `!памятка` are one command to the person, so they never give different answers."""
+    ws, _, _, write_agent, run = agent_lab
     write_agent(
         modules=(),
-        extra_front='visible: false\ncommands:\n  - call: "!памятка"\n    summary: "Domain memo."\n    procedure: "@Library/Memo.md"\n',
+        extra_front=f'commands:\n  - call: "{call}"\n    summary: "Domain memo."\n    procedure: "@Library/Memo.md"\n',
         body="Body\n{{{duet.catalog}}}\n",
     )
     run()
-    claude_text = (ws / ".claude/agents/Role.md").read_text(encoding="utf-8")
-    assert "visible:" not in claude_text
-    # `!памятка` is claimed by the domain command, so built-in help keeps only `!help`.
-    assert "| `!help` | Explain what chat commands you have. | — |" in claude_text
-    assert "| `!памятка` | Domain memo. | @Library/Memo.md |" in claude_text
+    text = (ws / ".claude/agents/Role.md").read_text(encoding="utf-8")
+    rows = [line for line in text.splitlines() if line.startswith("| `!")]
+    assert rows == [f"| {shown} | Domain memo. | @Library/Memo.md |"]
+
+
+def test_the_two_names_of_the_help_command_cannot_have_two_owners(agent_lab):
+    _, _, bundle, write_agent, run = agent_lab
+    put(
+        bundle / "modules/b/main.md",
+        '---\nread_when: use b\ncommands:\n  - call: "!help"\n    summary: "Module memo."\n---\nb body\n',
+    )
+    write_agent(
+        modules=('"@Library/instructions/core/modules/b"',),
+        extra_front='commands:\n  - call: "!памятка"\n    summary: "Domain memo."\n',
+        body="Body\n{{{duet.catalog}}}\n",
+    )
+    with pytest.raises(AgentDeployError, match="duplicate command"):
+        run()
 
 
 def test_the_partials_of_a_prompt_named_in_nfd_are_its_dependencies(agent_lab):

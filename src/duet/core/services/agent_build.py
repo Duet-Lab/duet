@@ -551,6 +551,24 @@ def _claimed_command_tokens(raw_call: str) -> set[str]:
     }
 
 
+# One command under two names. Every agent has it; an agent or module may answer it its own way.
+_HELP_ALIASES = ("!help", "!памятка")
+_HELP_SUMMARY = (
+    "Show the person a short card: what to bring you, your commands, "
+    "and where the current work stands. Read only."
+)
+
+
+def _with_help_aliases(call: str) -> str:
+    """`call` with both names of the help command if it declares either one."""
+    declared = _claimed_command_tokens(call)
+    missing = [alias for alias in _HELP_ALIASES if not _claimed_command_tokens(alias) & declared]
+    if len(missing) == len(_HELP_ALIASES):
+        return call
+    quote = "`" if "`" in call else ""
+    return ", ".join([call, *(f"{quote}{alias}{quote}" for alias in missing)])
+
+
 def _render_catalog(
     modules: list[_CompiledModule], spec: AgentSpec, *, in_place: bool
 ) -> str:
@@ -573,19 +591,17 @@ def _render_catalog(
     for mod in modules:
         proc = procedure(mod)
         for cmd in mod.commands:
-            claim(cmd["call"], mod.origin)
-            explicit_rows.append((_format_call(cmd["call"]), cmd["summary"], proc))
+            call = _with_help_aliases(cmd["call"])
+            claim(call, mod.origin)
+            explicit_rows.append((_format_call(call), cmd["summary"], proc))
     for cmd in spec.commands:
-        claim(cmd["call"], spec.prompt_ref)
-        explicit_rows.append((_format_call(cmd["call"]), cmd["summary"], cmd.get("procedure", "—")))
+        call = _with_help_aliases(cmd["call"])
+        claim(call, spec.prompt_ref)
+        explicit_rows.append((_format_call(call), cmd["summary"], cmd.get("procedure", "—")))
 
-    help_aliases = [
-        alias for alias in ("!help", "!памятка")
-        if unicodedata.normalize("NFC", alias).casefold() not in claimed
-    ]
     cmd_rows: list[tuple[str, str, str]] = []
-    if help_aliases:
-        cmd_rows.append((", ".join(f"`{a}`" for a in help_aliases), "Explain what chat commands you have.", "—"))
+    if not _claimed_command_tokens(_HELP_ALIASES[0]) & claimed.keys():
+        cmd_rows.append((_format_call(", ".join(_HELP_ALIASES)), _HELP_SUMMARY, "—"))
     cmd_rows.extend(explicit_rows)
 
     lines: list[str] = []
