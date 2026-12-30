@@ -5,7 +5,7 @@ import asyncio
 import pytest
 
 from mcp_handler import mcp, project_tree
-from scanner import Scanner
+from duet.core.scanner import Scanner
 from tests.fixtures import ManifestBuilder, workspace_index
 
 

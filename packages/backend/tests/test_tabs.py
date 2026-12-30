@@ -16,22 +16,22 @@ import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 
-from config import get_duet_config_path, get_duet_data_path
+from duet.core.config import get_duet_config_path, get_duet_data_path
 from mcp_handler import get_tabs_service, init_services
-from scanner import Scanner
+from duet.core.scanner import Scanner
 from server import create_app
-from services import deploy_instructions as deploy_module
-from services.agent_templates import AgentDeployError, AgentInstallError
-from services.entities import EntitiesService
-from services.orientation import OrientationService
-from services.tabs import colors, locks as locks_module, pages, service as service_module, store as store_module
-from services.tabs.locks import deploy_lock
-from services.tabs.pages import (
+from duet.core.services import deploy_instructions as deploy_module
+from duet.core.services.agent_templates import AgentDeployError, AgentInstallError
+from duet.core.services.entities import EntitiesService
+from duet.core.services.orientation import OrientationService
+from duet.core.services.tabs import colors, locks as locks_module, pages, service as service_module, store as store_module
+from duet.core.services.tabs.locks import deploy_lock
+from duet.core.services.tabs.pages import (
     PAGES_FILE, PageError, Pages, PageWriter, check_open_page, check_page, check_search, read_pages, render_pages,
 )
-from services.tabs.store import TabError, TabStore
-from services.tabs.yaml_edit import YamlFileError, list_notes, load_mapping, set_key
-from services.tickets import model
+from duet.core.services.tabs.store import TabError, TabStore
+from duet.core.services.tabs.yaml_edit import YamlFileError, list_notes, load_mapping, set_key
+from duet.core.services.tickets import model
 from tests.fixtures import ManifestBuilder
 
 
@@ -776,14 +776,14 @@ class TestRoutes:
             raise OSError("the drive is offline")
         real = service_module.list_ticket_folders
         monkeypatch.setattr(pages, "RETRY_DELAYS_SECONDS", (0.01,))
-        monkeypatch.setattr("services.tabs.service.list_ticket_folders", offline)
+        monkeypatch.setattr("duet.core.services.tabs.service.list_ticket_folders", offline)
         await local.post("/tabs/save-page", json={"ticket": "ABC001", "page": {"thread": "thr_new"}})
         wait_until(lambda: service._pages.pending("ABC001")[1])
         tab = (await listed(local))["ABC001"]
         assert tab["page"] == {"thread": "thr_new"} and "isn't saved yet" in tab["errors"][0]
         bad = await local.post("/tabs/save-page", json={"ticket": "ABC001", "page": {"url": "file:///etc"}})
         assert bad.status_code == 409
-        monkeypatch.setattr("services.tabs.service.list_ticket_folders", real)
+        monkeypatch.setattr("duet.core.services.tabs.service.list_ticket_folders", real)
         wait_until(lambda: service._pages.pending("ABC001") is None)
         assert read_page(lab["root"] / "work/ABC001_PlainThing")[0] == {"thread": "thr_new"}
 
@@ -817,7 +817,7 @@ class TestRoutes:
             entered.set()
             assert release.wait(20)
             return real(*args, **kwargs)
-        monkeypatch.setattr("services.tabs.service.read_tickets", stalled)
+        monkeypatch.setattr("duet.core.services.tabs.service.read_tickets", stalled)
         polls = [asyncio.create_task(local.get("/tabs")) for _ in range(60)]
         while not entered.is_set():
             await asyncio.sleep(0.005)
@@ -835,7 +835,7 @@ class TestRoutes:
 
     async def test_the_ticket_and_its_page_are_read_under_one_lock(self, lab, local, monkeypatch):
         held = []
-        monkeypatch.setattr("services.tabs.tickets.read_pages",
+        monkeypatch.setattr("duet.core.services.tabs.tickets.read_pages",
                             lambda folder, number: (held.append(model._disk_lock._is_owned()), (Pages(), None))[1])
         await listed(local)
         assert held and all(held)

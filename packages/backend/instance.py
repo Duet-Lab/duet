@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from pathlib import Path
 from typing import BinaryIO
 
@@ -31,20 +32,28 @@ def lock_path(duet_data: Path) -> Path:
     return duet_data / ".locks" / "server.lock"
 
 
-def hold(duet_data: Path, port: int) -> None:
+def hold(duet_data: Path, port: int, *, file_locks: bool = False) -> None:
     """Take the DuetData for this process, or raise `AlreadyRunning` naming the holder."""
     global _held
     path = lock_path(duet_data)
     path.parent.mkdir(parents=True, exist_ok=True)
     handle = open(path, "a+b")
-    if not _try_lock(handle):
+    # A CLI checking for an older server briefly locks the same byte.
+    deadline = time.monotonic() + 0.2
+    while not _try_lock(handle):
+        if time.monotonic() < deadline:
+            time.sleep(0.01)
+            continue
         handle.seek(0)
         record = handle.read(4096).decode("utf-8", errors="replace").strip()
         handle.close()
         raise AlreadyRunning(f"another backend of {duet_data} is running: {record or 'unknown process'}")
     handle.seek(0)
     handle.truncate()
-    handle.write(json.dumps({"pid": os.getpid(), "port": port}).encode("utf-8"))
+    record = {"pid": os.getpid(), "port": port}
+    if file_locks:
+        record["lock_protocol"] = 1
+    handle.write(json.dumps(record).encode("utf-8"))
     handle.flush()
     _held = handle  # Kept open, and so locked, until the process exits.
 

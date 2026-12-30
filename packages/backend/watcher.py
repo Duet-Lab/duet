@@ -21,8 +21,8 @@ from typing import Awaitable, Callable, Iterable, Mapping
 
 from watchfiles import awatch, Change, DefaultFilter
 
-from description import frontmatter_block
-from normalization import normalize_path
+from duet.core.description import frontmatter_block
+from duet.core.normalization import normalize_path
 
 logger = logging.getLogger("duet")
 

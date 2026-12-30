@@ -26,18 +26,25 @@ from httpx import ASGITransport, AsyncClient
 # Add parent to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-import config
-from db import DatabaseManager
+from duet import locks
+from duet.core import config
+from duet.core.db import DatabaseManager
 from mcp_handler import init_services, reset_services
 from server import create_app
-from services.entities import EntitiesService
-from services.orientation import OrientationService
+from duet.core.services.entities import EntitiesService
+from duet.core.services.orientation import OrientationService
 
 from tests.fixtures import DuetDataBuilder, EntityFactory
 
 
 # Re-export fixtures for convenience
 __all__ = ["EntityFactory", "DuetDataBuilder"]
+
+
+@pytest.fixture(scope="session", autouse=True)
+def local_locks(tmp_path_factory):
+    """Exercise the same file locks as the server, never the user's profile."""
+    locks.configure(tmp_path_factory.mktemp("DuetData"))
 
 
 @pytest.fixture

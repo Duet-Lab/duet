@@ -17,12 +17,12 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import mcp_handler
-import services.entities as entities_module
-from db import DatabaseManager, Entity
+import duet.core.services.entities as entities_module
+from duet.core.db import DatabaseManager, Entity
 from mcp_handler import init_services, reset_services
-from scanner import Scanner
-from services.entities import EntitiesService
-from services.orientation import OrientationService
+from duet.core.scanner import Scanner
+from duet.core.services.entities import EntitiesService
+from duet.core.services.orientation import OrientationService
 
 from tests.fixtures import ManifestBuilder
 
@@ -40,7 +40,9 @@ def roots(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[Path]:
             child_path.mkdir()
             ManifestBuilder.workspace(child_path, f"{root} {child}")
         folders.append(root_path)
-    monkeypatch.setattr("scanner.get_root_workspace_folders", lambda: [str(f) for f in folders])
+    # Publishing descriptions must see the same physical roots as the walk.
+    for module in ("duet.core.scanner", "duet.core.services.entities"):
+        monkeypatch.setattr(f"{module}.get_root_workspace_folders", lambda: [str(f) for f in folders])
     return folders
 
 
@@ -245,7 +247,7 @@ class TestConsistentReads:
         desk.mkdir(parents=True)
         ManifestBuilder.workspace(root, "Root", ticket_code="ABC")
         ManifestBuilder.workspace(desk, "Desk", ticket_code="inherit")
-        for module in ("scanner", "services.orientation"):
+        for module in ("duet.core.scanner", "duet.core.services.orientation"):
             monkeypatch.setattr(f"{module}.get_root_workspace_folders", lambda: [str(root)])
         Scanner(db).scan()
         service = OrientationService(db)
@@ -370,7 +372,7 @@ class TestStartupWatcher:
         monkeypatch.setattr(entities_module, "SCAN_DEBOUNCE_SECONDS", 0)
         current = settings[0]
         read_roots = lambda: list(current)  # noqa: E731
-        for module in ("scanner", "server"):
+        for module in ("duet.core.scanner", "server"):
             monkeypatch.setattr(f"{module}.get_root_workspace_folders", read_roots)
         if change_during_scan:
             original = Scanner.scan

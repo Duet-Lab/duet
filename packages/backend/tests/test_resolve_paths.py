@@ -20,8 +20,8 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from mcp_handler import mcp
 from mcp_handler import resolve_paths as resolve_paths_tool
-from services.at_paths import resolve_at_path
-from services.resolve_paths import (
+from duet.core.services.at_paths import resolve_at_path
+from duet.core.services.resolve_paths import (
     WorkspaceRef,
     describe_ticket,
     find_ticket_folders,
@@ -415,8 +415,8 @@ class TestThroughOrientationService:
     def test_scanned_workspace_and_ticket(
         self, tmp_path: Path, db, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from scanner import Scanner
-        from services.orientation import OrientationService
+        from duet.core.scanner import Scanner
+        from duet.core.services.orientation import OrientationService
         from tests.fixtures import DuetDataBuilder, ManifestBuilder
 
         builder = DuetDataBuilder(tmp_path)
@@ -499,10 +499,10 @@ class TestRootBehindSymlink:
         self, tmp_path: Path, db, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Scanner, registry and resolver keep the configured symlink end to end."""
-        import scanner as scanner_module
-        import services.orientation as workspace_module
-        from scanner import Scanner
-        from services.orientation import OrientationService
+        import duet.core.scanner as scanner_module
+        import duet.core.services.orientation as workspace_module
+        from duet.core.scanner import Scanner
+        from duet.core.services.orientation import OrientationService
         from tests.fixtures import DuetDataBuilder, ManifestBuilder
 
         builder = DuetDataBuilder(tmp_path)

@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from services.at_paths import AtPath, AtPathError, parse_at_path, resolve_at_path
+from duet.core.services.at_paths import AtPath, AtPathError, parse_at_path, resolve_at_path
 
 
 @pytest.fixture

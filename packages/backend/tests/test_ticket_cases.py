@@ -50,16 +50,16 @@ import yaml
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import mcp_handler
-import services.tickets.model as tickets_model
-import services.tickets.writes as tickets_writes
+import duet.core.services.tickets.model as tickets_model
+import duet.core.services.tickets.writes as tickets_writes
 from mcp.types import CallToolResult
 from mcp_handler import mcp
-from services.resolve_paths import WorkspaceRef
-import services.tabs.pages as pages_module
-from services.tabs.pages import PAGES_FILE, Pages, PageWriter, read_pages, render_pages
-from services.tickets import ACTIONS, Result, run
-from services.tickets.frontmatter import Frontmatter
-from services.tickets.naming import count_words, humanize_name, next_number, to_pascal_case
+from duet.core.services.resolve_paths import WorkspaceRef
+import duet.core.services.tabs.pages as pages_module
+from duet.core.services.tabs.pages import PAGES_FILE, Pages, PageWriter, read_pages, render_pages
+from duet.core.services.tickets import ACTIONS, Result, run
+from duet.core.services.tickets.frontmatter import Frontmatter
+from duet.core.services.tickets.naming import count_words, humanize_name, next_number, to_pascal_case
 from tests.fixtures import mode_here
 
 
@@ -945,8 +945,8 @@ class TestTools:
             assert tools[name].outputSchema is None
 
     def test_through_orientation_service(self, tmp_path: Path, db, monkeypatch) -> None:
-        from scanner import Scanner
-        from services.orientation import OrientationService
+        from duet.core.scanner import Scanner
+        from duet.core.services.orientation import OrientationService
         from tests.fixtures import DuetDataBuilder
 
         builder = DuetDataBuilder(tmp_path)
@@ -965,8 +965,8 @@ class TestTools:
 
     def test_desk_through_orientation_service(self, tmp_path: Path, db, monkeypatch) -> None:
         """The registry gives the desk its parent, so `inherit` resolves through the service."""
-        from scanner import Scanner
-        from services.orientation import OrientationService
+        from duet.core.scanner import Scanner
+        from duet.core.services.orientation import OrientationService
         from tests.fixtures import DuetDataBuilder, ManifestBuilder
 
         builder = DuetDataBuilder(tmp_path)

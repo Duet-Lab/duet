@@ -8,7 +8,7 @@ import pytest
 import sys
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from aliases import AliasNotFoundError, AliasResolver
+from duet.core.aliases import AliasNotFoundError, AliasResolver
 
 
 class TestAliasResolver:
@@ -175,7 +175,7 @@ class TestAliasResolverEdgeCases:
         """
         # Force ntpath join behavior to simulate Windows host
         import ntpath
-        import aliases as aliases_mod
+        import duet.core.aliases as aliases_mod
         monkeypatch.setattr(aliases_mod.os.path, "join", ntpath.join)
 
         resolver = AliasResolver({"@Baza": "C:\\Projects\\Baza"})

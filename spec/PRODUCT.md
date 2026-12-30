@@ -21,7 +21,7 @@ Duet is an organizational technology for indie creators: in the age of AI their 
 ┌──────┴──────────────┐                  ┌──────────┴──────────────┐
 │ Backend (Python)    │ ◀── `duet` ──────│ Host (Electron tray)    │
 │ HTTP API + MCP      │  deploys, starts │ Wizard, client setup    │
-│ Owns entities.db    │                  │ Single writer of every  │
+│ Uses duet.core      │                  │ Single writer of every  │
 │ Strict reader of    │                  │ config (pointer,        │
 │ configs & manifests │                  │ DuetConfig, manifests,  │
 └──────▲──────────────┘                  │ AI client files)        │
@@ -38,10 +38,42 @@ Duet is an organizational technology for indie creators: in the age of AI their 
 |-----------|---------|----------|------|------|
 | **Host** | `packages/host` | TypeScript/Electron | Tray app. Writes pointer file. Runs `duet backend` to deploy and start the backend; installs the machine's Claude wrapper. Configures AI clients | [`spec/COMPONENT.md`](../packages/host/spec/COMPONENT.md) |
 | **Extension** | `packages/extension` | TypeScript/VS Code | UI (tree views, commands). Thin client over Backend HTTP API; opens workspace windows of projects and of tickets | [`spec/COMPONENT.md`](../packages/extension/spec/COMPONENT.md) |
-| **Backend** | `packages/backend` | Python | HTTP API + MCP. Owns DB. Strict reader of config and manifests | [`spec/COMPONENT.md`](../packages/backend/spec/COMPONENT.md) |
-| **CLI** | `src/duet` | Python | The `duet` command, installed with `uv`: deploys, starts, stops and reports the backend for people, agents and Host; `duet host update` builds Host from the clone and installs it; `duet vsix update` builds the extension and installs it into every local VS Code-family editor | [`README.md`](../README.md#installing), [Backend Lifecycle & Version](#backend-lifecycle--version) |
+| **Backend** | `packages/backend` | Python | HTTP and MCP adapters, server lifecycle, and automatic rescans | [`spec/COMPONENT.md`](../packages/backend/spec/COMPONENT.md) |
+| **CLI** | `src/duet` | Python | The [command line](#command-line), shared operations and storage, and setup commands for Host, the backend and the extension | [`README.md`](../README.md#installing), [Backend Lifecycle & Version](#backend-lifecycle--version) |
 
 **Platform instructions.** Duet ships no prompt and installs none for the whole machine: Host connects AI clients to the Duet MCP server only. Instruction bundles live inside project folders under `<Project>/instructions/<bundle>/`, declaring reusable skill-modules (`modules/<name>/`), Mustache prompt fragments (`parts/<LEVEL>-<name>.md`), and agents (`agents/<Agent>.md`). Every project folder runs `GeneralPurpose`, an additive layer over the client's own coding instructions; an agent of its own is chosen only for a BB thread. A project declares standalone `skills` for the clients and bundle `modules` for the agents of its tickets in BB in `context.json`. Duet builds base agent folders (`DuetData/agents/<Agent>/`) and BB ticket workspace folders (`DuetData/workspaces/bb/<code>/<ticket>/<Agent>/`); see [Deploy Instructions](#deploy-instructions).
+
+## Command line
+
+`duet` runs the Python package in `src/duet`. Both the terminal and the HTTP/MCP adapters call the same operations in `duet.core`. Neither client starts a second interpreter to execute an operation. The command reads the installation pointer (`DUET_POINTER_FILE` or `~/.org.ve68.duet`) but doesn't need a port, a server version, a server environment, or a source checkout. Host still handles initial setup. Use `duet guide commands` for the complete command list and `duet help <group> <action>` for arguments.
+
+| Entry point | Behavior |
+|---|---|
+| `orient [PATH]` | Window orientation, not ticket lookup. The current directory is the default; there is no upward search. Repeat `--folder` in window order. `--ticket` overrides the window ticket, not the project. JSON: `{text}`. |
+| `project list`, `project scan` | Read the existing registry without updating caches, or walk the configured roots and publish the registry and caches. A missing registry requires an explicit scan. The server still watches project declarations; a one-shot command never starts a watcher. The scan debounce is local to a running process. |
+| `ticket list/show/create/edit/move/prepare/add-worktree` | The same [ticket operations](../packages/backend/spec/COMPONENT.md#ticket-tools) used by the extension. JSON: `{text, is_error, tickets}`. The array is for affected tickets, not a structured listing. A desk can inherit its owner's code. On edit, omitting context preserves it, repeated `--additional` replaces it, `--no-additional` stops inheritance, and `--omit-additional` removes the field. |
+| `path resolve ADDRESS…` | JSON: `{paths}`, in order including repeats. Each item contains `address` and either `error: {code, message}` or `path, root, exists, nearest, ticket` and optional `branch_lines`. A known root can yield a path that does not exist. `nearest` is null or `{address, path}`; `ticket` is null or `{number, letter, state, owner, archive_month}`. |
+| `agent list`, `instructions deploy` | Discover agents or install instructions. A deploy can update many environments; inspect the status, warnings and errors, including skipped symlinks. |
+| `shell` | Local integrations: board, code assignment, opening a workspace, workspace folders, canonical paths, tabs, pages, search reports, data path, and stateless turn formatting. For complex requests use `--input FILE` or `--input -` for one UTF-8 object with the [HTTP fields](../packages/backend/spec/COMPONENT.md#focus-tabs). A page save waits for disk; HTTP still acknowledges its in-memory queue. Concurrent saves keep the last position written, not the order of requests. |
+
+**Output.** Text goes to stdout, diagnostics to stderr. With `--json`, stdout contains one UTF-8 object, including on errors. The command reuses HTTP bodies when available. Original response text is preserved in JSON; terminal hints use CLI syntax. Exit 0 includes partial ticket lookups, per-address errors, and scan diagnostics; inspect the results. Exit 1 indicates an operation error (including `is_error: true`), exit 2 invalid invocation. Errors without their own response use `{error, code}`. The setup commands (`backend`, `host`, `vsix`) retain their separate contract. An interrupted write can have taken effect. In particular, check all three shelves of the owner and inspect the candidates before repeating a create.
+
+**Folder access.** Project, ticket, agent, instruction, path, orientation and shell operations check that the process can list DuetData and each root from the installation's settings and read both root declarations. No recursive walk is needed for this check. Unavailable folders are reported together before dispatch (exit 1, `{error, code}` with `--json`). If the pointer or configuration is unreadable, the roots may not be known yet. Help, version, guides, data path, stateless turn formatting and setup commands are independent of the project tree. A successful check does not grant access, guarantee write permissions or guarantee that a drive stays mounted. Even a ticket lookup takes an exclusive lock. Existing lock files can be opened read-only. If the file is missing, Duet needs permission to create it in `DuetData/.locks`; it never continues without the lock.
+
+Scans from every client must also complete the actual walk. An inaccessible root or subtree cannot replace a shared registry or its caches. Recovery means restoring access and scanning again; do not silently reduce the configured root set.
+
+**Concurrent access.** The terminal and server use exclusive OS locks in the local `DuetData/.locks/` directory. Never remove a lock file to unlock it. Its presence doesn't indicate a running operation. The OS releases the lock when the handle closes or the process exits.
+
+| File | Protected operation |
+|---|---|
+| `tickets.lock` | Read ticket shelves; choose a number and publish the folder; change metadata or a project code. Not held across Git work. |
+| `ticket-folder-ART042.lock` (one per number) | Move the ticket folder or update its pages and search reports. |
+| `ticket-worktrees.lock` | Change Git worktrees and their ticket records. External Git commands don't take this lock. |
+| `workspace-tab-layout.lock` | Read and update the local tab layout. No project drive reads inside it. |
+| `instructions-deploy.lock` | Coordinate deployments across processes. Within one process different tabs can still deploy concurrently. |
+| `project-scan.lock` | Scan and publish registry caches. Ordinary SQLite reads don't wait for the walk. |
+
+These locks do not coordinate machines or make a folder rename and an INDEX update atomic together. If a process dies between the two, inspect the folder and its frontmatter. No operation replays a previous request automatically. A running server without the file-lock marker blocks CLI writes. Do not start an old server during a write. The lifecycle locks below are separate.
 
 ## Domain
 
@@ -131,7 +163,7 @@ Three entity types live in `entities.db`:
 | `agents` | object | optional | The agents the new-thread form offers in the project's tickets, in display order: `{"<Agent>": "subtree" \| "project"}`. `subtree` reaches the tickets of nested projects, `project` only the project's own tickets (as owner or additional project). An agent no project in `ContextTree(<ticket>)` declares is not offered; it can still be started by name. Order on the form: the ticket's own projects (owner and additional) first, then their parents, grandparents and so on, a `meta: true` project last; at equal distance, the more deeply nested project first (a desk before its business), then context order; within a manifest, key order. An agent several projects declare is grouped under the nearest of them, so a project lifts an inherited agent into its own group by listing it (see `GET /agents` in `packages/backend/spec/COMPONENT.md`) |
 | `mcp_servers` | object | optional | The project's MCP servers, `{"<name>": {"url": "<address>"}}`, for Claude Code, Codex and Antigravity (see [MCP servers](#mcp-servers-mcp_servers)). Absent or `null` → Duet does not manage the clients' project servers; `{}` → no servers. The reader checks only that the value is an object; the deploy checks the entries |
 
-**Validation rules** (strict reader; implementation `packages/backend/services/manifest.py:read_manifest`):
+**Validation rules** (strict reader; implementation `src/duet/core/services/manifest.py:read_manifest`):
 - Keys are `snake_case`. A broken or wrongly shaped `context.json` is `invalid_manifest`, another `version` is `unrecognized_manifest_version`; the project is not registered. Retired Duet keys (`agent`, `system_prompt`, `default_agent`, `workspace_type`) are rejected as `invalid_manifest`, with a hint that a project folder always runs `GeneralPurpose` and that modules for the agents of its tickets go in `modules`; unrelated third-party keys are ignored.
 - `git_repos` must be a non-empty object when present; alias and URL must be non-empty strings.
 - `reference_repos` shares the alias namespace with `git_repos` — within-manifest overlap is rejected as `invalid_manifest`.
@@ -372,7 +404,7 @@ DuetConfig/
 
 **Contract:** unresolved alias → error (fail fast, not silent fallback). All path comparisons normalize through NFC (macOS NFD vs NTFS NFC).
 
-**Deploy-time `@`-paths share one grammar with the agents' alpha paths, but not the `@DuetData`, `@UserData` and ticket heads.** The `skills`, `modules`, `requires`, and Mustache partial declarations use `@<head>/<rest>` resolved by `packages/backend/services/at_paths.py`, the same code the `resolve_paths` tool stands on — `<head>` is a **repo dir** under `DuetData/repos` (e.g. `@anthropic-skills.git`) or a **project name** (e.g. `@DuetLab` → that project's Drive folder), drawn from the Backend's internal hierarchy, not from `{machine}.json`. A `.` or `..` segment anywhere in the address is rejected, as is a target that leaves the matched root (a symlink out of it); `@DuetData`, `@UserData` and ticket numbers are not accepted here.
+**Deploy-time `@`-paths share one grammar with the agents' alpha paths, but not the `@DuetData`, `@UserData` and ticket heads.** The `skills`, `modules`, `requires`, and Mustache partial declarations use `@<head>/<rest>` resolved by `src/duet/core/services/at_paths.py`, the same code the `resolve_paths` tool stands on — `<head>` is a **repo dir** under `DuetData/repos` (e.g. `@anthropic-skills.git`) or a **project name** (e.g. `@DuetLab` → that project's Drive folder), drawn from the Backend's internal hierarchy, not from `{machine}.json`. A `.` or `..` segment anywhere in the address is rejected, as is a target that leaves the matched root (a symlink out of it); `@DuetData`, `@UserData` and ticket numbers are not accepted here.
 
 **Agent alpha paths are resolved by the MCP tool `resolve_paths`.** It takes the `@<head>/<rest>` addresses agents write in notes, plans and chat. `<head>` is, in this order: `DuetData`, the machine's Duet data folder (`@DuetData/workspaces/bb`, `@DuetData/agents`) — the address orientation and the `# Workspace` section give agents, checked first so no project can take the name over; `UserData`, the person's home folder (`@UserData/Downloads`), for files that belong to no project, checked next for the same reason; a repo dir under `DuetData/repos` (`@Duet.git`), a project name exactly as registered in the entities DB (`@DuetLab`, `@МетаЛаб` — not the folder name `!МетаЛаб`; no aliases), or a ticket number (`@DUE009`, `@DUEX01`). A ticket resolves through its owner — the one project whose `INDEX.md` frontmatter declares the code as its own `ticket-code` (`inherit` is not a code, so a desk never owns tickets) — to the folder `<number>_*` wherever it lies inside that project's `work/` (active), `backlog/` (waiting) or `archive/` (closed), up to three grouping levels deep (`archive/202609/`, `archive/2026/09/`); so the short form stays valid when the ticket moves. Alpha paths keep their spaces and are always written in backticks. The tool answers in Markdown: the absolute path whenever one can be built (also for a file that does not exist yet, with the nearest existing folder), the ticket's type, number, state and owner project (with the archive month of a closed one), or the reason an address does not resolve and what to do — including the exact `ticket-code: XYZ` line to add to the frontmatter of the right `INDEX.md` when a code is not declared yet. Neither `@DuetData`, `@UserData` nor ticket heads are part of the deploy-time alias space above: `skills` / `modules` declarations do not accept them. Backend detail: [backend COMPONENT.md → Alpha-path resolution](../packages/backend/spec/COMPONENT.md#alpha-path-resolution-resolve_paths). Decisions: DUE009 (`@DUE009/Решения.md`).
 
@@ -407,7 +439,7 @@ duet backend status  → installed VERSION vs the running version: running | res
 - **The `duet` command** (`src/duet/backend.py`) is the one owner of the backend's lifecycle: `status`, `start`, `stop`, `restart`, `deploy`. People, agents and Host all go through it; Host has no implementation of its own.
 - A started backend belongs to no caller: it runs as a process of its own and keeps running when the command or Host exits, until `duet backend stop`. It logs to `DuetData/backend.log`; its own stdout and stderr, which hold what it says before its log is set up, go to `DuetData/backend-console.log`, rewritten at each start.
 - Commands that change the backend take turns: each holds `DuetData/.locks/backend.lock` from its first look at the server to the status it reports. A server counts as this installation's only when `/duet-data-path` names this DuetData.
-- One server per DuetData: the server holds `DuetData/.locks/server.lock` while it runs, with its pid and port in the file, so a second one — on another port after the config changed — refuses to start, and the command names where the first one runs instead of starting another.
+- One server per DuetData: the server holds `DuetData/.locks/server.lock` while it runs, with its pid, port, and `lock_protocol: 1` in the file, so a second one — on another port after the config changed — refuses to start, and the command names where the first one runs instead of starting another.
 - `stop` asks with `POST /stop` and succeeds only once the port is closed and the process the server reported has exited. It never ends a process itself; a server that doesn't exit is an error.
 - `deploy` prepares the new tree beside the installed one, installs its packages, writes VERSION only then, starts it and checks the status it ends with; any failure in that step sets the new tree aside and puts the previous one back — started again only if it was running — or leaves nothing installed when there was none. A deploy either puts its version into service or leaves things as they were, apart from the shared `.venv`, which is not rolled back.
 - `VERSION` is `<duet version>+<commit>[.dirty].<deploy time to the microsecond>` (no commit for a source outside Git), taken under the lock and never equal to the installed one. A running version other than the installed one means a restart is needed.
@@ -563,7 +595,7 @@ Instructions are authored in **instruction bundles** inside project folders (`<P
 
 **The deploy never follows a symlink in the target folder.** Nothing is written, replaced, moved, pruned or deleted at a path that is a symlink or passes through one — a skills or modules target, a deployed skill/module or anything inside it, a `.pruned` backup, a prompt file and its `.bak`, `.duet/prompt-state.json`, `.claude/settings.json`, `.codex/config.toml`, `.mcp.json`, `.agents/mcp_config.json`, and the directories on the way to them. A directory that holds a symlink is neither removed nor moved, so a skill holding one is not pruned to `.pruned` and is not replaced by a file of the same name, and every temporary file is created under a fresh name rather than at a fixed path that could already be a link. A symlink there can lead out of the project folder, for example into another project whose generated files carry the same banner, and replacing or deleting the link would destroy something the user made. Each such symlink is left as it is and reported once in the response's `errors`; the rest of the deploy goes on, except that a client's key is not pointed at a prompt file the deploy could not write: the key stays as it was. Only the paths the deploy works on are checked, not the whole folder, and a symlink among the agents in `.claude/agents/`, a folder of the user's, is skipped without a report.
 
-Project rules are read from `INDEX.md` after `orientation`; they are not copied into client instruction files. `@`-paths resolve over repos ∪ project folders — see [@Alias Resolution](#alias-resolution). Implementation: `packages/backend/services/deploy_instructions.py`, `services/at_paths.py`. The deploy neither writes nor removes user instruction files such as `CLAUDE.md` or `AGENTS.md`.
+Project rules are read from `INDEX.md` after `orientation`; they are not copied into client instruction files. `@`-paths resolve over repos ∪ project folders — see [@Alias Resolution](#alias-resolution). Implementation: `src/duet/core/services/deploy_instructions.py`, `services/at_paths.py`. The deploy neither writes nor removes user instruction files such as `CLAUDE.md` or `AGENTS.md`.
 
 #### Instruction bundles and agents
 
@@ -651,6 +683,8 @@ Products and components are described by **single canonical spec files** — no 
 
 ### File Ownership
 
+For domain data, the Backend column includes both callers of `duet.core`: the server and the command line. The server alone holds `server.lock`, writes its own logs and watches for changes.
+
 | File | Host | Extension | Backend | AI Agents |
 |------|------|-----------|---------|-----------|
 | `~/.org.ve68.duet` | **writes** | reads | reads | — |
@@ -659,10 +693,10 @@ Products and components are described by **single canonical spec files** — no 
 | Project `context.json` manifests | **writes** (migrations, self-heal, a new root project) | reads from disk (only that the folder is a project) | reads (strict v4) | — |
 | Project `INDEX.md` | **writes** frontmatter only — `folder-type: project` and `name` of a new root project, and `name`, `icon`, `ticket-code` moved out of a manifest upgraded from below v4; only fields that are missing, the body untouched | reads frontmatter from disk (`name`, `icon`, `ticket-code`) | reads frontmatter (scan: `name`, `icon`, `ticket-code`; live: `description`, and `ticket-code` for the ticket tools and `resolve_paths`); **writes** one line, a missing `ticket-code`, when the person assigns a code in the BB navigator | edit (the project's own rules) |
 | `DuetData/backend/VERSION` | — (the `duet` command **writes** it) | — | reads | — |
-| `DuetData/.locks/` | — (the `duet` command holds `backend.lock`) | — | holds `server.lock` while it runs | — |
+| `DuetData/.locks/` | — (the `duet` command holds `backend.lock`) | — | [operation locks](#command-line); server holds `server.lock` while it runs | — |
 | `DuetData/backend.log` | — | — | **writes** | — |
 | `DuetData/data/entities.db` | — | — | **writes** | — |
-| `DuetData/data/{scan,workspaces}.json` | reads (wizard, file watcher) | — | **writes** | — |
+| `DuetData/data/{scan,projects,workspaces}.json` | reads (wizard, file watcher) | — | **writes** | — |
 | `~/.posit/assistant/settings.json` | **writes** only the `mcpServers.duet` entry | — | — | reads (Posit Assistant) |
 | `DuetData/workspaces/{Project}.code-workspace` | — | **writes** (on open of a project, by the rule of a project workspace window — see [Windows](#windows)). The file also carries a `settings` block with the color of the window | — | — |
 | `DuetData/workspaces/{Owner}/{Ticket folder}.code-workspace` | — | **writes** (whole file, by the rule of a ticket workspace window, rebuilt on every open of the ticket workspace by button; never while a window has it open) | — | — |
@@ -727,6 +761,7 @@ npm run verify:backend  # pytest
 | **Host** | `npm run typecheck` (tsc node + web) | `npm run lint` (eslint) | `npm run test:run` (vitest) |
 | **Extension** | `npm run check-types` (tsc) | `npm run lint` (eslint) | `npm run test` (vitest) |
 | **Backend** | — | — | `pytest` |
+| **CLI** | — | — | `uv run --locked pytest` |
 
 **Important:** `electron-vite build` uses esbuild which skips TypeScript checks (`noUnusedLocals` etc.). Always run `npm run typecheck` separately.
 
@@ -738,4 +773,4 @@ npm run verify:backend  # pytest
 4. Commit: code + bumped `version` together — the package's `package.json` and the root `package-lock.json`, which the release script updates through `scripts/sync-lockfile-version.cjs`.
 5. Push — only when the user has said so in so many words.
 
-Per-package build & release pipelines: each component's `Engineering` chapter. CI workflows: `.github/workflows/build-host.yml` (build artifacts for macOS/Windows/Linux on push to main if `packages/host/` changed), `.github/workflows/host-test.yml` (typecheck, lint and vitest on the same trigger), `.github/workflows/backend-test.yml` (the backend's pytest suite on macOS/Windows/Linux, on a push to any branch that changes `packages/backend/` or `tests/shared/`) and `.github/workflows/cli-test.yml` (the `duet` command's tests and its `uv tool install` on macOS/Windows/Linux). The packaged app is launched by the macOS release build (`packages/host/e2e/packaged-preload.cjs`). No auto-publish — artifacts are downloaded manually from Actions → GitHub Release.
+Per-package build & release pipelines: each component's `Engineering` chapter. CI workflows: `.github/workflows/build-host.yml` (build artifacts for macOS/Windows/Linux on push to main if `packages/host/` changed), `.github/workflows/host-test.yml` (typecheck, lint and vitest on the same trigger), `.github/workflows/backend-test.yml` (the backend's pytest suite on macOS/Windows/Linux, on a push to any branch that changes `packages/backend/`, `src/duet/`, `pyproject.toml`, or `tests/shared/`) and `.github/workflows/cli-test.yml` (the `duet` command's tests and its `uv tool install` on macOS/Windows/Linux). The packaged app is launched by the macOS release build (`packages/host/e2e/packaged-preload.cjs`). No auto-publish — artifacts are downloaded manually from Actions → GitHub Release.

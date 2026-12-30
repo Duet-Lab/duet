@@ -11,7 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
-from db import Entity
+from duet.core.db import Entity
 
 
 class EntityFactory:

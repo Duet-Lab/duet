@@ -5,9 +5,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from services.agent_build import build_agent_environment, check_modules, find_agent
-from services.agent_templates import AgentDeployError, AgentInstallError
-from services.deploy_instructions import deploy_agent_environment
+from duet.core.services.agent_build import build_agent_environment, check_modules, find_agent
+from duet.core.services.agent_templates import AgentDeployError, AgentInstallError
+from duet.core.services.deploy_instructions import deploy_agent_environment
 
 
 def put(file, data):

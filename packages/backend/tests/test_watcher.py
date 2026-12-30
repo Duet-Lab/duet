@@ -276,14 +276,14 @@ class TestNeedsRescan:
     def test_body_edit_under_a_symlinked_root_does_not_rescan(self, tmp_path: Path, db,
                                                                monkeypatch):
         """Roots are configured through a symlink; events arrive at the real path."""
-        from scanner import Scanner
+        from duet.core.scanner import Scanner
         from tests.fixtures import ManifestBuilder, write_index_body
 
         real = tmp_path / "real" / "Root"
         ManifestBuilder.workspace(real, "Root")
         link = tmp_path / "link"
         link.symlink_to(tmp_path / "real")
-        monkeypatch.setattr("scanner.get_root_workspace_folders", lambda: [str(link / "Root")])
+        monkeypatch.setattr("duet.core.scanner.get_root_workspace_folders", lambda: [str(link / "Root")])
         scanner = Scanner(db)
         scanner.scan()
         index = (real / "INDEX.md").resolve()

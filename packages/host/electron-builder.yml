@@ -42,15 +42,16 @@ extraResources:
     to: resources/
     filter:
       - "**/*"
+  - from: ../../src/duet/
+    to: backend/duet/
+    filter:
+      - "**/*.py"
   # Backend — deployed to DuetData/backend/ at runtime (atomic swap)
   - from: ../../packages/backend/
     to: backend/
     filter:
-      - "**/*.py"
-      - "**/requirements.txt"
-      - "!**/tests/**"
-      - "!**/__pycache__/**"
-      - "!**/.pytest_cache/**"
+      - "*.py"
+      - "requirements.txt"
 win:
   executableName: Duet
   icon: build/icon.ico         # Иконка для .exe и ярлыков

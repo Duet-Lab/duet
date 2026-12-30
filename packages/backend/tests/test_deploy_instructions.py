@@ -31,12 +31,12 @@ from pathlib import Path
 import pytest
 import yaml
 
-import services.deploy_instructions as deploy_module
-from fileio import unlink_read_only
+import duet.core.services.deploy_instructions as deploy_module
+from duet.core.fileio import unlink_read_only
 from tests.fixtures import mode_here
-from services.agent_build import find_agent
-from services.agent_templates import AgentDeployError
-from services.deploy_instructions import (
+from duet.core.services.agent_build import find_agent
+from duet.core.services.agent_templates import AgentDeployError
+from duet.core.services.deploy_instructions import (
     CLAUDE_DISALLOWED_TOOL,
     GENERATED_BANNER,
     PRUNED_DIR,
@@ -45,7 +45,7 @@ from services.deploy_instructions import (
     _mirror_tree_bytes,
     deploy_instructions,
 )
-from services.manifest import Manifest
+from duet.core.services.manifest import Manifest
 
 
 # --------------------------------------------------------------------------- #

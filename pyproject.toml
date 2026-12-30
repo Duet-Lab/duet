@@ -5,7 +5,11 @@ description = "Duet: the command that agents and people use to run Duet."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
-dependencies = []
+dependencies = [
+    "PyYAML>=6.0",
+    "chevron==0.14.0",
+    "tomli>=2.0; python_version < '3.11'",
+]
 
 [project.scripts]
 duet = "duet.cli:main"

@@ -9,7 +9,7 @@ import pytest
 import sys
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from pointer import (
+from duet.core.pointer import (
     PointerData,
     PointerInvalidError,
     PointerNotFoundError,

@@ -20,15 +20,15 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import mcp_handler
-import services.tickets.branches as branches
-import services.tickets.git as git
-import services.tickets.writes as writes
-from services.resolve_paths import WorkspaceRef, render_markdown, resolve_paths
-from services.tickets import run
-from services.tickets.frontmatter import Frontmatter
-from services.tickets.views import find_for_orientation, ticket_orientation
-from services.tickets import model
-from services.tickets.model import TicketEnv
+import duet.core.services.tickets.branches as branches
+import duet.core.services.tickets.git as git
+import duet.core.services.tickets.writes as writes
+from duet.core.services.resolve_paths import WorkspaceRef, render_markdown, resolve_paths
+from duet.core.services.tickets import run
+from duet.core.services.tickets.frontmatter import Frontmatter
+from duet.core.services.tickets.views import find_for_orientation, ticket_orientation
+from duet.core.services.tickets import model
+from duet.core.services.tickets.model import TicketEnv
 from mcp.types import CallToolResult
 
 TODAY = date(2026, 11, 13)
@@ -964,9 +964,10 @@ PROCESS_STARTERS_OUTSIDE_THE_SERVER = {"claude_wrapper.py"}
 
 def test_only_the_git_module_starts_processes() -> None:
     backend = Path(__file__).parent.parent
-    offenders = [p.relative_to(backend).as_posix() for p in backend.rglob("*.py")
+    offenders = [p.relative_to(root).as_posix() for root in (backend, backend.parents[1] / "src/duet/core")
+                 for p in root.rglob("*.py")
                  if ".venv" not in p.parts and "tests" not in p.parts
                  and "subprocess" in p.read_text(encoding="utf-8")
                  and p.name != "git.py"
-                 and p.relative_to(backend).as_posix() not in PROCESS_STARTERS_OUTSIDE_THE_SERVER]
+                 and p.relative_to(root).as_posix() not in PROCESS_STARTERS_OUTSIDE_THE_SERVER]
     assert offenders == []

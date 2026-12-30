@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from services.agent_build import find_agent
-from services.deploy_instructions import _install_project, deploy_agent_environment
-from services.manifest import Manifest
+from duet.core.services.agent_build import find_agent
+from duet.core.services.deploy_instructions import _install_project, deploy_agent_environment
+from duet.core.services.manifest import Manifest
 
 CLIENT_ROOTS = (".claude", ".codex", ".agents", ".duet")
 MODULE = "@Src/instructions/core/modules/module"

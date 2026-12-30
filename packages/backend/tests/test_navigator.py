@@ -13,14 +13,14 @@ from pathlib import Path
 import pytest
 import yaml
 
-import services.navigator as navigator
-import services.tickets.branches as branches
-import services.tickets.writes as writes
-from db import DatabaseManager
-from services.entities import EntitiesService
-from services.orientation import OrientationService
-from services.tickets import run
-from services.tickets.model import TicketEnv, TicketError
+import duet.core.services.navigator as navigator
+import duet.core.services.tickets.branches as branches
+import duet.core.services.tickets.writes as writes
+from duet.core.db import DatabaseManager
+from duet.core.services.entities import EntitiesService
+from duet.core.services.orientation import OrientationService
+from duet.core.services.tickets import run
+from duet.core.services.tickets.model import TicketEnv, TicketError
 
 from tests.fixtures import DuetDataBuilder, ManifestBuilder, mode_here
 
@@ -265,7 +265,7 @@ class TestAssignCode:
         self, studio: Studio, tmp_path: Path, monkeypatch
     ) -> None:
         gone = tmp_path / "Unmounted"
-        monkeypatch.setattr("scanner.get_root_workspace_folders",
+        monkeypatch.setattr("duet.core.scanner.get_root_workspace_folders",
                             lambda: [str(studio.root), str(gone)])
         before = studio.files()
         with pytest.raises(TicketError, match="Unmounted"):
@@ -500,7 +500,7 @@ class TestAssignCode:
             def fail(self) -> dict:
                 raise OSError("drive stalled")
 
-            patch.setattr("services.entities.Scanner.scan", fail)
+            patch.setattr("duet.core.services.entities.Scanner.scan", fail)
             seen = studio.assign("Concept", own="CNL")
         assert (seen["code"], seen["scan_error"]) == ("CNL", "drive stalled")
         assert studio.db.find_by_name("Concept").ticket_code is None
@@ -635,7 +635,7 @@ class TestChosenOwner:
     def test_the_business_was_replaced_while_its_tickets_were_read(
         self, studio: Studio, monkeypatch
     ) -> None:
-        import services.tickets.model as model
+        import duet.core.services.tickets.model as model
         real = model.load_owner
 
         def read(workspace, code):
@@ -666,7 +666,7 @@ class TestChosenOwner:
             def offline(self) -> dict:
                 raise OSError("offline")
 
-            patch.setattr("services.entities.Scanner.scan", offline)
+            patch.setattr("duet.core.services.entities.Scanner.scan", offline)
             answer = studio.assign("Deep", inherit="Between")
         assert answer["scan_error"] == "offline" and answer["actions"] == []
         assert answer["owner"] == {"name": "Between", "folder": str(between)}
@@ -698,7 +698,7 @@ class TestChosenOwner:
             def offline(self) -> dict:
                 raise OSError("offline")
 
-            patch.setattr("services.entities.Scanner.scan", offline)
+            patch.setattr("duet.core.services.entities.Scanner.scan", offline)
             answer = studio.assign("Concept", own="CNL")
         assert (answer["owner"]["name"], answer["code"], answer["actions"]) == ("Concept", "CNL", [])
         assert navigator.board(studio.env, "Concept")["actions"] == []

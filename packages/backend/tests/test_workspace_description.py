@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from description import read_workspace_description
+from duet.core.description import read_workspace_description
 
 
 @pytest.mark.parametrize("frontmatter, expected", [

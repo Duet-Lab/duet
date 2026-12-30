@@ -1,7 +1,7 @@
 // Launch the actual macOS release outside the checkout, where hoisted dependencies cannot hide packaging errors.
 const assert = require('node:assert/strict')
 const { execFileSync } = require('node:child_process')
-const { mkdirSync, mkdtempSync, rmSync } = require('node:fs')
+const { existsSync, mkdirSync, mkdtempSync, rmSync } = require('node:fs')
 const { tmpdir } = require('node:os')
 const { join, resolve } = require('node:path')
 const { _electron: electron } = require('@playwright/test')
@@ -24,6 +24,11 @@ async function checkDmg(dmg) {
       mount
     ])
     mounted = true
+    const backend = join(mount, 'Duet.app', 'Contents', 'Resources', 'backend')
+    for (const file of ['server.py', 'watcher.py', 'requirements.txt', 'duet/core/services/orientation.py']) {
+      assert.ok(existsSync(join(backend, file)), `Missing backend resource: ${file}`)
+    }
+    assert.ok(!existsSync(join(backend, '.venv')), 'The build environment leaked into the app')
     const env = { ...process.env, HOME: home, DUET_CONFIG_FILE: join(home, 'pointer.json') }
     delete env.ELECTRON_RUN_AS_NODE
     delete env.NODE_PATH

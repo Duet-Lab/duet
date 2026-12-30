@@ -8,10 +8,10 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from db import DatabaseManager
-from scanner import Scanner
-from services.focus import context_workspace_declarations, context_workspace_modules
-from services.orientation import (
+from duet.core.db import DatabaseManager
+from duet.core.scanner import Scanner
+from duet.core.services.focus import context_workspace_declarations, context_workspace_modules
+from duet.core.services.orientation import (
     ACTIVE_LABEL,
     ACTIVE_ROOT_LABEL,
     OWNER_LABEL,
@@ -1095,7 +1095,7 @@ class TestOrientationMcpTool:
     def test_configuration_error_keeps_its_reason(self, monkeypatch):
         import asyncio
         import mcp_handler
-        from config import ConfigError
+        from duet.core.config import ConfigError
         from mcp.server.fastmcp.exceptions import ToolError
 
         class Service:
@@ -1109,7 +1109,7 @@ class TestOrientationMcpTool:
     def test_storage_failure_is_not_an_unknown_ticket(self, tmp_path, db, monkeypatch):
         import asyncio
         import mcp_handler
-        from services.tickets import model
+        from duet.core.services.tickets import model
         _, service, lab = _lab(tmp_path, db, monkeypatch, ticket_code="LAB")
         monkeypatch.setattr(mcp_handler, "_orientation_service", service)
 
@@ -1123,7 +1123,7 @@ class TestOrientationMcpTool:
 
 def test_orientation_rereads_shared_user_name(tmp_path, db, monkeypatch):
     import json
-    from config import get_duet_config_path
+    from duet.core.config import get_duet_config_path
 
     _, service, lab = _lab(tmp_path, db, monkeypatch)
     settings_path = get_duet_config_path() / "settings.json"

@@ -20,7 +20,6 @@ this package.
 
 from __future__ import annotations
 
-import errno
 import json
 import os
 import shutil
@@ -35,7 +34,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from duet import __version__
+from duet import __version__, locks
 
 POINTER_ENV = "DUET_POINTER_FILE"
 POINTER_FILE = ".org.ve68.duet"
@@ -255,6 +254,11 @@ def deploy(place: Place, source: Path, say: Say) -> dict:
         say("Copying the backend...")
         _remove_tree(place.fresh)
         shutil.copytree(source, place.fresh, ignore=shutil.ignore_patterns(*EXCLUDED))
+        # A production Host ships the package under backend/duet. A source
+        # checkout (including --source in another worktree) has a sibling src/.
+        package = source.parent.parent / "src" / "duet"
+        if source.parent.name == "packages" and package.is_dir() and not (place.fresh / "duet").exists():
+            shutil.copytree(package, place.fresh / "duet", ignore=shutil.ignore_patterns(*EXCLUDED))
         _make_writable(place.fresh)
         # A source may carry a VERSION of its own; the tree counts as installed only once its packages are.
         (place.fresh / "VERSION").unlink(missing_ok=True)
@@ -506,7 +510,7 @@ def _exclusive(place: Place) -> Iterator[None]:
     place.locks.mkdir(parents=True, exist_ok=True)
     with open(place.locks / "backend.lock", "a+b") as handle:
         deadline = time.monotonic() + LOCK_BUDGET_S
-        while not _try_lock(handle):
+        while not locks.try_lock(handle):
             if time.monotonic() >= deadline:
                 raise BackendError(
                     f"Another `duet backend` command is still working with {place.data}. Try again when it finishes."
@@ -515,24 +519,10 @@ def _exclusive(place: Place) -> Iterator[None]:
         try:
             yield
         finally:
-            _unlock(handle)
+            locks.unlock(handle)
 
 
 if sys.platform == "win32":
-    import msvcrt
-
-    def _try_lock(handle, offset: int = 0) -> bool:
-        handle.seek(offset)
-        try:
-            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-            return True
-        except OSError:
-            return False
-
-    def _unlock(handle, offset: int = 0) -> None:
-        handle.seek(offset)
-        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-
     def _alive(pid: int) -> bool:
         import ctypes
 
@@ -552,21 +542,6 @@ if sys.platform == "win32":
         return {"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP}
 
 else:
-    import fcntl
-
-    def _try_lock(handle, offset: int = 0) -> bool:
-        # flock locks the whole file; the offset is Windows' convention only.
-        try:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return True
-        except OSError as error:
-            if error.errno in (errno.EAGAIN, errno.EACCES):
-                return False
-            raise
-
-    def _unlock(handle, offset: int = 0) -> None:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-
     def _alive(pid: int) -> bool:
         try:
             os.kill(pid, 0)
@@ -589,22 +564,40 @@ else:
 SERVER_LOCK_OFFSET = 1 << 20  # The byte `packages/backend/instance.py` locks, past the record.
 
 
+def check_writer(data: Path) -> None:
+    """Refuse to modify data alongside a server that uses only in-memory locks."""
+    holder = _holder(data / ".locks" / "server.lock")
+    if holder is not None and holder.get("lock_protocol") != 1:
+        raise BackendError("Cannot write alongside an older or starting backend. "
+                           "Check duet backend status. Stop or update the old server before writing.")
+
+
 def _server_holder(place: Place) -> dict | None:
+    return _holder(place.locks / "server.lock")
+
+
+def _holder(path: Path) -> dict | None:
     """The record (`pid`, `port`) of whoever holds this DuetData's server lock
     (`packages/backend/instance.py`), or None when nobody does."""
-    path = place.locks / "server.lock"
     if not path.is_file():
         return None
-    with open(path, "a+b") as handle:
-        if _try_lock(handle, SERVER_LOCK_OFFSET):
-            _unlock(handle, SERVER_LOCK_OFFSET)
-            return None
-        handle.seek(0)
-        try:
-            record = json.loads(handle.read(4096))
-        except ValueError:
-            record = None
-    # A holder that hasn't written its record yet has only just started.
+    with open(path, "rb") as handle:
+        # Another CLI probe briefly owns the same byte. Its file may still
+        # describe a stopped, pre-locking server. Only trust a persistent
+        # conflict, or the marker of a compatible server.
+        for attempt in range(6):
+            if attempt:
+                time.sleep(0.01)
+            if locks.try_lock(handle, SERVER_LOCK_OFFSET):
+                locks.unlock(handle, SERVER_LOCK_OFFSET)
+                return None
+            handle.seek(0)
+            try:
+                record = json.loads(handle.read(4096))
+            except ValueError:
+                record = None
+            if isinstance(record, dict) and record.get("lock_protocol") == 1:
+                return record
     return record if isinstance(record, dict) else {}
 
 
@@ -655,7 +648,8 @@ def _version(source: Path, previous: str | None) -> str:
     commit = _git(source, "rev-parse", "--short", "HEAD")
     if commit:
         parts.append(commit)
-        if _git(source, "status", "--porcelain", "--", "."):
+        inputs = ["."] + (["../../src/duet"] if source.parent.name == "packages" else [])
+        if _git(source, "status", "--porcelain", "--", *inputs):
             parts.append("dirty")
     return f"{__version__}+{'.'.join([*parts, stamp])}"
 

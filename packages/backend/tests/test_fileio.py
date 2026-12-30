@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-import fileio
-from fileio import (
+from duet.core import fileio
+from duet.core.fileio import (
     atomic_write,
     atomic_write_json,
     replace_over_read_only,

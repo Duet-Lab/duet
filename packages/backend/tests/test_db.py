@@ -2,7 +2,7 @@
 
 import pytest
 
-from db import DatabaseManager
+from duet.core.db import DatabaseManager
 from tests.fixtures import EntityFactory
 
 
@@ -119,7 +119,7 @@ class TestDatabaseManager:
 
     def test_get_workspaces_returns_only_workspaces(self, db) -> None:
         """get_workspaces() returns workspace entities, excludes product_repo and reference_repo."""
-        from db import Entity
+        from duet.core.db import Entity
 
         root_id = EntityFactory.insert_workspace(db, "Root", "/root")
         product_id = EntityFactory.insert_workspace(

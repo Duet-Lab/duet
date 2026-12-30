@@ -9,8 +9,9 @@ import pytest
 import sys
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from db import DatabaseManager
-from scanner import IncompleteWalkError, Scanner, find_workspace_folders
+from duet.core.access import AccessError
+from duet.core.db import DatabaseManager
+from duet.core.scanner import IncompleteWalkError, Scanner, find_workspace_folders
 
 from tests.fixtures import ManifestBuilder
 
@@ -21,7 +22,7 @@ class TestScanner:
     def test_scan_empty(self, db: DatabaseManager, monkeypatch) -> None:
         """Scanning with no root workspace folders returns empty."""
         monkeypatch.setattr(
-            "scanner.get_root_workspace_folders",
+            "duet.core.scanner.get_root_workspace_folders",
             lambda: []
         )
 
@@ -38,7 +39,7 @@ class TestScanner:
         ManifestBuilder.workspace(ws_path, "My Workspace", icon="🏢")
 
         monkeypatch.setattr(
-            "scanner.get_root_workspace_folders",
+            "duet.core.scanner.get_root_workspace_folders",
             lambda: [str(ws_path)]
         )
 
@@ -61,7 +62,7 @@ class TestScanner:
         ManifestBuilder.workspace(ws_path, "Meta", meta=True)
 
         monkeypatch.setattr(
-            "scanner.get_root_workspace_folders",
+            "duet.core.scanner.get_root_workspace_folders",
             lambda: [str(ws_path)]
         )
 
@@ -90,7 +91,7 @@ class TestScanner:
         )
 
         monkeypatch.setattr(
-            "scanner.get_root_workspace_folders",
+            "duet.core.scanner.get_root_workspace_folders",
             lambda: [str(root_path)]
         )
 
@@ -132,7 +133,7 @@ class TestScanner:
         )
 
         monkeypatch.setattr(
-            "scanner.get_root_workspace_folders",
+            "duet.core.scanner.get_root_workspace_folders",
             lambda: [str(root_path)]
         )
 
@@ -172,7 +173,7 @@ class TestScanner:
         ManifestBuilder.workspace(deep, "DeepChild")
 
         monkeypatch.setattr(
-            "scanner.get_root_workspace_folders",
+            "duet.core.scanner.get_root_workspace_folders",
             lambda: [str(root_path)]
         )
 
@@ -209,7 +210,7 @@ class TestScanner:
         ManifestBuilder.workspace(deep, "DeepChild")
 
         monkeypatch.setattr(
-            "scanner.get_root_workspace_folders",
+            "duet.core.scanner.get_root_workspace_folders",
             lambda: [str(root_path)]
         )
 
@@ -246,7 +247,7 @@ class TestScanner:
         )
 
         monkeypatch.setattr(
-            "scanner.get_root_workspace_folders",
+            "duet.core.scanner.get_root_workspace_folders",
             lambda: [str(root_path)]
         )
 
@@ -268,7 +269,7 @@ class TestScanner:
         ManifestBuilder.workspace(ws2_path, "SameName")
 
         monkeypatch.setattr(
-            "scanner.get_root_workspace_folders",
+            "duet.core.scanner.get_root_workspace_folders",
             lambda: [str(ws1_path), str(ws2_path)]
         )
 
@@ -290,7 +291,7 @@ class TestScanner:
             ManifestBuilder.workspace(p, name)
 
         monkeypatch.setattr(
-            "scanner.get_root_workspace_folders",
+            "duet.core.scanner.get_root_workspace_folders",
             lambda: [str(root_path)]
         )
 
@@ -316,7 +317,7 @@ class TestScanner:
         ManifestBuilder.workspace(normal_path, "Normal")
 
         monkeypatch.setattr(
-            "scanner.get_root_workspace_folders",
+            "duet.core.scanner.get_root_workspace_folders",
             lambda: [str(root_path)]
         )
 
@@ -330,38 +331,21 @@ class TestScanner:
 class TestScannerEdgeCases:
     """Edge case tests for Scanner."""
 
-    def test_scan_nonexistent_root_folder(self, db: DatabaseManager, monkeypatch) -> None:
-        """Folder that doesn't exist on disk is skipped."""
-        monkeypatch.setattr(
-            "scanner.get_root_workspace_folders",
-            lambda: ["/nonexistent/path/that/does/not/exist"]
-        )
-
-        result = Scanner(db).scan()
-
-        assert result["status"] == "completed"
-        assert result["entities_count"] == 0
-
-    def test_root_folder_without_manifest_skipped(
-        self, db: DatabaseManager, tmp_path: Path, monkeypatch
-    ) -> None:
-        """Root workspace folder without `context.json` is skipped silently.
-
-        Backend is strict reader; Host owns creation of missing manifests.
-        """
-        ws_path = tmp_path / "NoManifest"
-        ws_path.mkdir()
-
-        monkeypatch.setattr(
-            "scanner.get_root_workspace_folders",
-            lambda: [str(ws_path)]
-        )
-
-        result = Scanner(db).scan()
-
-        assert result["status"] == "completed"
-        assert result["entities_count"] == 0
-        assert result["errors"] == []
+    @pytest.mark.parametrize("empty_mount", [False, True])
+    def test_a_missing_or_empty_root_prevents_publication(self, db, tmp_path, monkeypatch, empty_mount):
+        root = tmp_path / "Archive"
+        ManifestBuilder.workspace(root, "Archive")
+        monkeypatch.setattr("duet.core.scanner.get_root_workspace_folders", lambda: [str(root)])
+        scanner = Scanner(db)
+        scanner.scan()
+        before = db.get_all_entities()
+        root.rename(tmp_path / "Offline")
+        if empty_mount:
+            root.mkdir()
+        with pytest.raises(AccessError, match="Archive"):
+            scanner.scan()
+        assert db.get_all_entities() == before
+        assert not (root / "context.json").exists()
 
     def test_invalid_json_manifest(
         self, db: DatabaseManager, tmp_path: Path, monkeypatch
@@ -372,14 +356,16 @@ class TestScannerEdgeCases:
         (ws_path / "context.json").write_text("{corrupt json!!!", encoding="utf-8")
 
         monkeypatch.setattr(
-            "scanner.get_root_workspace_folders",
+            "duet.core.scanner.get_root_workspace_folders",
             lambda: [str(ws_path)]
         )
 
-        result = Scanner(db).scan()
+        scanner = Scanner(db)
+        with pytest.raises(AccessError, match=ws_path.name):
+            scanner.scan()
 
-        assert result["entities_count"] == 0
-        invalid = [e for e in result["errors"] if e["reason_code"] == "invalid_manifest"]
+        assert db.get_all_entities() == []
+        invalid = [e for e in scanner.errors if e["reason_code"] == "invalid_manifest"]
         assert len(invalid) == 1
 
     def test_malformed_manifest_no_silent_repair(
@@ -397,17 +383,19 @@ class TestScannerEdgeCases:
         )
 
         monkeypatch.setattr(
-            "scanner.get_root_workspace_folders",
+            "duet.core.scanner.get_root_workspace_folders",
             lambda: [str(ws_path)]
         )
 
-        result = Scanner(db).scan()
+        scanner = Scanner(db)
+        with pytest.raises(AccessError, match=ws_path.name):
+            scanner.scan()
 
         # No silent fall-back to folder name.
         assert db.find_by_name("MyFolder") is None
-        assert result["entities_count"] == 0
+        assert db.get_all_entities() == []
 
-        codes = {e["reason_code"] for e in result["errors"]}
+        codes = {e["reason_code"] for e in scanner.errors}
         assert codes == {"missing_workspace_name"}
 
     def test_unnamed_workspace_is_reported_and_its_children_still_found(
@@ -419,7 +407,7 @@ class TestScannerEdgeCases:
         ManifestBuilder.workspace(unnamed, "Unnamed")
         (unnamed / "INDEX.md").write_text("# Unnamed\n", encoding="utf-8")
         ManifestBuilder.workspace(unnamed / "Inner", "Inner")
-        monkeypatch.setattr("scanner.get_root_workspace_folders", lambda: [str(root_path)])
+        monkeypatch.setattr("duet.core.scanner.get_root_workspace_folders", lambda: [str(root_path)])
 
         result = Scanner(db).scan()
 
@@ -434,7 +422,7 @@ class TestScannerEdgeCases:
         root_path = tmp_path / "Root"
         ManifestBuilder.workspace(root_path, "Root Name", icon="🏛", ticket_code="ROO")
         ManifestBuilder.workspace(root_path / "Desk", "Desk", ticket_code="inherit")
-        monkeypatch.setattr("scanner.get_root_workspace_folders", lambda: [str(root_path)])
+        monkeypatch.setattr("duet.core.scanner.get_root_workspace_folders", lambda: [str(root_path)])
 
         scanner = Scanner(db)
         assert scanner.scan()["errors"] == []
@@ -447,10 +435,10 @@ class TestScannerEdgeCases:
         assert "ticket-code: inherit" in scanner.index_frontmatters[
             str(root_path / "Desk" / "INDEX.md")]
 
-    def test_unrecognized_version_skipped(
+    def test_unrecognized_root_version_cannot_replace_the_registry(
         self, db: DatabaseManager, tmp_path: Path, monkeypatch
     ) -> None:
-        """`version != 3` produces unrecognized_manifest_version warning, no entity created."""
+        """`version != 4` produces unrecognized_manifest_version warning, no entity created."""
         ws_path = tmp_path / "Future"
         ws_path.mkdir()
         (ws_path / "context.json").write_text(
@@ -459,20 +447,22 @@ class TestScannerEdgeCases:
         )
 
         monkeypatch.setattr(
-            "scanner.get_root_workspace_folders",
+            "duet.core.scanner.get_root_workspace_folders",
             lambda: [str(ws_path)]
         )
 
-        result = Scanner(db).scan()
+        scanner = Scanner(db)
+        with pytest.raises(AccessError, match=ws_path.name):
+            scanner.scan()
 
-        assert result["entities_count"] == 0
-        codes = {e["reason_code"] for e in result["errors"]}
+        assert db.get_all_entities() == []
+        codes = {e["reason_code"] for e in scanner.errors}
         assert "unrecognized_manifest_version" in codes
 
     def test_scan_reentrancy_guard(self, db: DatabaseManager, monkeypatch) -> None:
         """scan() returns 'skipped' if already in progress."""
         monkeypatch.setattr(
-            "scanner.get_root_workspace_folders",
+            "duet.core.scanner.get_root_workspace_folders",
             lambda: []
         )
 
@@ -502,7 +492,7 @@ class TestScannerEdgeCases:
         )
 
         monkeypatch.setattr(
-            "scanner.get_root_workspace_folders",
+            "duet.core.scanner.get_root_workspace_folders",
             lambda: [str(root_path)]
         )
 
@@ -535,7 +525,7 @@ class TestScanErrors:
         ManifestBuilder.workspace(s2, "Conflict")
 
         monkeypatch.setattr(
-            "scanner.get_root_workspace_folders",
+            "duet.core.scanner.get_root_workspace_folders",
             lambda: [str(root_path)]
         )
 
@@ -555,7 +545,7 @@ class TestScanErrors:
         ManifestBuilder.workspace(root_path / "B", "Beta", ticket_code="DUE")
 
         monkeypatch.setattr(
-            "scanner.get_root_workspace_folders",
+            "duet.core.scanner.get_root_workspace_folders",
             lambda: [str(root_path)]
         )
 
@@ -575,7 +565,7 @@ class TestScanErrors:
         ManifestBuilder.workspace(root_path, "Root", ticket_code="ROO")
         ManifestBuilder.workspace(root_path / "A", "Alpha", ticket_code="inherit")
         ManifestBuilder.workspace(root_path / "B", "Beta", ticket_code="inherit")
-        monkeypatch.setattr("scanner.get_root_workspace_folders", lambda: [str(root_path)])
+        monkeypatch.setattr("duet.core.scanner.get_root_workspace_folders", lambda: [str(root_path)])
 
         assert Scanner(db).scan()["errors"] == []
 
@@ -588,7 +578,7 @@ class TestScanErrors:
         ManifestBuilder.workspace(root_path / "Lab", "Lab", ticket_code="due")
 
         monkeypatch.setattr(
-            "scanner.get_root_workspace_folders",
+            "duet.core.scanner.get_root_workspace_folders",
             lambda: [str(root_path)]
         )
 
@@ -609,7 +599,7 @@ class TestScanErrors:
         (bad_path / "context.json").write_text("{not valid json!!!", encoding="utf-8")
 
         monkeypatch.setattr(
-            "scanner.get_root_workspace_folders",
+            "duet.core.scanner.get_root_workspace_folders",
             lambda: [str(root_path)]
         )
 
@@ -638,7 +628,7 @@ class TestScanErrors:
         )
 
         monkeypatch.setattr(
-            "scanner.get_root_workspace_folders",
+            "duet.core.scanner.get_root_workspace_folders",
             lambda: [str(root_path)]
         )
 
@@ -667,7 +657,7 @@ class TestScanErrors:
             ManifestBuilder.workspace(folder, name, **kwargs)
 
         monkeypatch.setattr(
-            "scanner.get_root_workspace_folders",
+            "duet.core.scanner.get_root_workspace_folders",
             lambda: [str(root_path)]
         )
 
@@ -691,7 +681,7 @@ class TestScanErrors:
             ManifestBuilder.workspace(folder, name, git_repos={"Lib": url})
 
         monkeypatch.setattr(
-            "scanner.get_root_workspace_folders",
+            "duet.core.scanner.get_root_workspace_folders",
             lambda: [str(root_path)]
         )
 
@@ -709,7 +699,7 @@ class TestScanErrors:
         ManifestBuilder.workspace(root_path, "Root")
 
         monkeypatch.setattr(
-            "scanner.get_root_workspace_folders",
+            "duet.core.scanner.get_root_workspace_folders",
             lambda: [str(root_path)]
         )
 
@@ -738,7 +728,7 @@ class TestTicketShelves:
         self, db: DatabaseManager, tmp_path: Path, monkeypatch
     ) -> None:
         root = self._tree(tmp_path, "ABC")
-        monkeypatch.setattr("scanner.get_root_workspace_folders", lambda: [str(root)])
+        monkeypatch.setattr("duet.core.scanner.get_root_workspace_folders", lambda: [str(root)])
 
         result = Scanner(db).scan()
 
@@ -752,7 +742,7 @@ class TestTicketShelves:
     ) -> None:
         root = self._tree(tmp_path, ticket_code)
         ManifestBuilder.workspace(root / shelf / "Inner", "Inner")
-        monkeypatch.setattr("scanner.get_root_workspace_folders", lambda: [str(root)])
+        monkeypatch.setattr("duet.core.scanner.get_root_workspace_folders", lambda: [str(root)])
 
         result = Scanner(db).scan()
 
@@ -768,7 +758,7 @@ class TestTicketShelves:
         ManifestBuilder.workspace(broken / "work" / "Inner", "Inner")
         ManifestBuilder.workspace(broken / "Below", "Below")
         (broken / "context.json").write_text("{", encoding="utf-8")
-        monkeypatch.setattr("scanner.get_root_workspace_folders", lambda: [str(root)])
+        monkeypatch.setattr("duet.core.scanner.get_root_workspace_folders", lambda: [str(root)])
 
         result = Scanner(db).scan()
 
@@ -779,7 +769,7 @@ class TestTicketShelves:
         root = tmp_path / "Root"
         ManifestBuilder.workspace(root, "Root", ticket_code="ABC")
         ManifestBuilder.workspace(root / "Work" / "Inner", "Inner")
-        monkeypatch.setattr("scanner.get_root_workspace_folders", lambda: [str(root)])
+        monkeypatch.setattr("duet.core.scanner.get_root_workspace_folders", lambda: [str(root)])
         # On a drive that ignores case new tickets go into this folder; elsewhere it is an ordinary one.
         same = (root / "work").exists()
 
@@ -794,7 +784,7 @@ class TestTicketShelves:
         root = self._tree(tmp_path, "ABC")
         inside = root / "Plain" / "work" / "Inner"
         ManifestBuilder.workspace(inside, "Inner")
-        monkeypatch.setattr("scanner.get_root_workspace_folders", lambda: [str(root)])
+        monkeypatch.setattr("duet.core.scanner.get_root_workspace_folders", lambda: [str(root)])
 
         Scanner(db).scan()
 
@@ -803,18 +793,18 @@ class TestTicketShelves:
 
 
 class TestCompleteWalk:
-    """`find_workspace_folders` refuses where the scan passes over."""
+    """Neither walk can claim success after an I/O failure."""
 
     def _root(self, tmp_path: Path, monkeypatch) -> Path:
         root = tmp_path / "Root"
         ManifestBuilder.workspace(root, "Root")
-        monkeypatch.setattr("scanner.get_root_workspace_folders", lambda: [str(root)])
+        monkeypatch.setattr("duet.core.scanner.get_root_workspace_folders", lambda: [str(root)])
         return root
 
     def test_a_missing_root_is_named(self, tmp_path: Path, monkeypatch) -> None:
         root = self._root(tmp_path, monkeypatch)
         gone = tmp_path / "Unmounted"
-        monkeypatch.setattr("scanner.get_root_workspace_folders", lambda: [str(root), str(gone)])
+        monkeypatch.setattr("duet.core.scanner.get_root_workspace_folders", lambda: [str(root), str(gone)])
         with pytest.raises(IncompleteWalkError) as caught:
             find_workspace_folders()
         assert caught.value.folder == gone
@@ -824,13 +814,13 @@ class TestCompleteWalk:
     ) -> None:
         empty = tmp_path / "MountPoint"
         empty.mkdir()
-        monkeypatch.setattr("scanner.get_root_workspace_folders", lambda: [str(empty)])
+        monkeypatch.setattr("duet.core.scanner.get_root_workspace_folders", lambda: [str(empty)])
         with pytest.raises(IncompleteWalkError, match="MountPoint.*context.json"):
             find_workspace_folders()
 
     @pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0,
                         reason="needs a user whom permissions stop")
-    def test_an_unreadable_folder_is_named_and_the_scan_stays_tolerant(
+    def test_an_unreadable_folder_blocks_both_walks(
         self, db: DatabaseManager, tmp_path: Path, monkeypatch
     ) -> None:
         root = self._root(tmp_path, monkeypatch)
@@ -840,8 +830,9 @@ class TestCompleteWalk:
         try:
             with pytest.raises(IncompleteWalkError) as caught:
                 find_workspace_folders()
-            result = Scanner(db).scan()
+            with pytest.raises(AccessError, match="Closed"):
+                Scanner(db).scan()
         finally:
             closed.chmod(0o755)
         assert caught.value.folder == closed
-        assert result["status"] == "completed"
+        assert db.get_all_entities() == []

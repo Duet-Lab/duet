@@ -270,7 +270,7 @@ class DuetDataBuilder:
             json.dump(pointer_data, f, ensure_ascii=False, indent=2)
 
         if monkeypatch is not None:
-            import config
+            from duet.core import config
             monkeypatch.setenv("DUET_POINTER_FILE", str(self.pointer_path))
             config.reset_cache()
 

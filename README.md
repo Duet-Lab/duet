@@ -12,15 +12,54 @@ There are no promises here. The file formats, the MCP tools, the HTTP API, and t
 
 If you try it anyway, two things are worth knowing. Your own data stays in folders you choose, as Markdown and JSON, so removing Duet loses nothing of yours; Duet keeps its own state in a separate `DuetData` folder. And Duet Host writes into the configuration of AI clients it finds on the machine (Claude Code, Codex, Antigravity, Claude Desktop, and experimental Posit Assistant support in Positron): it registers its MCP server there and installs no global prompts. When you open a project window, Duet writes `GeneralPurpose` (an additive layer over the client's own coding instructions) with its skill-modules, and the project's standalone skills and MCP servers, into the project folder. An agent chosen for a BB thread is installed into an isolated environment under `DuetData/agents/` or `DuetData/workspaces/bb/`, with its skill-modules in `DuetData/modules/`. Read the Host spec before you let it do that on a machine you rely on.
 
+## Using the command line
+
+Already set up in Duet Host? You can work with projects and tickets without starting or installing a server. The commands below use the same folders as your other clients. Replace the example names with your own.
+
+```sh
+duet project scan                 # Index the configured roots on this computer.
+duet project list                 # Find the project name and ticket code.
+duet orient .                     # Start in the project's directory.
+duet ticket list --project Studio
+duet ticket show ART042
+duet path resolve '@ART042/INDEX.md'
+```
+
+Only the scan writes data here. Run it again after adding or moving projects when no server is watching. A ticket number stays the same when its folder moves.
+
+**Running in a sandbox?** Duet uses the permissions of the process that runs it. Before working with projects, even for a single ticket, it checks DuetData and every configured root. If some folders are unavailable, the command stops and lists the paths together. Use your client's permission prompt to request access to those folders in one go, or reconnect an offline drive. If you can't get access, stop and report the paths. Don't create empty folders or edit the root list to get past the check. Even a ticket lookup needs to open its local lock file. If it's missing, allow Duet to create it under `DuetData/.locks`. Help, the guide, and `duet shell data-path` still work without project access.
+
+**Before writing:** if an older server is running, stop or update it first. Old servers don't coordinate writes with the command line. You don't need a server for any of the following:
+
+```sh
+duet ticket create "Color study" --project Studio
+# Use the number Duet just returned, not the example number below.
+duet ticket edit ART042 --description "Compare two palettes"
+duet ticket prepare ART042
+```
+
+Each successful create assigns a new number. If you lose the response, check the owner's work, backlog, and archive shelves before trying again. A move can remove worktrees and branches. Read `duet ticket move --help` first.
+
+**Find your next command:** `duet` shows the main groups, `duet ticket` lists ticket operations, and `duet help ticket edit` shows arguments, effects, and an example. Try `duet guide paths` for addresses, `duet guide json` for scripting, or `duet guide commands` for the complete list. Integration commands under `duet shell` operate on workspace files; they don't drive a running editor.
+
+```sh
+duet ticket show ART042 --json
+duet shell workspace folders ART042 --json
+```
+
+With `--json`, read one JSON object from stdout. Exit status 0 means the operation succeeded, 1 means it failed, and 2 means a usage error. Check individual items in a batch. [Response formats, side effects, and concurrency](spec/PRODUCT.md#command-line).
+
+New to Duet? Follow [Installing](#installing) below first. For a configured machine that only needs the command line, install the Python package with `uv tool install .` from the repository. Use the editable installation below for building Host or the extension and deploying the server from source.
+
 ## What is in the repository
 
 A monorepo with four components. The `duet-core` prompt and the skills live in [duet-work](https://github.com/Duet-Lab/duet-work).
 
 | Package | What it is | Spec |
 |---------|------------|------|
-| `src/duet` | The `duet` command (Python, installed with `uv`). Deploys, starts, stops, and reports the backend; people, agents, and Host all use it. | [`spec/PRODUCT.md`](spec/PRODUCT.md#backend-lifecycle--version) |
+| `src/duet` | The `duet` command and the Python package it runs. Manages projects, tickets, instructions, and workspace files directly. Also runs the setup commands used by Host. | [`spec/PRODUCT.md`](spec/PRODUCT.md#backend-lifecycle--version) |
 | `packages/host` | Electron tray app. Runs the setup wizard, writes all configuration, runs `duet backend` to deploy and start the backend, configures AI clients. | [`packages/host/spec/COMPONENT.md`](packages/host/spec/COMPONENT.md) |
-| `packages/backend` | Python HTTP API and MCP server. Scans project folders, keeps the registry, compiles instruction bundles, answers agents (`orientation`, `project_tree`, `resolve_paths`, tickets, `deploy_instructions`). | [`packages/backend/spec/COMPONENT.md`](packages/backend/spec/COMPONENT.md) |
+| `packages/backend` | HTTP and MCP adapters for the same operations. Handles server startup, file watching, and client connections. | [`packages/backend/spec/COMPONENT.md`](packages/backend/spec/COMPONENT.md) |
 | `packages/extension` | VS Code extension. Tree views over projects and tickets, project and ticket workspace windows, a thin client of the backend. | [`packages/extension/spec/COMPONENT.md`](packages/extension/spec/COMPONENT.md) |
 
 Start with [`spec/PRODUCT.md`](spec/PRODUCT.md): the domain model, the file layout, and how the components talk to each other.
@@ -52,7 +91,7 @@ The last command adds the folder of `uv`'s commands to `PATH`; open a new termin
 
 `duet backend status` says whether the backend is installed and running; `deploy`, `start`, `stop`, and `restart` do the rest. Each prints its progress, and with `--json` one JSON object, for agents and for Host. `duet backend deploy` installs `packages/backend` of the clone the command runs from, or another folder given with `--source`. A started backend keeps running until `duet backend stop`, whoever started it. Commands that change the backend take turns, so Host and several agents can call them at once.
 
-The command covers the backend only. What belongs to Duet Host — the Claude wrapper for VS Code, the AI clients' settings, the README in `DuetData` — is updated by a deploy started from Host, not by `duet backend deploy` from a terminal.
+The backend commands cover the server only. What belongs to Duet Host — the Claude wrapper for VS Code, the AI clients' settings, the README in `DuetData` — is updated by a deploy started from Host, not by `duet backend deploy` from a terminal.
 
 ### 2. Duet Host
 

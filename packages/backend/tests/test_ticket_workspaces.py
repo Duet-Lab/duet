@@ -6,10 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from services.resolve_paths import WorkspaceRef
-from services.tickets import run
-from services.tickets.model import load_owner, find_ticket
-from services.tickets.workspaces import effective_workspaces
+from duet.core.services.resolve_paths import WorkspaceRef
+from duet.core.services.tickets import run
+from duet.core.services.tickets.model import load_owner, find_ticket
+from duet.core.services.tickets.workspaces import effective_workspaces
 from tests.test_ticket_cases import write_workspace
 
 CASES = json.loads((Path(__file__).parents[3] / "tests/shared/ticket-workspaces.json").read_text(encoding="utf-8"))

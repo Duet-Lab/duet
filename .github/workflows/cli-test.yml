@@ -37,8 +37,11 @@ jobs:
       - name: Setup uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
-      - name: Run tests
+      - name: Run all tests from the clone (including source-based setup commands)
         run: uv run --locked pytest -q
+
+      - name: Run the standalone commands from an installed wheel
+        run: uv run --locked --no-editable --reinstall-package duet pytest -q tests/cli/test_commands.py
 
       # What a person does: install the command from the clone, then call it by name from elsewhere.
       - name: Put the command folder on PATH

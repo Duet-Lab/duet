@@ -26,6 +26,9 @@ on:
     branches: [main]
     paths:
       - 'packages/host/**'
+      - 'packages/backend/**'
+      - 'src/duet/**'
+      - 'pyproject.toml'
       - 'package.json'
       - 'package-lock.json'
       - '.nvmrc'
@@ -35,6 +38,9 @@ on:
     branches: [main]
     paths:
       - 'packages/host/**'
+      - 'packages/backend/**'
+      - 'src/duet/**'
+      - 'pyproject.toml'
       - 'package.json'
       - 'package-lock.json'
       - '.nvmrc'

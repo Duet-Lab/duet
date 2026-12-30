@@ -12,7 +12,7 @@ import json
 import sys
 from pathlib import Path
 
-from duet import __version__, backend, host, vsix
+from duet import __version__, backend, host, usage, vsix
 
 STATE_TEXT = {
     "not_installed": "The backend is not installed. Run `duet backend deploy`.",
@@ -22,7 +22,7 @@ STATE_TEXT = {
 }
 
 
-def build_parser() -> argparse.ArgumentParser:
+def _setup_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="duet", description="Run Duet on this computer.")
     parser.add_argument("--version", action="version", version=f"duet {__version__}")
     commands = parser.add_subparsers(dest="command", metavar="<command>")
@@ -64,11 +64,61 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = build_parser()
-    args = parser.parse_args(argv)
-    if args.command in (None, "help"):
-        parser.print_help()
-        return 0
+    args = list(sys.argv[1:] if argv is None else argv)
+    options = args[:args.index("--") if "--" in args else len(args)]
+    machine = "--json" in options
+    if machine and args[0] not in usage.SETUP and ("-h" in options or "--help" in options or args[0] == "help"):
+        return _error({"error": "Help is text only. Omit --json.", "code": "BAD_REQUEST"}, True, 2)
+    if args[:1] == ["help"]:
+        # Help must never execute its subject, even after an option terminator.
+        if any(arg.startswith("-") for arg in args[1:]):
+            print(usage.overview())
+            return 0
+        args = args[1:] + ["--help"]
+    if args and (args[0] in usage.SETUP or args[0] == "--version"):
+        return _setup(_setup_parser().parse_args(args))
+
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+    try:
+        if args[:1] == ["guide"]:
+            print(usage.guide(args[1:]))
+            return 0
+        request = usage.parse(args)
+        if request is None:
+            return 0
+        try:
+            from duet import commands
+        except ImportError as error:
+            return _error({"error": f"{error}. Reinstall Duet with its dependencies.", "code": "UNAVAILABLE"},
+                          machine, 1)
+        try:
+            body, text = commands.run(*request, machine)
+        except usage.UsageError:
+            raise
+        except Exception as error:
+            return _error(commands.failure(error), machine, 1)
+    except usage.UsageError as error:
+        return _error({"error": str(error), "code": "BAD_REQUEST"}, machine, 2)
+    failed = body.get("is_error", False)
+    if machine:
+        print(json.dumps(body))
+    else:
+        print(text if text is not None else json.dumps(body, ensure_ascii=False, indent=2),
+              file=sys.stderr if failed else sys.stdout)
+    return int(failed)
+
+
+def _error(body: dict, machine: bool, status: int) -> int:
+    if machine:
+        print(json.dumps(body))
+    else:
+        _say(f"Error: {body['error']}")
+    return status
+
+
+def _setup(args: argparse.Namespace) -> int:
     if args.command == "host":
         return _host(args)
     if args.command == "vsix":

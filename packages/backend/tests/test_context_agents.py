@@ -3,12 +3,12 @@
 from pathlib import Path
 from types import SimpleNamespace
 
-from services.focus import Context, Node, context_agents as offered
+from duet.core.services.focus import Context, Node, context_agents as offered
 
 
 def context_agents(ctx: Context) -> list[str]:
     return [name for name, _ in offered(ctx)]
-from services.manifest import Manifest
+from duet.core.services.manifest import Manifest
 
 
 def node(name: str, parent: Node | None = None, *, meta: bool = False, agents: dict | None = None) -> Node:

@@ -8,6 +8,8 @@ on:
   push:
     paths:
       - 'packages/backend/**'
+      - 'src/duet/**'
+      - 'pyproject.toml'
       - 'tests/shared/**'
       - '.github/workflows/backend-test.yml'
 

@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from services.entities import EntitiesService
+from duet.core.services.entities import EntitiesService
 from tests.fixtures import EntityFactory
 
 
@@ -136,7 +136,7 @@ class TestWorkspacesEndpoint:
             reference_repos={"cookbook": "https://github.com/anthropics/cookbook.git"},
         )
 
-        from scanner import Scanner
+        from duet.core.scanner import Scanner
         Scanner(db, repos_path=builder.get_repos_path()).scan()
 
         response = await client.get("/workspaces")
@@ -173,7 +173,7 @@ class TestScanEndpoint:
 
     async def test_scan_returns_stats(self, client: AsyncClient, monkeypatch) -> None:
         monkeypatch.setattr(
-            "scanner.get_root_workspace_folders",
+            "duet.core.scanner.get_root_workspace_folders",
             lambda: []
         )
 
@@ -187,7 +187,7 @@ class TestScanEndpoint:
 
     async def test_scan_debounce(self, client: AsyncClient, monkeypatch) -> None:
         monkeypatch.setattr(
-            "scanner.get_root_workspace_folders",
+            "duet.core.scanner.get_root_workspace_folders",
             lambda: []
         )
 
@@ -256,9 +256,9 @@ class TestAbsolutePathIntegration:
     async def test_workspaces_absolute_path(
         self, client: AsyncClient, db, duet_data_builder, monkeypatch
     ) -> None:
-        from scanner import Scanner
+        from duet.core.scanner import Scanner
         from mcp_handler import init_services
-        from services.orientation import OrientationService
+        from duet.core.services.orientation import OrientationService
 
         builder = duet_data_builder
         builder.add_root_workspace("TestRoot")
@@ -316,8 +316,8 @@ class TestDeployInstructionsEndpoint:
     async def test_deploys_resolved_workspace(
         self, client: AsyncClient, db, duet_data_builder, monkeypatch
     ) -> None:
-        from scanner import Scanner
-        from services.orientation import OrientationService
+        from duet.core.scanner import Scanner
+        from duet.core.services.orientation import OrientationService
         from mcp_handler import init_services
         from tests.fixtures import ManifestBuilder
 
@@ -362,8 +362,8 @@ class TestTicketsEndpoint:
     def lab(self, db, duet_data_builder, monkeypatch) -> Path:
         import shutil
 
-        from scanner import Scanner
-        from services.orientation import OrientationService
+        from duet.core.scanner import Scanner
+        from duet.core.services.orientation import OrientationService
         from mcp_handler import init_services
 
         builder = duet_data_builder
@@ -441,7 +441,7 @@ class TestTicketsEndpoint:
     async def test_desk_creates_a_ticket_that_opens_in_the_desk(
         self, client: AsyncClient, lab: Path, db
     ) -> None:
-        from scanner import Scanner
+        from duet.core.scanner import Scanner
         from tests.fixtures import ManifestBuilder
 
         ManifestBuilder.workspace(lab / "DuetDev", "DuetDev", ticket_code="inherit")
@@ -459,7 +459,7 @@ class TestTicketsEndpoint:
             "### Tickets of DuetLab (DUE), inherited by DuetDev")
 
     async def test_workspace_arrays_and_errors(self, client: AsyncClient, lab: Path, db):
-        from scanner import Scanner
+        from duet.core.scanner import Scanner
         from tests.fixtures import ManifestBuilder
 
         ManifestBuilder.workspace(lab / "Desk", "Desk, East", ticket_code="inherit")

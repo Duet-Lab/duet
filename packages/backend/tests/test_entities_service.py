@@ -15,9 +15,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from db import DatabaseManager
-from scanner import Scanner
-from services.entities import EntitiesService
+from duet.core.db import DatabaseManager
+from duet.core.scanner import Scanner
+from duet.core.services.entities import EntitiesService
 
 from tests.fixtures import DuetDataBuilder, ManifestBuilder
 

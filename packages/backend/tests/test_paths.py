@@ -11,7 +11,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from paths import is_path_inside
+from duet.core.paths import is_path_inside
 
 
 class TestIsPathInsidePosix:

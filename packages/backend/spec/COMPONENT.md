@@ -6,11 +6,9 @@ Python HTTP backend serving REST API and MCP endpoint for Duet.
 
 ## Purpose
 
-Backend is the system's strict reader and DB owner. It does not write `context.json`, does not migrate schemas, does not own its own lifecycle: the `duet backend` command does (`src/duet/backend.py`, see PRODUCT.md, *Backend Lifecycle & Version*). It reads config + project declarations (`context.json` and the frontmatter of the `INDEX.md` beside it) → builds `entities.db` → exposes a typed surface over REST and MCP for AI agents and the Extension.
+Backend adapts [Duet operations](../../../spec/PRODUCT.md#command-line) to HTTP and MCP. It owns the server process, transports, request limits, automatic scans, and file watching. The package in `src/duet/core/` owns the project registry and all operations on projects, tickets, instructions, and workspace files. The adapters import it directly. Neither accepts command lines or paths to CLI input files.
 
-Two things Backend is the only authority for:
-1. **The entity database.** SQLite at `DuetData/data/entities.db`, native sqlite3.
-2. **Orientation.** Resolves the folders of a window → its project (or its repo) and its ticket → the text answer an agent starts a session with; the same rule, applied to the first folder, picks the project for deploying instructions.
+The `duet backend` commands own the server lifecycle. A deployment includes a matching copy of the package in `DuetData/backend/duet/`. Running `python server.py` from a checkout uses that checkout's `src/`.
 
 ## Architecture
 
@@ -20,29 +18,32 @@ Two things Backend is the only authority for:
 server.py (entry point, lifecycle)
     │
     ├── mcp_handler.py       MCP tools, service getters
-    ├── services/
-    │   ├── orientation.py   OrientationService — window folders → project and ticket, orientation answer, agent & project deployment
-    │   ├── entities.py      EntitiesService — /projects (/workspaces), /scan
-    │   ├── agent_build.py   bundle & agent discovery (`<Project>/instructions/<bundle>/`), catalog generation, local staging for project folders, in-place modules for BB
-    │   ├── agent_templates.py Mustache static partial graph (`parts/LEVEL-name.md`, `..` normalization, unescaped Markdown rendering)
-    │   ├── deploy_instructions.py  deploy `GeneralPurpose` into project folders and the chosen agent into BB environments (replacement or additive `keep_coding_instructions`), their modules, standalone `skills` and `mcp_servers`
-    │   ├── at_paths.py      alpha-path grammar: form, repo/project heads, containment
-    │   ├── resolve_paths.py agent-facing alpha-path resolver (DuetData / UserData / repos / projects / tickets) behind `resolve_paths`
-    │   ├── tickets/         ticket operations behind `tickets`, `new_ticket`, `move_ticket`, `edit_ticket`, `add_worktree`;
-    │   │                    `branches.py` ticket branches, `branch_info.py` branch fields and answers, `git.py` the only git runner
-    │   ├── tabs/            Workspace Tabs of the BB shell (`DuetData/workspaces/bb`): `store.py` files and the bar, `service.py` what a tab shows,
-    │   │                    `pages.py` the open pages and the last one, `locks.py` one deploy at a time in one place
-    │   ├── navigator.py     the BB shell's navigator: a project's board, assigning a ticket code, opening a ticket
-    │   └── manifest.py      strict reader of a project: context.json v4 + INDEX.md frontmatter
-    ├── scanner.py           hierarchy scan, strict reader
     ├── watcher.py           declaration watcher (context.json, INDEX.md frontmatter), auto-rescan
-    ├── description.py       INDEX.md frontmatter, project descriptions, legacy Markdown utility
-    ├── db.py                SQLite operations
-    ├── config.py            read-only configuration
-    ├── pointer.py           pointer file reader
-    ├── aliases.py           @alias resolver
-    ├── fileio.py            atomic_write(), replace_file(); replace, unlink and rmtree that get past the Windows read-only attribute
-    └── normalization.py     NFC paths
+    └── duet.core/           src/duet/core in the checkout
+        ├── shell.py         local request fields and calls shared with the CLI
+        ├── turns.py         plan and report formatting
+        ├── services/
+        │   ├── orientation.py   OrientationService — window folders → project and ticket, orientation answer, agent & project deployment
+        │   ├── entities.py      EntitiesService — /projects (/workspaces), /scan
+        │   ├── agent_build.py   bundle & agent discovery (`<Project>/instructions/<bundle>/`), catalog generation, local staging for project folders, in-place modules for BB
+        │   ├── agent_templates.py Mustache static partial graph (`parts/LEVEL-name.md`, `..` normalization, unescaped Markdown rendering)
+        │   ├── deploy_instructions.py  deploy `GeneralPurpose` into project folders and the chosen agent into BB environments (replacement or additive `keep_coding_instructions`), their modules, standalone `skills` and `mcp_servers`
+        │   ├── at_paths.py      alpha-path grammar: form, repo/project heads, containment
+        │   ├── resolve_paths.py agent-facing alpha-path resolver (DuetData / UserData / repos / projects / tickets) behind `resolve_paths`
+        │   ├── tickets/         ticket operations behind `tickets`, `new_ticket`, `move_ticket`, `edit_ticket`, `add_worktree`;
+        │   │                    `branches.py` ticket branches, `branch_info.py` branch fields and answers, `git.py` the only git runner
+        │   ├── tabs/            Workspace Tabs of the BB shell (`DuetData/workspaces/bb`): `store.py` files and the bar, `service.py` what a tab shows,
+        │   │                    `pages.py` the open pages and the last one, `locks.py` one deploy at a time in one place
+        │   ├── navigator.py     the BB shell's navigator: a project's board, assigning a ticket code, opening a ticket
+        │   └── manifest.py      strict reader of a project: context.json v4 + INDEX.md frontmatter
+        ├── scanner.py           hierarchy scan, strict reader
+        ├── description.py       INDEX.md frontmatter, project descriptions, legacy Markdown utility
+        ├── db.py                SQLite operations
+        ├── config.py            read-only configuration
+        ├── pointer.py           pointer file reader
+        ├── aliases.py           @alias resolver
+        ├── fileio.py            atomic_write(), replace_file(); replace, unlink and rmtree that get past the Windows read-only attribute
+        └── normalization.py     NFC paths
 
 mcp_stdio_bridge.py          separate process: stdio ⇄ /mcp for Claude Desktop (stdlib only)
 claude_wrapper.py            separate process: in front of every `claude` launch of the Claude Code VS Code extension (stdlib only)
@@ -457,8 +458,11 @@ Project rules are read from INDEX after `orientation`, not generated into client
 - Strict reader: never writes manifests; a project is a folder with `context.json` v4 whose `INDEX.md` frontmatter gives `name`. `name`, `icon` and `ticket-code` are read only from that frontmatter, never from `context.json`; `ticket-code` is three uppercase Latin letters, `inherit`, or absent, and is stored in the `ticket_code` column as written. Folders without `context.json` are traversed silently. The ticket shelves `work/`, `backlog/` and `archive/` directly inside a folder with `context.json` are not traversed at all, whatever its `ticket-code`: ticket folders are never projects, and assigning a code must not hide one. Inside a plain folder they are traversed as any other; `version != 4` produces `unrecognized_manifest_version`; a folder with `context.json` whose `INDEX.md` is missing, has no frontmatter or no `name` produces `missing_workspace_name` and is not registered (its subfolders are still scanned). `folder-type: project` is not checked.
 - Stores results in `DuetData/data/entities.db` (native sqlite3). The walk builds the registry in an in-memory staging database and, once it completes, swaps it in with `DatabaseManager.replace_all`: one transaction under the connection's lock, with fresh ids from the table's sequence and remapped `parent_id` links. A single read therefore sees the previous registry or the new one, never a half-built one, and a walk that fails leaves the previous registry in place. Every row gets a new id on each swap, so an operation that reads several times — a project, then its chain of parents by id — must not straddle a swap: the public `OrientationService` operations (`get_orientation`, `resolve_paths`, `ticket_action`, `deploy_instructions`) run inside `DatabaseManager.snapshot()`, which pins that thread's reads to a private copy of the registry (SQLite online backup, taken under the lock) and holds no lock while the operation reads files.
 - Deterministic order: `readdir` results sorted by name for reproducible scans.
+- A configured root must be a readable project, not just an existing directory. Listing failures, unreadable declarations, a listed declaration that disappears before reading, or a disconnected root invalidate the walk. Keep checking other folders to report failures together, then refuse before `replace_all`. An empty initial installation can scan an empty list; an empty list cannot erase an existing registry. Diagnostics for malformed but readable nested declarations and collisions still apply. The CLI checks access before dispatch, but this rule is enforced by the scanner even on startup, a watcher event, or a forced scan.
 
 **`/scan` behavior:**
+
+An incomplete walk returns HTTP 503 (`UNAVAILABLE`), not a successful scan of a subset. It neither publishes the caches nor advances the watcher's frontmatter snapshot. A subsequent GET can return the previous rows with live manifest errors but must not cache such a degraded list.
 - **One scan at a time.** Every scan — `POST /scan`, the MCP tool `scan`, the manifest watcher, the initial scan at startup — goes through `EntitiesService.run_scan`, which holds a lock for the whole scan and its cache write. Before DUE067 the initial scan and a `POST /scan` arriving during it ran together on one table, each found the other's rows, and `scan.json` filled with false `name_collision` errors. A call made while a scan runs waits for it, then: if a scan that started after the call has completed, it returns that scan's result, because that scan saw everything the call asked for; otherwise the debounce below applies; otherwise it scans.
 - **Debounce:** if last scan completed < 5 seconds ago, returns `{ status: "skipped", reason: "recent_scan", entities_count: 0, errors: [] }`. `run_scan(force=True)`, for a caller that has just changed a declaration, always scans once its turn comes. All scan responses conform to `ScanResult` shape (via `make_scan_result()` factory).
 - **Off the event loop.** HTTP, the watcher and startup run the scan through `asyncio.to_thread`, and the MCP tool `scan` through `anyio.to_thread`, so `/health` and other requests are answered while a scan walks cloud drives (typically 1–5 seconds) or waits for the running one.
@@ -500,7 +504,7 @@ Backend writes operation results to `DuetData/data/` as JSON files (atomic). Hos
 | `DuetData/data/scan.json` | every completed scan (`EntitiesService.run_scan`) | Host wizard |
 | `DuetData/data/workspaces.json` (`{ workspaces: [WorkspaceEntity] }`) | `GET /workspaces` / every completed scan | Host wizard |
 
-**Atomic write:** these files are written via `.new` → rename → `.old` → delete. File watcher never sees half-written file. Implementation: `fileio.py:atomic_write()`.
+Both project lists (`projects.json` and `workspaces.json`) are refreshed together by a completed scan or a GET that can acquire `project-scan.lock` immediately. When the lock is busy the GET reads without publishing. The CLI list never publishes. Each cache file is replaced in one step from a temporary file in the same directory (`fileio.atomic_write`).
 
 ### Description Extraction
 
@@ -567,7 +571,7 @@ config.py  → DuetConfig/settings.json + {machine}.json
 5. Exit
 ```
 
-**Single-instance contract.** One server per DuetData, for as long as it runs: at start, after the config is validated and before uvicorn, the server takes an operating-system lock on `DuetData/.locks/server.lock` (`instance.py`: `flock` on macOS and Linux; on Windows `msvcrt.locking` on one byte at 1 MiB, so the record before it stays readable) and writes `{"pid", "port"}` there. A second server of the same DuetData — on another port after the config changed — fails to take it, logs which process holds it, and exits 1. The lock goes with the process however it ends; there is no stale-lock cleanup. The `duet backend` command reads the record when the configured port is closed: a holder on that port is the server starting or stopping, one on another port is reported instead of starting a second. Besides, every changing command holds `DuetData/.locks/backend.lock`, a server counts as ours only when `/duet-data-path` names this DuetData, and port binding refuses a second `uvicorn` on the same port (`EADDRINUSE`). The server's pid comes in `/health`.
+**Single-instance contract.** One server per DuetData, for as long as it runs: at start, after the config is validated and before uvicorn, the server takes an operating-system lock on `DuetData/.locks/server.lock` (`instance.py`: `flock` on macOS and Linux; on Windows `msvcrt.locking` on one byte at 1 MiB, so the record before it stays readable) and writes `{"pid": ..., "port": ..., "lock_protocol": 1}` there. A second server of the same DuetData — on another port after the config changed — fails to take it, logs which process holds it, and exits 1. The lock goes with the process however it ends; there is no stale-lock cleanup. The `duet backend` command reads the record when the configured port is closed: a holder on that port is the server starting or stopping, one on another port is reported instead of starting a second. Besides, every changing command holds `DuetData/.locks/backend.lock`, a server counts as ours only when `/duet-data-path` names this DuetData, and port binding refuses a second `uvicorn` on the same port (`EADDRINUSE`). The server's pid comes in `/health`.
 
 ### Dependency Injection
 
@@ -597,22 +601,16 @@ DuetData/backend.log  ← RotatingFileHandler
 
 ### Python Environment
 
-**One venv for monorepo:** at repo root (`.venv/`), shared by all Python packages.
-
-```bash
-.venv/bin/python    # interpreter
-.venv/bin/pytest    # test runner
-```
-
-**Contract:** always use `.venv/bin/python`, never system Python.
+Use a separate environment for this component. Install `packages/backend/requirements-dev.txt` there. The root `uv` environment only needs the CLI dependencies and pytest. For `npm run verify`, put the backend environment's Python and Node.js from `.nvmrc` on PATH.
 
 ### Testing
 
-```bash
-cd packages/backend && ../../.venv/bin/pytest
+```sh
+cd packages/backend
+python -m pytest
 ```
 
-**Three systems.** `.github/workflows/backend-test.yml` runs the suite on macOS, Windows and Linux on every push that touches `packages/backend/`. Tests hold on all three:
+**Three systems.** `.github/workflows/backend-test.yml` runs the suite on macOS, Windows and Linux on every push that touches the adapter or the shared package. Tests hold on all three:
 
 - Text is read and written with `encoding="utf-8"`. `python -X warn_default_encoding -m pytest -W error::EncodingWarning` finds a call that leaves it to the system.
 - Paths are built and compared as `Path`, not as strings with `/`. A tool answers with the paths of its system; `test_ticket_cases.with_root_placeholder` turns them into the `{root}/a/b` form of `expected.md`.
@@ -652,6 +650,8 @@ DUET_POINTER_FILE=/tmp/test-pointer python server.py      # test override
 Backend has no standalone build — bundled into Host's `extraResources` (see [`host/spec/COMPONENT.md` → Engineering](../../host/spec/COMPONENT.md)).
 
 ### File Map
+
+Paths for shared operations below are relative to `src/duet/core/`; server scripts are in `packages/backend/`.
 
 | Concept | File |
 |---------|------|

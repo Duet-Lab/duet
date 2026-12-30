@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from services.manifest import (
+from duet.core.services.manifest import (
     MANIFEST_FILENAME,
     TARGET_VERSION,
     Manifest,

@@ -12,10 +12,10 @@ import pytest
 from httpx import AsyncClient
 
 from mcp_handler import init_services, mcp
-from scanner import Scanner
-from services import orientation
-from services.entities import EntitiesService
-from services.orientation import OrientationService
+from duet.core.scanner import Scanner
+from duet.core.services import orientation
+from duet.core.services.entities import EntitiesService
+from duet.core.services.orientation import OrientationService
 from tests.fixtures import ManifestBuilder
 
 
@@ -380,7 +380,7 @@ class TestTabs:
         assert "**Errors:**" in text and "ABCX02" in text
 
     async def test_unreadable_shelves_stop_only_the_tabs(self, agent, client, monkeypatch):
-        from services.tickets.model import TicketStorageError
+        from duet.core.services.tickets.model import TicketStorageError
         _, base_folder, workspaces_bb, prompt = agent
 
         def unavailable(self, number):
@@ -847,7 +847,7 @@ async def test_bundle_deploy_compiles_every_module_even_one_nobody_uses(lab, cli
 @pytest.mark.asyncio
 async def test_bundle_deploy_leaves_a_folder_without_general_purpose_to_its_next_deploy(lab, client):
     """Skills left by an earlier deploy don't make a folder one to refresh: only GeneralPurpose running there does."""
-    from fileio import rmtree_read_only, unlink_read_only
+    from duet.core.fileio import rmtree_read_only, unlink_read_only
 
     service = lab["service"]
     init_services(service, EntitiesService(service.db), time.time())

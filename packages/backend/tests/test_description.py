@@ -7,7 +7,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from description import extract_description
+from duet.core.description import extract_description
 
 
 class TestExtractDescription:

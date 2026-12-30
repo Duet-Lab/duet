@@ -20,11 +20,11 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-import config
-from db import DatabaseManager
-from normalization import normalize_path
-from scanner import Scanner
-from services.orientation import OrientationService
+from duet.core import config
+from duet.core.db import DatabaseManager
+from duet.core.normalization import normalize_path
+from duet.core.scanner import Scanner
+from duet.core.services.orientation import OrientationService
 
 from tests.fixtures import DuetDataBuilder, ManifestBuilder
 

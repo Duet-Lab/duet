@@ -38,7 +38,17 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Mount, Route
 
 import instance
-from config import (
+
+# A deployment includes the matching package next to this file. When
+# running server.py from a checkout, use that checkout, not a global install.
+_here = Path(__file__).resolve().parent
+if _here.parent.name == "packages" and not (_here / "duet").is_dir():
+    sys.path.insert(0, str(_here.parents[1] / "src"))
+
+
+from duet import locks
+from duet.core.access import AccessError
+from duet.core.config import (
     ConfigError,
     get_db_path,
     get_duet_data_path,
@@ -48,10 +58,10 @@ from config import (
     get_version,
     running_version,
 )
-from services import navigator
-from services.agent_templates import AgentDeployError
-from services.navigator import UnknownProject
-from db import DatabaseManager
+from duet.core.shell import Shell, check_fields
+from duet.core.services.agent_templates import AgentDeployError
+from duet.core.services.navigator import UnknownProject
+from duet.core.db import DatabaseManager
 from watcher import ManifestWatcher
 from mcp_handler import (
     get_duet_data_path_str,
@@ -62,11 +72,11 @@ from mcp_handler import (
     mcp,
     set_scan_runner,
 )
-from services.entities import EntitiesService
-from services.tickets import ACTIONS as TICKET_ACTIONS, TicketError
-from services.tabs.store import TabError
-from services.tickets.model import TicketStorageError, parse_number
-from services.orientation import OrientationService
+from duet.core.services.entities import EntitiesService
+from duet.core.services.tickets import ACTIONS as TICKET_ACTIONS, TicketError
+from duet.core.services.tabs.store import TabError
+from duet.core.services.tickets.model import TicketStorageError, parse_number
+from duet.core.services.orientation import OrientationService
 
 
 # Logger
@@ -197,7 +207,7 @@ async def agents_handler(request: Request) -> JSONResponse:
             )
     try:
         agents = await anyio.to_thread.run_sync(get_orientation_service().list_agents, ticket, project)
-    except TicketStorageError as error:
+    except (TicketStorageError, locks.Busy) as error:
         return JSONResponse({"error": str(error), "code": "UNAVAILABLE"}, status_code=503)
     except UnknownProject as error:
         return JSONResponse({"error": str(error), "code": "NOT_FOUND"}, status_code=404)
@@ -217,8 +227,17 @@ async def run_scan_with_cache() -> dict:
     itself serializes with every other scan and writes the JSON cache
     (`EntitiesService.run_scan`). Returns scan result dict with duration_ms.
     """
-    result = await asyncio.to_thread(get_entities_service().run_scan)
+    try:
+        result = await asyncio.to_thread(get_entities_service().run_scan)
+    except (locks.Busy, AccessError, ConfigError):
+        # A blocked scan must not leave the server without a watcher.
+        _align_watcher()
+        raise
+    _align_watcher()
+    return result
 
+
+def _align_watcher() -> None:
     # Restart watcher if root workspace folders changed (loop-only API —
     # must not run inside the worker thread)
     # The one place that starts the watcher and keeps it on the current roots:
@@ -231,12 +250,13 @@ async def run_scan_with_cache() -> dict:
         except Exception as e:
             logger.warning(f"Failed to update watcher: {e}")
 
-    return result
-
 
 async def scan_handler(request: Request) -> JSONResponse:
     """POST /scan - Rescan hierarchy."""
-    return JSONResponse(await run_scan_with_cache())
+    try:
+        return JSONResponse(await run_scan_with_cache())
+    except (locks.Busy, AccessError, ConfigError) as error:
+        return JSONResponse({"error": str(error), "code": "UNAVAILABLE"}, status_code=503)
 
 
 async def deploy_instructions_handler(request: Request) -> JSONResponse:
@@ -361,8 +381,7 @@ def _not_local(request: Request) -> str | None:
     return None
 
 
-def _local_json(work: Callable[..., dict], required: tuple[str, ...] = (), optional: tuple[str, ...] = (),
-                threads: int | None = None):
+def _local_json(work: Callable[..., dict], threads: int | None = None):
     """A handler that takes JSON from this machine and passes its fields to `work`, in a worker thread.
 
     `threads` gives the route worker threads of its own. The shared ones can all
@@ -391,99 +410,43 @@ def _local_json(work: Callable[..., dict], required: tuple[str, ...] = (), optio
                 body = None
             if not isinstance(body, dict):
                 return refuse(400, "BAD_REQUEST", "Body must be a JSON object")
-            missing = [name for name in required if name not in body]
-            unknown = [name for name in body if name not in (*required, *optional)]
-            if missing or unknown:
-                return refuse(400, "BAD_REQUEST", f"missing {missing[0]!r}" if missing else f"unknown {unknown[0]!r}")
+            try:
+                check_fields(work.__name__, body)
+            except ValueError as error:
+                return refuse(400, "BAD_REQUEST", error)
         try:
-            answer = await anyio.to_thread.run_sync(functools.partial(work, **body), limiter=limiter)
+            shell = Shell(get_orientation_service(), get_entities_service(), get_tabs_service())
+            answer = await anyio.to_thread.run_sync(functools.partial(work, shell, **body), limiter=limiter)
             # ASCII with escapes: half of a surrogate pair in one hand-edited file must not
             # break the answer about all the others.
             return Response(json.dumps(answer), media_type="application/json")
-        except TicketStorageError as error:
+        except (TicketStorageError, locks.Busy) as error:
             return refuse(503, "UNAVAILABLE", error)
         except (TabError, TicketError) as error:
             return refuse(409, "REFUSED", error)
     return handler
 
 
-def _text(value: object) -> str:
-    if not isinstance(value, str):
-        raise TabError("expected text")
-    return value
-
-
 def _tab_routes() -> list[Route]:
-    """Routes for the shell's plugin. They are not MCP tools: agents work with tickets, not tabs."""
-    def list_tabs() -> dict:
-        return get_tabs_service().tabs()
-
-    def new_intent() -> dict:
-        return get_tabs_service().new_intent()
-
-    def create(ticket, sectionId, instead=None) -> dict:
-        return get_tabs_service().create(ticket, sectionId, instead)
-
-    def place(**fields) -> dict:
-        return get_tabs_service().place(**fields)
-
-    def save_page(ticket, page) -> dict:
-        return get_tabs_service().save_page(ticket, page)
-
-    def open_page(ticket, page) -> dict:
-        return get_tabs_service().open_page(ticket, page)
-
-    def close_page(ticket, page) -> dict:
-        return get_tabs_service().close_page(ticket, page)
-
-    def update_page(ticket, page) -> dict:
-        return get_tabs_service().update_page(ticket, page)
-
-    def search_results(ticket, search, text) -> dict:
-        return get_tabs_service().save_search_results(ticket, search, text)
-
-    def folders(ticket) -> dict:
-        return get_orientation_service().focus_folders(_text(ticket))
-
-    def resolve(addresses) -> dict:
-        if not isinstance(addresses, list) or not all(isinstance(item, str) for item in addresses):
-            raise TabError("`addresses` must be a list of alpha paths")
-        return {"paths": get_orientation_service().locate_paths(addresses)}
-
-    def board(project=None, workspace=None) -> dict:
-        if (project is None) == (workspace is None):
-            raise TabError("pass `project` (or `workspace`)")
-        chosen = _text(project if project is not None else workspace)
-        return navigator.board(get_orientation_service().ticket_env(), chosen)
-
-    def assign_code(project=None, workspace=None, own="", inherit="") -> dict:
-        if (project is None) == (workspace is None):
-            raise TabError("pass `project` (or `workspace`)")
-        chosen = _text(project if project is not None else workspace)
-        return navigator.assign_code(get_orientation_service().ticket_env, get_entities_service(),
-                                     chosen, _text(own), _text(inherit))
-
-    def open_ticket(**fields) -> dict:
-        return get_tabs_service().open_ticket(**fields)
-
+    """Keep shell endpoints local, with independent capacity for slow drives."""
     return [
-        Route("/navigator/board", _local_json(board, (), ("project", "workspace")), methods=["POST"]),
-        Route("/navigator/assign-code", _local_json(assign_code, (), ("project", "workspace", "own", "inherit")),
+        Route("/navigator/board", _local_json(Shell.board), methods=["POST"]),
+        Route("/navigator/assign-code", _local_json(Shell.assign_code),
               methods=["POST"]),
-        Route("/navigator/open", _local_json(open_ticket, (), ("existing", "project", "workspace", "new", "home", "instead")),
+        Route("/navigator/open", _local_json(Shell.open_ticket),
               methods=["POST"]),
-        Route("/tabs", _local_json(list_tabs, threads=4), methods=["GET"]),
-        Route("/tabs/new-intent", _local_json(new_intent, threads=4), methods=["POST"]),
-        Route("/tabs/create", _local_json(create, ("ticket", "sectionId"), ("instead",)), methods=["POST"]),
-        Route("/tabs/place", _local_json(place, ("tab", "to"), ("before",), threads=4), methods=["POST"]),
-        Route("/tabs/save-page", _local_json(save_page, ("ticket", "page"), threads=4), methods=["POST"]),
+        Route("/tabs", _local_json(Shell.list_tabs, threads=4), methods=["GET"]),
+        Route("/tabs/new-intent", _local_json(Shell.new_intent, threads=4), methods=["POST"]),
+        Route("/tabs/create", _local_json(Shell.create), methods=["POST"]),
+        Route("/tabs/place", _local_json(Shell.place, threads=4), methods=["POST"]),
+        Route("/tabs/save-page", _local_json(Shell.save_page, threads=4), methods=["POST"]),
         # These read and write on drives that may stall, so they share no threads with the routes above.
-        Route("/tabs/open-page", _local_json(open_page, ("ticket", "page"), threads=2), methods=["POST"]),
-        Route("/tabs/close-page", _local_json(close_page, ("ticket", "page"), threads=2), methods=["POST"]),
-        Route("/tabs/update-page", _local_json(update_page, ("ticket", "page"), threads=2), methods=["POST"]),
-        Route("/tabs/search-results", _local_json(search_results, ("ticket", "search", "text"), threads=2), methods=["POST"]),
-        Route("/focus/folders", _local_json(folders, ("ticket",), threads=2), methods=["POST"]),
-        Route("/paths/resolve", _local_json(resolve, ("addresses",), threads=4), methods=["POST"]),
+        Route("/tabs/open-page", _local_json(Shell.open_page, threads=2), methods=["POST"]),
+        Route("/tabs/close-page", _local_json(Shell.close_page, threads=2), methods=["POST"]),
+        Route("/tabs/update-page", _local_json(Shell.update_page, threads=2), methods=["POST"]),
+        Route("/tabs/search-results", _local_json(Shell.search_results, threads=2), methods=["POST"]),
+        Route("/focus/folders", _local_json(Shell.folders, threads=2), methods=["POST"]),
+        Route("/paths/resolve", _local_json(Shell.resolve, threads=4), methods=["POST"]),
     ]
 
 
@@ -693,7 +656,7 @@ def main() -> None:
 
     # Validate configuration before starting (fail fast)
     try:
-        from config import get_duet_data_path, ConfigError
+        from duet.core.config import get_duet_data_path, ConfigError
 
         duet_data = get_duet_data_path()
         get_version()
@@ -711,7 +674,8 @@ def main() -> None:
 
     # One backend per DuetData: a second one, on another port, stops here.
     try:
-        instance.hold(duet_data, port)
+        instance.hold(duet_data, port, file_locks=True)
+        locks.configure(duet_data)
     except instance.AlreadyRunning as e:
         logger.error(f"Not starting: {e}")
         print(f"Not starting: {e}", file=sys.stderr)

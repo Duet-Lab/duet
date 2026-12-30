@@ -13,15 +13,15 @@ import unicodedata
 
 import pytest
 
-from services.agent_build import collect_agent_dependencies, find_agent
-from services.agent_templates import AgentDeployError, AgentInstallError
-from services.deploy_instructions import (
+from duet.core.services.agent_build import collect_agent_dependencies, find_agent
+from duet.core.services.agent_templates import AgentDeployError, AgentInstallError
+from duet.core.services.deploy_instructions import (
     CLAUDE_DISALLOWED_TOOL,
     GENERATED_BANNER,
     _install_project,
     deploy_instructions,
 )
-from services.manifest import read_manifest
+from duet.core.services.manifest import read_manifest
 
 
 def put(file, content):

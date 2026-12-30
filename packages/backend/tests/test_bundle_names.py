@@ -2,10 +2,10 @@
 
 import pytest
 
-from scanner import Scanner
-from services.agent_templates import AgentDeployError
-from services.bundle_names import installed_bundles
-from services.orientation import OrientationService
+from duet.core.scanner import Scanner
+from duet.core.services.agent_templates import AgentDeployError
+from duet.core.services.bundle_names import installed_bundles
+from duet.core.services.orientation import OrientationService
 from tests.fixtures import ManifestBuilder
 from tests.test_agent_deploy import put
 
