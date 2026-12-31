@@ -70,6 +70,7 @@ except ModuleNotFoundError:  # Python 3.10 (Host supports 3.10+): same parser, p
     import tomli as tomllib
 
 from duet.core.fileio import replace_over_read_only, rmtree_read_only, unlink_read_only
+from duet.resources import read_guide
 
 from .agent_build import (
     AgentBuild,
@@ -168,6 +169,18 @@ class _SymlinkGuard:
 PROJECT_FOLDER_AGENT = "GeneralPurpose"
 
 
+def project_section(project_name: str) -> str:
+    """The Duet Intro and Current Workspace tail appended to `GeneralPurpose` in a project folder."""
+    intro = read_guide("intro")
+    return (
+        f"# Duet Intro\n\n{intro}\n\n"
+        f"# Current Workspace\n\n"
+        f"You are working in project `@{project_name}`.\n"
+        f"At session start and after compaction, run `duet orient` passing all workspace directories "
+        f"of your window in order (plus any ticket number the person named), and follow its startup reading.\n"
+    )
+
+
 def deploy_instructions(
     project_folder: Path,
     manifest: Manifest,
@@ -199,7 +212,9 @@ def deploy_instructions(
             f"{PROJECT_FOLDER_AGENT} is installed into project folders over the client's own coding "
             "instructions and needs keep_coding_instructions: true",
         )
-    return _install_project(project_folder, manifest, repos_path, project_folders, spec)
+    return _install_project(
+        project_folder, manifest, repos_path, project_folders, spec, section=project_section(manifest.name)
+    )
 
 
 def _install_project(
@@ -208,11 +223,13 @@ def _install_project(
     repos_path: Path | None,
     project_folders: dict[str, str],
     spec: AgentSpec | None,
+    *,
+    section: str | None = None,
 ) -> dict:
     """Install `spec` (or withdraw any agent, for None) with the manifest's `skills` and `mcp_servers`.
 
-    The manifest's `modules` are not installed here: they belong to the agents
-    of the project's ticket workspaces.
+    Modules are resolved in place via `duet module`; any legacy `.duet/modules/`
+    copies in the project folder are withdrawn.
     """
     warnings: list[str] = []
     errors: list[str] = []
@@ -220,16 +237,17 @@ def _install_project(
     deployed: dict = {}
 
     if spec is not None:
-        with tempfile.TemporaryDirectory(prefix="duet-project-agent-") as tmp:
-            build = build_agent_bundle(spec, repos_path, project_folders, Path(tmp))
-            prompt = _prompt_from_agent_build(build, None)
-            deployed.update(_deploy_skills(
-                project_folder, manifest.skills, repos_path, project_folders, warnings, guard
-            ))
-            deployed.update(_install_modules(project_folder, build.modules, guard))
-            deployed.update(_install_prompt(
-                project_folder, prompt, warnings, guard, project_name=manifest.name
-            ))
+        build = build_agent_bundle(spec, repos_path, project_folders)
+        prompt = _prompt_from_agent_build(build, section)
+        deployed.update(_deploy_skills(
+            project_folder, manifest.skills, repos_path, project_folders, warnings, guard
+        ))
+        withdraw = _withdraw_modules(project_folder, guard)
+        deployed["modules_deployed"] = list(build.module_sources)
+        deployed["modules_pruned"] = withdraw["modules_pruned"]
+        deployed.update(_install_prompt(
+            project_folder, prompt, warnings, guard, project_name=manifest.name
+        ))
     else:
         deployed.update(_deploy_skills(
             project_folder, manifest.skills, repos_path, project_folders, warnings, guard
@@ -425,45 +443,64 @@ def _deploy_skills(
     return _install_skills(workspace_folder, to_deploy, guard)
 
 
-def _write_module_index(target: Path, build: AgentBuild, guard: _SymlinkGuard) -> dict:
-    """Bind each `bundle:module` of the environment's catalog to its source alpha path.
+def _prune_empty_duet_dir(target_folder: Path) -> None:
+    duet_dir = target_folder / DUET_DIR
+    if duet_dir.is_dir() and not duet_dir.is_symlink():
+        try:
+            next(duet_dir.iterdir())
+        except StopIteration:
+            try:
+                duet_dir.rmdir()
+            except OSError:
+                pass
 
-    The index holds only the current environment's dependency closure. Old
-    module copies belong to prompts already in running sessions and stay.
-    """
+
+def _write_module_index(target: Path, build: AgentBuild, guard: _SymlinkGuard) -> dict:
+    """Remove any legacy `.duet/modules.json` index; modules now resolve live via `duet module`."""
     index = target / DUET_DIR / "modules.json"
     guard.blocked(index)  # the isolated environment guard raises on any link
-    # The previous generated index is for reporting only. A truncated or
-    # invalid file has no user state to recover and must not block repair.
     previous: set[str] = set()
-    try:
-        data = json.loads(index.read_text(encoding="utf-8"))
-        if isinstance(data, dict) and isinstance(data.get("modules"), dict):
-            previous.update(data["modules"])
-    except (FileNotFoundError, ValueError):
-        pass
-    payload = json.dumps({"modules": build.module_sources}, ensure_ascii=False, sort_keys=True, indent=2)
-    index.parent.mkdir(parents=True, exist_ok=True)
-    _write_if_changed(index, (payload + "\n").encode("utf-8"), mode=0o444)
+    if index.is_file():
+        try:
+            data = json.loads(index.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("modules"), dict):
+                previous.update(data["modules"])
+        except (OSError, ValueError):
+            pass
+        unlink_read_only(index)
+    _prune_empty_duet_dir(target)
     return {
         "modules_deployed": list(build.module_sources),
         "modules_pruned": sorted(previous - build.module_sources.keys()),
     }
 
 
-def _install_modules(target_folder: Path, modules, guard: _SymlinkGuard) -> dict:
-    deployed, pruned = _deploy_and_prune_skills(
-        target_folder / DUET_DIR / MODULES_SUBDIR, modules, guard, staged=True
-    )
-    return {"modules_deployed": deployed, "modules_pruned": pruned}
-
-
 def _withdraw_modules(target_folder: Path, guard: _SymlinkGuard) -> dict:
+    """Remove Duet-generated `.duet/modules/<name>` copies while preserving `.pruned/` backups and user files."""
     modules_root = target_folder / DUET_DIR / MODULES_SUBDIR
     if not modules_root.exists() and not modules_root.is_symlink():
+        _prune_empty_duet_dir(target_folder)
         return {"modules_deployed": [], "modules_pruned": []}
-    deployed, pruned = _deploy_and_prune_skills(modules_root, [], guard, staged=True)
-    return {"modules_deployed": deployed, "modules_pruned": pruned}
+    if guard.blocked(modules_root) or not modules_root.is_dir():
+        return {"modules_deployed": [], "modules_pruned": []}
+    pruned: list[str] = []
+    for child in sorted(modules_root.iterdir()):
+        if _named_entry(child, PRUNED_DIR):
+            continue
+        if child.is_symlink():
+            guard.report(child)
+            continue
+        if not child.is_dir():
+            continue
+        marker_files = [child / "SKILL.md", child / "main.md"]
+        if not any(m.is_file() and not m.is_symlink() and _is_generated(m, strict=guard.strict) for m in marker_files):
+            continue
+        if not guard.rmtree(child):
+            continue
+        pruned.append(child.name)
+    _rmdir_if_empty(modules_root, guard)
+    _prune_empty_duet_dir(target_folder)
+    return {"modules_deployed": [], "modules_pruned": pruned}
 
 
 def _install_skills(workspace_folder, to_deploy, guard, *, staged=False):

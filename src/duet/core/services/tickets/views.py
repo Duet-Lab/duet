@@ -20,8 +20,10 @@ from duet.core.services.tickets.model import (
     group_numbers,
     inherited_line,
     load_owner,
+    load_owner_for_ticket,
     location_lines,
     owner_for_code,
+    owners_with_codes,
     parse_number,
     pluralize,
     record,
@@ -379,14 +381,15 @@ def _additional_lines(env: TicketEnv, owner: TicketOwner, ticket: Ticket) -> lis
 
 def find_for_orientation(env: TicketEnv, raw: str,
                          directory: ProjectDirectory | None = None) -> tuple[TicketOwner, Ticket]:
-    """The owner and the ticket a number names, for `orientation`."""
+    """The owner and the ticket a number names, reading only that ticket and its parent chain."""
     number = parse_number(raw)
     if directory is None:
-        owner = resolve_owner(env.workspaces, code=number[:3])
+        coded = owners_with_codes(env.workspaces)
     else:
         coded = [(ref, manifest.own_ticket_code) for ref in env.workspaces
                  if (manifest := directory.inspect(ref)[0]) and manifest.own_ticket_code]
-        owner = load_owner(owner_for_code(coded, number[:3]), number[:3])
+    owner_ref = owner_for_code(coded, number[:3])
+    owner = load_owner_for_ticket(owner_ref, number[:3], number)
     return owner, find_ticket(owner, number)
 
 

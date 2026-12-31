@@ -1,6 +1,5 @@
-"""A BB agent environment reads its modules in place, each catalog scoped to its agent."""
+"""A BB agent environment reads its modules in place via `duet module`, with no `.duet/modules.json`."""
 
-import json
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -13,10 +12,6 @@ from duet.core.services.deploy_instructions import deploy_agent_environment
 def put(file, data):
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text(data, encoding="utf-8")
-
-
-def index(target):
-    return json.loads((target / ".duet/modules.json").read_text(encoding="utf-8"))["modules"]
 
 
 def files(*roots):
@@ -54,33 +49,35 @@ def lab(tmp_path):
     return src, folders, deploy
 
 
-def test_modules_are_read_in_place_and_named_in_the_index(lab, tmp_path):
+def test_modules_are_read_in_place_and_old_index_is_withdrawn(lab, tmp_path):
     src, _, deploy = lab
     one, two = tmp_path / "first", tmp_path / "second"
+    put(one / ".duet/modules.json", '{"modules": {"old:stale": "@Team/instructions/core/modules/stale"}}')
     report = deploy("A", one, [READER])
-    assert index(one) == {"core:reader": READER, "core:paper": PAPER}
     assert sorted(report["deployed"]["modules_deployed"]) == ["core:paper", "core:reader"]
+    assert report["deployed"]["modules_pruned"] == ["old:stale"]
+    assert not (one / ".duet/modules.json").exists()
     assert not (one / ".duet/modules").exists()
-    timestamp = (one / ".duet/modules.json").stat().st_mtime_ns
+    assert not (one / ".duet").exists()
+
+    before = files(one)
     deploy("A", one, [READER])
-    assert (one / ".duet/modules.json").stat().st_mtime_ns == timestamp
+    assert files(one) == before
+
     deploy("B", two, [READER])
-    assert index(two) == index(one)
     for env, name in ((one, "A"), (two, "B")):
         for f in (env / ".codex/duet-instructions.md", env / f".claude/agents/{name}.md",
                   env / f".agents/agents/{name}/agent.md"):
             prompt = f.read_text(encoding="utf-8")
             assert prompt.count("!read") == 1
-            assert "load_module" not in prompt
-            assert ("run `bb duet load-module <bundle>:<module>` with its full name from the catalog. "
+            assert "load_module" not in prompt and "bb duet load-module" not in prompt
+            assert ("run `duet module load <bundle>:<module>` with its full name from the catalog. "
                     "It returns a file map.") in prompt
             assert "Read the paper." in prompt
             assert ".duet/modules/" not in prompt
     report = deploy("B", two)
-    assert index(two) == {}
-    assert report["deployed"]["modules_pruned"] == ["core:paper", "core:reader"]
+    assert report["deployed"]["modules_deployed"] == []
     assert "!read" not in (two / ".codex/duet-instructions.md").read_text(encoding="utf-8")
-    assert index(one)["core:reader"] == READER
 
 
 def test_nothing_is_copied_and_old_copies_stay(lab, tmp_path):
@@ -103,8 +100,8 @@ def test_nothing_is_copied_and_old_copies_stay(lab, tmp_path):
 def test_distinct_bundles_can_supply_the_same_local_name(lab, tmp_path):
     _, _, deploy = lab
     one = tmp_path / "target"
-    deploy("A", one, [OTHER, READER])
-    assert index(one) == {"core:reader": READER, "core:paper": PAPER, "other:reader": OTHER}
+    report = deploy("A", one, [OTHER, READER])
+    assert sorted(report["deployed"]["modules_deployed"]) == ["core:paper", "core:reader", "other:reader"]
     prompt = (one / ".codex/duet-instructions.md").read_text(encoding="utf-8")
     assert "`core:reader`" in prompt and "`other:reader`" in prompt
 
@@ -138,7 +135,7 @@ def test_duplicate_command_reports_both_dependency_paths_before_write(lab, tmp_p
     src, _, deploy = lab
     target = tmp_path / "target"
     deploy("A", target)
-    old = (target / ".duet/modules.json").read_bytes()
+    old = files(target)
     put(src / "instructions/other/modules/reader/main.md",
         '---\nread_when: charts\nrequires: ["@Team/instructions/other/modules/extra"]\n---\nCharts.\n')
     put(src / "instructions/other/modules/extra/main.md",
@@ -147,7 +144,7 @@ def test_duplicate_command_reports_both_dependency_paths_before_write(lab, tmp_p
         deploy("A", target, [OTHER])
     for ref in (READER, OTHER, "@Team/instructions/other/modules/extra"):
         assert ref in str(err.value)
-    assert (target / ".duet/modules.json").read_bytes() == old
+    assert files(target) == old
 
 
 def test_duplicate_bundle_in_one_catalog_names_both_projects(lab, tmp_path):
@@ -168,25 +165,25 @@ def test_a_module_outside_a_bundle_is_refused(lab, tmp_path):
         deploy("A", tmp_path / "target", ["@Team/loose"])
 
 
-def test_concurrent_deploys_write_their_own_index(lab, tmp_path):
+def test_concurrent_deploys_compile_isolated_catalogs(lab, tmp_path):
     _, _, deploy = lab
     targets = [tmp_path / f"env{i}" for i in range(10)]
     with ThreadPoolExecutor(max_workers=5) as pool:
-        list(pool.map(lambda t: deploy("B", t, [READER]), targets))
-    assert all(index(t) == {"core:reader": READER, "core:paper": PAPER} for t in targets)
+        reports = list(pool.map(lambda t: deploy("B", t, [READER]), targets))
+    assert all(sorted(r["deployed"]["modules_deployed"]) == ["core:paper", "core:reader"] for r in reports)
+    assert all(not (t / ".duet/modules.json").exists() for t in targets)
 
 
 @pytest.mark.parametrize("corruption", [b"{", b"[]", b'{"modules": "wrong"}', b"\xff"])
-def test_a_generated_index_is_rebuilt_on_deploy(lab, tmp_path, corruption):
+def test_corrupted_legacy_index_is_cleaned_up_on_deploy(lab, tmp_path, corruption):
     _, _, deploy = lab
     target = tmp_path / "target"
-    deploy("A", target)
     index_file = target / ".duet/modules.json"
-    before = index_file.read_bytes()
-    index_file.chmod(0o644)
+    index_file.parent.mkdir(parents=True)
     index_file.write_bytes(corruption)
+    index_file.chmod(0o444)
     deploy("A", target)
-    assert index_file.read_bytes() == before
+    assert not index_file.exists()
 
 
 def test_binary_module_text_fails_before_write(lab, tmp_path):

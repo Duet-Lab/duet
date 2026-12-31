@@ -384,12 +384,12 @@ def _check_literal(ref: str, body: str) -> None:
     try:
         tokens = list(tokenize(body))
     except (ChevronError, IndexError, ValueError) as exc:
-        raise AgentDeployError(ref, f"BB reads modules in place and renders no templates: invalid Mustache syntax: {exc}") from exc
+        raise AgentDeployError(ref, f"Duet reads modules in place and renders no templates: invalid Mustache syntax: {exc}") from exc
     for tag, name in tokens:
         if tag != "literal":
             raise AgentDeployError(
                 ref,
-                f"BB reads modules in place and renders no templates; remove the Mustache {tag} tag {name!r}",
+                f"Duet reads modules in place and renders no templates; remove the Mustache {tag} tag {name!r}",
             )
 
 
@@ -610,9 +610,9 @@ def _render_catalog(
             "## Modules and commands",
             "",
             (
-                "When a module applies, run `bb duet load-module <bundle>:<module>` with its full name from the catalog. "
+                "When a module applies, run `duet module load <bundle>:<module>` with its full name from the catalog. "
                 "It returns a file map. Read the entire entry file in order, in chunks if needed, before acting. "
-                "Follow it to any supporting files. Run module scripts with the listed `bb duet run` commands."
+                "Follow it to any supporting files. Run module scripts with the listed `duet module run` commands."
                 if in_place else
                 "Paths are relative to your working directory. Read a module when its work comes up."
             ),
@@ -642,14 +642,12 @@ def build_agent_bundle(
     spec: AgentSpec,
     repos_path: Path | None,
     project_folders: Mapping[str, str | Path],
-    stage: Path,
+    stage: Path | None = None,
     *,
     workspace_modules: list[str] | None = None,
 ) -> AgentBuild:
-    """Compile `spec` for a project folder: its modules are rendered and copied into `stage`. No client writes."""
-    modules_root = stage / "modules"
-    modules_root.mkdir(parents=True, exist_ok=True)
-    return _build(spec, repos_path, project_folders, workspace_modules, modules_root)
+    """Compile `spec` for a project folder, with modules read in place via `duet module`. Writes nothing."""
+    return _build(spec, repos_path, project_folders, workspace_modules, None)
 
 
 def build_agent_environment(
@@ -659,11 +657,7 @@ def build_agent_environment(
     *,
     workspace_modules: list[str] | None = None,
 ) -> AgentBuild:
-    """Compile `spec` for a BB agent environment, its modules read in place. Writes nothing.
-
-    Each module is checked where it lies and named `bundle:module`; the build
-    records its alpha path for the environment's `.duet/modules.json`.
-    """
+    """Compile `spec` for a BB agent environment, its modules read in place via `duet module`. Writes nothing."""
     return _build(spec, repos_path, project_folders, workspace_modules, None)
 
 

@@ -335,10 +335,20 @@ class _Resolver:
             return self._finish(res, head, self.home_path, rest)
 
         base = find_base(head, self.repos_path, self.workspace_folders)
+        match = TICKET_NUMBER_RE.fullmatch(head)
+        if base is not None and match is not None:
+            owners = [w for w in self.workspaces if self._code_of(w) == match.group(1)]
+            if owners:
+                owner_names = ", ".join(w.name for w in owners)
+                return _fail(
+                    res,
+                    "ambiguous_head",
+                    f"`@{head}` matches both folder `{base}` and ticket code `{match.group(1)}` "
+                    f"(owned by {owner_names}). Rename the conflicting folder so ticket numbers stay unambiguous.",
+                )
         if base is not None:
             return self._finish(res, head, base, rest)
 
-        match = TICKET_NUMBER_RE.fullmatch(head)
         if match:
             return self._resolve_ticket(res, head, match.group(1), rest)
 
@@ -360,7 +370,15 @@ class _Resolver:
 
         owner = owners[0]
         if number not in self._folders:
-            self._folders[number] = find_ticket_folders(Path(owner.folder), number)
+            try:
+                self._folders[number] = find_ticket_folders(Path(owner.folder), number, strict=True)
+            except OSError as error:
+                return _fail(
+                    res,
+                    "shelf_unavailable",
+                    f"could not read the ticket folders of {owner.name}: {error}. "
+                    "Try again once all ticket shelves (work, backlog, archive) are available.",
+                )
         found = self._folders[number]
         if not found:
             return _fail(res, "ticket_not_found",
@@ -391,8 +409,19 @@ class _Resolver:
         return block_lines(number, BranchFields.of(Frontmatter.parse(text)), self.repos_path)
 
     def _unregistered_code(self, res: Resolution, number: str, code: str) -> Resolution:
-        hits = [(w, found) for w in self.workspaces
-                if (found := find_ticket_folders(Path(w.folder), number))]
+        hits = []
+        for w in self.workspaces:
+            try:
+                found = find_ticket_folders(Path(w.folder), number, strict=True)
+            except OSError as error:
+                return _fail(
+                    res,
+                    "shelf_unavailable",
+                    f"could not read the ticket folders of {w.name}: {error}. "
+                    "Try again once all ticket shelves (work, backlog, archive) are available.",
+                )
+            if found:
+                hits.append((w, found))
         head = f"no project has ticket code {code}."
 
         if not hits:
@@ -487,7 +516,9 @@ class _Resolver:
         return message
 
 
-def find_ticket_folders(workspace_folder: Path, number: str) -> list[tuple[Path, list[str]]]:
+def find_ticket_folders(
+    workspace_folder: Path, number: str, *, strict: bool = False
+) -> list[tuple[Path, list[str]]]:
     """Find folders named `<number>` or `<number>_*` in a workspace's status dirs.
 
     Returns `(folder, parts)` pairs, where `parts` is the path from the
@@ -497,7 +528,7 @@ def find_ticket_folders(workspace_folder: Path, number: str) -> list[tuple[Path,
     """
     return [
         (folder, parts)
-        for folder, parts, name in list_ticket_folders(workspace_folder)
+        for folder, parts, name in list_ticket_folders(workspace_folder, strict=strict)
         if name == number or name.startswith(number + "_")
     ]
 

@@ -539,3 +539,36 @@ class TestUnavailableRoot:
         assert inside.error_code == "root_unavailable"
         assert other.absolute == present and other.exists
         assert "Error:" in render_markdown([bare])
+
+    def test_ambiguous_project_name_and_ticket_number_is_reported(self, tmp_path: Path) -> None:
+        owner = _dir(tmp_path / "DuetLab")
+        _manifest(owner, "DuetLab", ticket_code="DUE")
+        _dir(owner / "work" / "DUE122_Task")
+        colliding = _dir(tmp_path / "DUE122")
+        _manifest(colliding, "DUE122")
+        workspaces = [WorkspaceRef("DuetLab", owner), WorkspaceRef("DUE122", colliding)]
+
+        (res,) = resolve_paths(["@DUE122/INDEX.md"], None, workspaces)
+        assert res.error_code == "ambiguous_head"
+        assert "@DUE122" in res.error and "DuetLab" in res.error
+
+    def test_unreadable_ticket_shelf_reports_shelf_unavailable(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import os as _os
+
+        owner = _dir(tmp_path / "DuetLab")
+        _manifest(owner, "DuetLab", ticket_code="DUE")
+        work = _dir(owner / "work")
+        workspaces = [WorkspaceRef("DuetLab", owner)]
+        real_scandir = _os.scandir
+
+        def blocked_scandir(top):
+            if Path(top) == work:
+                raise PermissionError(13, "Permission denied", str(work))
+            return real_scandir(top)
+
+        monkeypatch.setattr(_os, "scandir", blocked_scandir)
+        (res,) = resolve_paths(["@DUE009/INDEX.md"], None, workspaces)
+        assert res.error_code == "shelf_unavailable"
+        assert "could not read the ticket folders of DuetLab" in res.error

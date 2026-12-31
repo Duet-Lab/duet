@@ -303,11 +303,11 @@ class TestTabs:
         init_services(lab["service"], EntitiesService(lab["service"].db), time.time())
 
         def prompt(folder: Path) -> str | None:
-            """The agent's own text, without the `# Workspace` section."""
+            """The agent's own text, without the `# Current Workspace` section."""
             file = folder / ".claude" / "agents" / "Proj.md"
             if not file.is_file():
                 return None
-            return file.read_text(encoding="utf-8").split("\n# Workspace\n")[0].rstrip().rsplit("\n", 1)[-1]
+            return file.read_text(encoding="utf-8").split("\n# Current Workspace\n")[0].rstrip().rsplit("\n", 1)[-1]
 
         return agent_file, base_folder, workspaces_bb, prompt
 
@@ -354,10 +354,12 @@ class TestTabs:
             assert response.status_code == 200
             for ticket, folder in tabs.items():
                 section = lab["service"].tab_section(ticket)
-                assert f"Workspace `{ticket}`" in section and "update_environment_directory" in section
+                assert f"ticket workspace for `@{ticket}`" in section and "update_environment_directory" in section
                 for text in texts(folder):
                     assert text.endswith(f"version one\n\n{section}")
-            assert all(text.endswith("version one\n") for text in texts(base_folder))
+            base_sec = lab["service"].base_section()
+            assert "without a ticket workspace" in base_sec and "update_environment_directory" in base_sec
+            assert all(text.endswith(f"version one\n\n{base_sec}") for text in texts(base_folder))
         assert list((workspaces_bb / "int_notes/Proj").iterdir()) == []
 
     async def test_the_section_follows_the_ticket_and_unchanged_files_stay(self, agent, client, monkeypatch):
@@ -373,11 +375,15 @@ class TestTabs:
         await client.post("/deploy-instructions", json=body)
         assert all("another workspace" in f.read_text(encoding="utf-8") and "context of" not in f.read_text(encoding="utf-8") for f in files)
 
-    async def test_an_unknown_ticket_is_reported_in_the_section(self, agent, client):
+    async def test_an_unknown_ticket_still_deploys_stable_tab_pointer(self, agent, lab, client):
         _, _, workspaces_bb, _ = agent
         await client.post("/deploy-instructions", json={"agent": "Proj", "ticket": "ABCX02"})
         text = (workspaces_bb / "ABC/ABCX02/Proj/.claude/agents/Proj.md").read_text(encoding="utf-8")
-        assert "**Errors:**" in text and "ABCX02" in text
+        assert "duet orient '@ABCX02'" in text
+        body, orient_text = lab["service"].orient(["@ABCX02"])
+        assert body["is_error"] and "ABC" in orient_text
+        missing_prj, prj_text = lab["service"].orient(["@PRJ999"])
+        assert missing_prj["is_error"] and "PRJ999" in prj_text
 
     async def test_unreadable_shelves_stop_only_the_tabs(self, agent, client, monkeypatch):
         from duet.core.services.tickets.model import TicketStorageError
@@ -386,7 +392,7 @@ class TestTabs:
         def unavailable(self, number):
             raise TicketStorageError("private data")
 
-        monkeypatch.setattr(OrientationService, "tab_context", unavailable)
+        monkeypatch.setattr(OrientationService, "_build_ticket_context", unavailable)
         for body in ({"ticket": "ABCX02"}, {}):
             response = await client.post("/deploy-instructions", json={"agent": "Proj", **body})
             assert response.status_code == 500
@@ -494,8 +500,8 @@ class TestTabs:
 
         base_aa = lab["service"].agents_root / "AA/.codex/duet-instructions.md"
         base_zz = lab["service"].agents_root / "ZZ/.codex/duet-instructions.md"
-        assert base_aa.read_text(encoding="utf-8").strip().endswith("v1")
-        assert base_zz.read_text(encoding="utf-8").strip().endswith("v1")
+        assert "\nv1\n\n# Current Workspace\n" in base_aa.read_text(encoding="utf-8")
+        assert "\nv1\n\n# Current Workspace\n" in base_zz.read_text(encoding="utf-8")
 
         # Update AA to v2 while introducing an undefined Mustache variable in ZZ.
         put(aa_file, "---\nname: AA\ndescription: AA\n---\nv2\n")
@@ -503,8 +509,8 @@ class TestTabs:
         res2 = await client.post("/deploy-instructions", json={"target": "@Proj/instructions/domain"})
         assert res2.status_code == 422
         # Neither AA nor ZZ was modified on disk.
-        assert base_aa.read_text(encoding="utf-8").strip().endswith("v1")
-        assert base_zz.read_text(encoding="utf-8").strip().endswith("v1")
+        assert "\nv1\n\n# Current Workspace\n" in base_aa.read_text(encoding="utf-8")
+        assert "\nv1\n\n# Current Workspace\n" in base_zz.read_text(encoding="utf-8")
 
     async def test_bundle_deploy_is_atomic_on_transitive_partial_errors(
         self, agent, lab, client
@@ -626,30 +632,52 @@ def _module(project: Path, bundle: str, name: str, body: str, extra: str = "") -
     return f"@{project.name}/instructions/{bundle}/modules/{name}"
 
 
-def _index(env: Path) -> dict:
-    return json.loads((env / ".duet/modules.json").read_text(encoding="utf-8"))["modules"]
+def _catalog_modules(env: Path, agent_name: str = "Proj") -> set[str]:
+    import re
+
+    prompt = (env / f".claude/agents/{agent_name}.md").read_text(encoding="utf-8")
+    return set(re.findall(r"^\| `([A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+)` \|", prompt, flags=re.MULTILINE))
 
 
 @pytest.mark.asyncio
-async def test_general_purpose_reaches_a_project_folder_only_from_its_own_deploy(lab, client):
-    """A bundle deploy never adds GeneralPurpose to a folder, and a deployed folder catches up when deployed."""
+async def test_bundle_deploy_refreshes_already_deployed_general_purpose_folders_only(lab, client):
+    """A bundle deploy refreshes already-deployed GeneralPurpose folders and never touches undeployed ones."""
+    from tests.test_agent_deploy import put
+
     service = lab["service"]
     init_services(service, EntitiesService(service.db), time.time())
     general_purpose = lab["root"] / "instructions/duet-core/agents/GeneralPurpose.md"
+    put(
+        lab["proj"] / ".duet/modules/old/SKILL.md",
+        "<!-- AUTO-GENERATED by Duet from @Root/instructions/duet-core/modules/old/main.md -->\nlegacy\n",
+    )
     assert (await client.post("/deploy-instructions", json={"target": "@Proj"})).status_code == 200
     assert "Partner v1." in (lab["proj"] / GP_STYLE).read_text(encoding="utf-8")
+    assert not (lab["proj"] / ".duet/modules").exists()
 
+    # Corrupting an already-deployed GeneralPurpose project's manifest aborts Phase 1 before writing any agent.
+    saved_manifest = (lab["proj"] / "context.json").read_text(encoding="utf-8")
     general_purpose.write_text(GENERAL_PURPOSE.format(version="v2"), encoding="utf-8")
+    (lab["proj"] / "context.json").write_text("{corrupt json", encoding="utf-8")
+    bad_res = await client.post("/deploy-instructions", json={"target": "@Root/instructions/duet-core"})
+    assert bad_res.status_code == 422
+    assert "Partner v1." in (lab["proj"] / GP_STYLE).read_text(encoding="utf-8")
+    assert not (service.agents_root / "GeneralPurpose" / ".claude/output-styles/GeneralPurpose.md").exists() or (
+        "Partner v2." not in (service.agents_root / "GeneralPurpose" / ".claude/output-styles/GeneralPurpose.md").read_text(encoding="utf-8")
+    )
+
+    (lab["proj"] / "context.json").write_text(saved_manifest, encoding="utf-8")
     response = await client.post("/deploy-instructions", json={"target": "@Root/instructions/duet-core"})
     assert response.status_code == 200
-    assert response.json()["deployed"] == {"agents_deployed": ["GeneralPurpose"], "projects_deployed": []}
+    assert response.json()["deployed"] == {
+        "agents_deployed": ["GeneralPurpose"],
+        "projects_deployed": [str(lab["proj"])],
+    }
     assert "Partner v2." in (service.agents_root / "GeneralPurpose" / ".claude/output-styles/GeneralPurpose.md").read_text(
         encoding="utf-8")
-    assert "Partner v1." in (lab["proj"] / GP_STYLE).read_text(encoding="utf-8")
-    assert not (lab["other"] / ".claude").exists() and not (lab["root"] / ".claude").exists()
-
-    assert (await client.post("/deploy-instructions", json={"target": "@Proj"})).status_code == 200
     assert "Partner v2." in (lab["proj"] / GP_STYLE).read_text(encoding="utf-8")
+    assert "# Duet Intro\n" in (lab["proj"] / GP_STYLE).read_text(encoding="utf-8")
+    assert not (lab["other"] / ".claude").exists() and not (lab["root"] / ".claude").exists()
 
 
 @pytest.mark.asyncio
@@ -712,37 +740,34 @@ class TestWorkspaceModules:
 
         response = await client.post("/deploy-instructions", json={"agent": "Proj", "ticket": "PRJ001"})
         assert response.status_code == 200, response.json()
-        # Both helpers survive inheritance and the additional project's review joins them.
-        expected = {"domain:notes": notes, "domain:helpers": helpers, "lib:helpers": root_helpers,
-                    "lib:plan": plan, "side:review": review}
-        # Each module is read in place: the index names its source.
-        assert _index(prj) == expected
+        expected = {"domain:notes", "domain:helpers", "lib:helpers", "lib:plan", "side:review"}
+        assert _catalog_modules(prj) == expected
         prompt = (prj / ".claude/agents/Proj.md").read_text(encoding="utf-8")
         assert all(f"`{name}`" in prompt for name in expected)
-        # Modules are not skills, and no copy of them is made.
+        assert "duet module load <bundle>:<module>" in prompt
+        # Modules are not skills, and no copy or index file of them is made.
         assert not (prj / ".claude/skills/plan").exists() and not (prj / ".agents/skills/plan").exists()
-        assert not (prj / ".duet/modules").exists()
+        assert not (prj / ".duet/modules").exists() and not (prj / ".duet/modules.json").exists()
         assert (prj / ".claude/skills/rootskill/SKILL.md").is_file()
 
         # Another tree gives only its own: `@Other` and the meta project.
         assert (await client.post("/deploy-instructions", json={"agent": "Proj", "ticket": "OTH001"})).status_code == 200
-        assert _index(oth) == {"domain:notes": notes, "lib:helpers": root_helpers, "lib:plan": plan,
-                               "side:review": review}
+        assert _catalog_modules(oth) == {"domain:notes", "lib:helpers", "lib:plan", "side:review"}
         # The base folder serves no workspace.
         base = service.agents_root / "Proj"
-        assert _index(base) == {"domain:notes": notes}
+        assert _catalog_modules(base) == {"domain:notes"}
 
     async def test_two_bundles_can_share_a_leaf_and_one_source_installs_once(self, lab, tabs, client):
         service, prj, _, notes = tabs
         body = {"agent": "Proj", "ticket": "PRJ001"}
         _set_manifest(lab["root"], modules=[notes])
         assert (await client.post("/deploy-instructions", json=body)).status_code == 200
-        assert _index(prj) == {"domain:notes": notes} == _index(service.agents_root / "Proj")
+        assert _catalog_modules(prj) == {"domain:notes"} == _catalog_modules(service.agents_root / "Proj")
 
         _set_manifest(lab["root"], modules=[_module(lab["root"], "lib", "notes", "Other notes.")])
         response = await client.post("/deploy-instructions", json=body)
         assert response.status_code == 200
-        assert set(_index(prj)) == {"domain:notes", "lib:notes"}
+        assert _catalog_modules(prj) == {"domain:notes", "lib:notes"}
 
     async def test_an_agent_deploy_checks_every_tab_before_writing_any_folder(self, lab, tabs, client):
         service, prj, oth, _ = tabs
@@ -775,8 +800,8 @@ class TestWorkspaceModules:
         assert (await client.post("/deploy-instructions", json={"target": "@Proj"})).status_code == 200
         assert (lab["proj"] / GP_STYLE).is_file()
         # The folder runs GeneralPurpose; the project's modules are for its tickets' tabs.
-        assert not (lab["proj"] / ".duet/modules/plan").exists()
-        assert set(_index(prj)) == {"domain:notes", "lib:plan"} and set(_index(oth)) == {"domain:notes"}
+        assert not (lab["proj"] / ".duet/modules").exists()
+        assert _catalog_modules(prj) == {"domain:notes", "lib:plan"} and _catalog_modules(oth) == {"domain:notes"}
 
     async def test_a_bundle_deploy_reaches_tabs_through_project_modules_and_checks_them_first(self, lab, tabs, client):
         from tests.test_agent_deploy import put
@@ -793,11 +818,11 @@ class TestWorkspaceModules:
         base_mtime = base_prompt.stat().st_mtime_ns
         oth_files = _files(oth)
 
-        _module(lab["root"], "lib", "plan", "P2")
+        _module(lab["root"], "lib", "plan", "P2", 'commands: [{call: "!plan2", summary: "Updated plan."}]\n')
         response = await client.post("/deploy-instructions", json={"target": "@Root/instructions/lib"})
         assert response.status_code == 200
         assert response.json()["deployed"] == {"agents_deployed": ["AA"], "projects_deployed": []}
-        assert _index(prj)["lib:plan"] == plan
+        assert "!plan2" in (prj / ".claude/agents/Proj.md").read_text(encoding="utf-8")
         assert base_prompt.stat().st_mtime_ns == base_mtime and _files(oth) == oth_files
 
         # The new `plan` requires a `!notes` command that clashes with the agent's own only in the tab:

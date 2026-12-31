@@ -269,6 +269,38 @@ def load_owner(workspace: WorkspaceRef, code: str) -> TicketOwner:
     return TicketOwner(workspace.name, code, folder, tickets)
 
 
+def load_owner_for_ticket(workspace: WorkspaceRef, code: str, number: str) -> TicketOwner:
+    """Load only `number` and its `parent` chain after checking shelf-wide folder uniqueness."""
+    folder = Path(workspace.folder)
+    with disk_lock():
+        try:
+            found = list_ticket_folders(folder, strict=True)
+        except OSError as error:
+            raise TicketStorageError(
+                f"couldn't read the ticket folders of {workspace.name}: {error}. The ticket "
+                f"list would be incomplete, so nothing was done. Try again once the drive "
+                f"is available."
+            ) from error
+        by_number: dict[str, list[tuple[Path, list[str], str]]] = {}
+        for item in found:
+            by_number.setdefault(item[2][:6], []).append(item)
+
+        loaded: list[Ticket] = []
+        seen: set[str] = set()
+        queue = [number]
+        while queue:
+            current = queue.pop(0)
+            if current in seen:
+                continue
+            seen.add(current)
+            matches = [_read_ticket(folder, *item) for item in by_number.get(current, ())]
+            loaded.extend(matches)
+            if len(matches) == 1 and matches[0].parent:
+                queue.append(matches[0].parent)
+        tickets = sorted(loaded, key=lambda t: t.number)
+    return TicketOwner(workspace.name, code, folder, tickets)
+
+
 def ticket_code_of(workspace: WorkspaceRef) -> str | None:
     """`ticket-code` of a workspace as written (a code, `inherit`, or None), read live."""
     try:

@@ -59,11 +59,17 @@ ACTIONS = {"tickets": tickets, "new_ticket": new_ticket,
            "move_ticket": move_ticket, "edit_ticket": edit_ticket,
            "add_worktree": add_worktree, "prepare_ticket": prepare_ticket}
 
+def _misplaced_argument_hint(action: str, key: str) -> str | None:
+    move = hints.hint("move_ticket", "duet ticket move")
+    if (action, key) == ("edit_ticket", "status"):
+        return f"To close, reopen, or shelve a ticket, use `{move}`."
+    if (action, key) in (("edit_ticket", "shelf"), ("edit_ticket", "to")):
+        return f"To move a ticket to another shelf, use `{move}`."
+    return _MISPLACED_ARGUMENTS.get((action, key))
+
+
 # Arguments callers reach for that belong to a different tool or retired ontology.
 _MISPLACED_ARGUMENTS = {
-    ("edit_ticket", "status"): "To close, reopen, or shelve a ticket, use `move_ticket`.",
-    ("edit_ticket", "shelf"): "To move a ticket to another shelf, use `move_ticket`.",
-    ("edit_ticket", "to"): "To move a ticket to another shelf, use `move_ticket`.",
     ("edit_ticket", "additional_workspaces"): "The argument is now called `additional_projects`.",
     ("new_ticket", "number"): "The number is allocated for you; leave it out.",
     ("new_ticket", "workspace"): "The argument is now called `project`.",
@@ -112,15 +118,15 @@ def check_arguments(action: str, arguments: dict) -> None:
         if name in allowed:
             continue
         close = difflib.get_close_matches(name, allowed, n=1)
-        hint = _MISPLACED_ARGUMENTS.get((action, name)) or (
+        hint = _misplaced_argument_hint(action, name) or (
             f"Did you mean `{close[0]}`?" if close else "")
         raise TicketError(
             f"`{action}` has no argument `{name}`. {hint + ' ' if hint else ''}Its arguments "
             f"are: {', '.join(allowed)}. Nothing was changed.")
-    hints = typing.get_type_hints(ACTIONS[action])
+    type_hints = typing.get_type_hints(ACTIONS[action])
     for name, value in arguments.items():
-        if not _has_type(value, hints[name]):
-            raise TicketError(f"`{name}` must be {_describe_type(hints[name])}; got "
+        if not _has_type(value, type_hints[name]):
+            raise TicketError(f"`{name}` must be {_describe_type(type_hints[name])}; got "
                               f"{type(value).__name__}. Nothing was changed.")
     if "additional_projects" in arguments:
         check_project_argument(arguments["additional_projects"])

@@ -116,7 +116,7 @@ def build_context(owner: TicketOwner, ticket: Ticket, directory: WorkspaceDirect
                 context.additional.append(node)
                 context.add_repositories(node)
 
-    focus = Node(ticket.number, ticket.folder, "Focus Ticket")
+    focus = Node(ticket.number, ticket.folder, "Ticket")
     (home.children if home else context.roots).append(focus)
     for alias, repo in context.repositories.items():
         if repo.conflict:
@@ -238,7 +238,7 @@ def render_context(context: Context, data: Path) -> str:
 
     title = f" {plain(ticket.name)}" if ticket.name else ""
     lines += ["", f"**Ticket code:** {code(owner.code)}, owned by {code('@' + owner.name)}.",
-              f"**Focus ticket:** {code('@' + ticket.number)}{title} — "
+              f"**Ticket:** {code('@' + ticket.number)}{title} — "
               f"{ticket.ticket_type}, {STATE_LABELS[ticket.shelf]}.",
               *additional_lines(context.workspaces, ticket.number)]
     branch = ticket.branches
@@ -256,7 +256,7 @@ def render_context(context: Context, data: Path) -> str:
         steps += ["1. Read the project entry points in order:",
                   *(f"   - {code(str(node.folder / 'INDEX.md'))}" for node in nodes)]
     if ticket.has_index and not ticket.read_error:
-        steps += [f"{2 if nodes else 1}. Read the focus ticket entry point:",
+        steps += [f"{2 if nodes else 1}. Read the ticket entry point:",
                   f"   - {code(str(ticket.index_path))}"]
     if steps:
         lines += ["", "**Next immediate steps:**", "", *steps]

@@ -46,6 +46,7 @@ extraResources:
     to: backend/duet/
     filter:
       - "**/*.py"
+      - "**/*.md"
   # Backend — deployed to DuetData/backend/ at runtime (atomic swap)
   - from: ../../packages/backend/
     to: backend/

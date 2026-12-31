@@ -71,6 +71,7 @@ from duet.core.services.navigator import planned_ticket
 from duet.core.services.resolve_paths import (
     MAX_GROUPING_DEPTH,
     STATUS_DIRS,
+    TICKET_NUMBER_RE,
     Resolution,
     WorkspaceRef,
     resolve_paths as _resolve_paths,
@@ -81,9 +82,10 @@ from duet.core.services.tickets.model import (
     Ticket, TicketError, TicketLookupError, TicketOwner, TicketStorageError, parse_number,
 )
 from duet.core.services.tickets.workspaces import WorkspaceDirectory
-from duet.core.services.tickets.context_text import code
+from duet.core.services.tickets.context_text import additional_lines, code, plain
 from duet.core.services.focus import (
     Context,
+    _repositories,
     _tree,
     build_context,
     context_agents,
@@ -92,7 +94,7 @@ from duet.core.services.focus import (
     focus_folders,
     render_context,
 )
-from duet.core.services.tickets.views import find_for_orientation, ticket_orientation
+from duet.core.services.tickets.views import STATE_LABELS, find_for_orientation, ticket_orientation
 from duet.core.services.agent_templates import AgentDeployError, AgentInstallError
 from duet.core.services.deploy_instructions import (
     AGY_AGENTS_DIR,
@@ -104,16 +106,13 @@ from duet.core.services.deploy_instructions import (
     _read_prompt_state,
     deploy_agent_environment as _deploy_agent_environment,
     deploy_instructions as _deploy_instructions,
+    project_section,
 )
 from duet import locks
 from duet.core.services.tabs.locks import DeployBusy, deploy_lock, deploying
 from duet.core.services.tabs.store import BASKET, TabError, TabStore
 
 
-TAB_INTRODUCTION = (
-    "Duet wrote this section when it deployed your environment here, before the thread "
-    "started. It names the folders of this workspace on this machine and the files to read first."
-)
 # BB tells every agent to call this tool when its work moves to another repository, and
 # neither Duet nor a plugin can remove that text. It comes first, so name the tool and
 # the cases it covers.
@@ -289,6 +288,17 @@ class OrientationService:
         serve calibration (see `_calibration`): without them the answer is
         exactly the plain orientation.
         """
+        folder = Path(normalize_path(path)).resolve()
+        data_path = get_duet_data_path().resolve()
+        if is_path_inside(folder, data_path):
+            rel_parts = folder.relative_to(data_path).parts
+            if (len(rel_parts) >= 4 and rel_parts[:2] == ("workspaces", "bb")) or (
+                len(rel_parts) >= 1 and rel_parts[0] == "agents"
+            ):
+                _, text = self.orient(targets=[path], additional_folders=additional_folders, ticket=ticket)
+                calibration = self._calibration(path, key, interpretation)
+                return f"{text}\n\n{calibration}" if calibration else text
+
         found = self._ticket(path, ticket, additional_folders)
         answer = (f"**User:** `{get_user_name()}`\n\n"
                   f"{self._orientation_context(path, found)}")
@@ -300,31 +310,45 @@ class OrientationService:
     # === The section of a workspace ===
 
     def tab_section(self, number: str) -> str:
-        """The section a deployed agent's prompt ends with in the workspace of ticket `number`."""
-        return (f"# Workspace\n\nYou work in the Workspace `{number}`. {TAB_INTRODUCTION}\n\n"
-                f"{self.tab_context(number)}\n\n## Your folder\n\n{TAB_FOLDER_RULE}\n")
+        """The `# Current Workspace` tail a deployed agent's prompt ends with in ticket workspace `number`."""
+        return (f"# Current Workspace\n\n{self.tab_context(number)}\n\n"
+                f"## Your folder\n\n{TAB_FOLDER_RULE}\n")
 
-    @_one_registry
     def tab_context(self, number: str) -> str:
-        """What belongs to the focus ticket `number` on this machine, as Markdown.
+        """Stable workspace pointer for ticket `number` without expiring local paths."""
+        return (
+            f"You are working in the ticket workspace for {code('@' + number)}.\n"
+            f"At session start and after compaction, run `duet orient '@{number}'` "
+            f"and follow its startup reading."
+        )
 
-        It depends on the ticket alone, not on an agent or a window. A bad link
-        or an unknown ticket is reported in the text; unreadable shelves raise
-        TicketStorageError.
-        """
-        return f"**User:** {code(get_user_name())}\n\n{self._focus(number)}"
+    def base_section(self) -> str:
+        """The `# Current Workspace` tail for a base BB agent folder (`@DuetData/agents/<Agent>`)."""
+        return (
+            "# Current Workspace\n\n"
+            "You are running in BB without a ticket workspace.\n"
+            "At session start and after compaction, run `duet orient` and follow its startup reading "
+            "without asking for a ticket first.\n\n"
+            f"## Your folder\n\n{TAB_FOLDER_RULE}\n"
+        )
+
+    META_ENTERPRISE_ERROR = (
+        'No meta-enterprise (a root project with `"meta": true` in `context.json`) is configured or readable. '
+        "Configure a meta-enterprise root and run `duet project scan`."
+    )
 
     def _meta_root_entities(self, entities: list[Entity]) -> list[Entity]:
-        by_drive = {e.drive_path: e for e in entities if e.parent_id is None and e.meta and e.id is not None}
+        by_drive = {e.drive_path: e for e in entities if e.parent_id is None and e.id is not None}
         ordered: list[Entity] = []
         seen: set[int] = set()
         for folder in get_root_workspace_folders():
-            ent = by_drive.get(normalize_path(Path(folder).name))
+            path = Path(folder)
+            ent = by_drive.get(normalize_path(path.name))
             if ent and ent.id not in seen:
-                ordered.append(ent)
-                seen.add(ent.id)
-        for ent in sorted((e for e in by_drive.values() if e.id not in seen), key=lambda e: e.name):
-            ordered.append(ent)
+                manifest = read_manifest(path)
+                if manifest is not None and bool(manifest.meta):
+                    ordered.append(ent)
+                    seen.add(ent.id)
         return ordered
 
     def _meta_root_ids(self, entities: list[Entity], refs: dict[int, WorkspaceRef]) -> list[int]:
@@ -349,31 +373,691 @@ class OrientationService:
             meta_roots=self._meta_root_ids(entities, refs),
         )
 
-    def _focus(self, number: str) -> str:
+    @_one_registry
+    def orient(
+        self,
+        targets: list[str] | None = None,
+        *,
+        ticket: str | None = None,
+        additional_folders: list[str] | None = None,
+    ) -> tuple[dict, str]:
+        """Distill live orientation from any mix of directories, `@project`, and ticket targets."""
+        raw_items = [*(targets or ()), *(additional_folders or ())]
+        if not raw_items and not (ticket and ticket.strip()):
+            raw_items = ["."]
+
         entities = self.db.get_workspaces()
         refs = self._refs_by_id(entities)
-        env = TicketEnv(list(refs.values()), date.today(), get_repos_path())
+        by_name = {ref.name.casefold(): (eid, ref) for eid, ref in refs.items()}
+        meta_entities = self._meta_root_entities(entities)
+        data_path = get_duet_data_path().resolve()
+        repos_raw = get_repos_path()
+        repos_path = repos_raw.resolve() if repos_raw else None
+
+        explicit_tickets: list[str] = [parse_number(ticket)] if (ticket and ticket.strip()) else []
+        folder_tickets: list[str] = []
+        explicit_projects: list[Entity] = []
+        folder_projects: list[Entity] = []
+        repo_clones: list[tuple[str, Path]] = []
+        unregistered: list[Path] = []
+        errors: list[str] = []
+
+        def add_entity(bucket: list[Entity], ent: Entity) -> None:
+            if all(existing.id != ent.id for existing in bucket):
+                bucket.append(ent)
+
+        def add_ticket(bucket: list[str], num: str) -> None:
+            if num not in bucket:
+                bucket.append(num)
+
+        for raw in raw_items:
+            token = raw.strip()
+            if not token:
+                continue
+            if token.startswith(AT_PREFIX):
+                head = normalize_path(token[1:])
+                if "/" in head or "\\" in head or not head:
+                    errors.append(
+                        f"Expected a ticket, project, or repository address (such as `@ART042`, `@Studio`, or `@Palette.git`), not `{token}`. "
+                        f"For a single file, run `duet path resolve '{token}'`."
+                    )
+                    continue
+                proj_hit = by_name.get(head.casefold())
+                t_match = TICKET_NUMBER_RE.fullmatch(head.upper())
+                if proj_hit is not None and t_match is not None:
+                    code_prefix = t_match.group(1)
+                    owners = [r.name for r in refs.values() if (m := read_manifest(r.folder)) and m.own_ticket_code == code_prefix]
+                    if owners:
+                        errors.append(
+                            f"`@{head}` matches both project `@{proj_hit[1].name}` and ticket code `{code_prefix}` "
+                            f"(owned by {', '.join('@' + o for o in owners)})."
+                        )
+                        continue
+                if proj_hit is not None:
+                    found_ent = next((e for e in entities if e.id == proj_hit[0]), None)
+                    if found_ent is not None:
+                        add_entity(explicit_projects, found_ent)
+                    continue
+                if t_match is not None:
+                    add_ticket(explicit_tickets, head.upper())
+                    continue
+                wt_addr = _TICKET_WORKTREE_RE.fullmatch(head)
+                if wt_addr is not None:
+                    add_ticket(explicit_tickets, wt_addr.group("number"))
+                    continue
+                if repos_path and head.endswith(".git") and (repos_path / head).is_dir():
+                    alias = head[: -len(".git")]
+                    if all(a != alias for a, _ in repo_clones):
+                        repo_clones.append((alias, repos_path / head))
+                    continue
+                errors.append(
+                    f"Unknown project, ticket, or repository `@{head}`. Run `duet project list` to inspect registered projects."
+                )
+                continue
+
+            # Bare ticket number (`DUE122`) when not an existing directory on disk.
+            candidate_path = Path(normalize_path(token))
+            if TICKET_NUMBER_RE.fullmatch(token.upper()) and not candidate_path.exists():
+                add_ticket(explicit_tickets, token.upper())
+                continue
+
+            if not candidate_path.exists():
+                proj_hint = by_name.get(normalize_path(token).casefold())
+                if proj_hint is not None:
+                    errors.append(
+                        f"Project names use `@`: pass `@{proj_hint[1].name}` instead of `{token}`."
+                    )
+                else:
+                    errors.append(
+                        f"Target `{token}` does not exist on disk (and is not a `@project` or ticket number)."
+                    )
+                continue
+
+            folder = candidate_path.resolve()
+            if folder.is_file():
+                folder = folder.parent
+            # 1. BB agent environment folders under `<DuetData>/workspaces/bb/<code>/<ticket>/<agent>` or `<DuetData>/agents/<agent>`.
+            if is_path_inside(folder, data_path):
+                rel_parts = folder.relative_to(data_path).parts
+                if len(rel_parts) >= 4 and rel_parts[0] == "workspaces" and rel_parts[1] == "bb":
+                    tab_num = normalize_path(rel_parts[3]).upper()
+                    if TICKET_NUMBER_RE.fullmatch(tab_num):
+                        add_ticket(folder_tickets, tab_num)
+                    continue
+                if len(rel_parts) >= 1 and rel_parts[0] == "agents":
+                    continue
+
+            # 2. Product repositories or ticket worktrees under `<DuetData>/repos`.
+            if repos_path and is_path_inside(folder, repos_path):
+                rel_parts = folder.relative_to(repos_path).parts
+                if rel_parts:
+                    wt_match = _TICKET_WORKTREE_RE.fullmatch(rel_parts[0])
+                    if wt_match:
+                        add_ticket(folder_tickets, wt_match.group("number"))
+                    else:
+                        repo_dir = rel_parts[0]
+                        alias = repo_dir[: -len(".git")] if repo_dir.endswith(".git") else repo_dir
+                        if all(a != alias for a, _ in repo_clones):
+                            repo_clones.append((alias, repos_path / repo_dir))
+                continue
+
+            # 3. Walk up from `folder` to detect an enclosing ticket folder or registered project folder.
+            matched = False
+            for anc in (folder, *folder.parents):
+                tf = self._ticket_folder(str(anc))
+                if tf is not None:
+                    add_ticket(folder_tickets, tf[0])
+                    owner_ent = self.resolve_workspace(str(tf[1]))
+                    if owner_ent is not None:
+                        add_entity(folder_projects, owner_ent)
+                    matched = True
+                    break
+                ws_ent = self.resolve_workspace(str(anc))
+                if ws_ent is not None:
+                    add_entity(folder_projects, ws_ent)
+                    matched = True
+                    break
+                if self._is_unregistered_workspace_folder(anc):
+                    if anc not in unregistered:
+                        unregistered.append(anc)
+                    matched = True
+                    break
+            if matched:
+                continue
+
+        has_matched_target = bool(
+            explicit_tickets or folder_tickets or explicit_projects or folder_projects or repo_clones
+        )
+        if errors and not has_matched_target:
+            body = {
+                "kind": "error",
+                "is_error": True,
+                "reading": [],
+                "modules": [],
+                "errors": errors,
+                "text": "\n".join(f"Error: {e}" for e in errors),
+            }
+            return body, body["text"]
+
+        if unregistered and not has_matched_target:
+            msg = (
+                f"Folder `{unregistered[0]}` has `context.json` or is a configured root, "
+                "but is not registered yet. Run `duet project scan` and retry `duet orient`."
+            )
+            all_errs = [*errors, msg]
+            body = {
+                "kind": "error",
+                "is_error": True,
+                "reading": [],
+                "modules": [],
+                "errors": all_errs,
+                "text": "\n".join(f"Error: {e}" for e in all_errs),
+            }
+            return body, body["text"]
+
+        if not meta_entities:
+            all_errs = [*errors, self.META_ENTERPRISE_ERROR]
+            body = {
+                "kind": "error",
+                "is_error": True,
+                "reading": [],
+                "modules": [],
+                "errors": all_errs,
+                "text": "\n".join(f"Error: {e}" for e in all_errs),
+            }
+            return body, body["text"]
+
+        warnings: list[str] = []
+        explicit_ticket = explicit_tickets[0] if explicit_tickets else None
+        chosen_ticket = explicit_ticket or (folder_tickets[0] if folder_tickets else None)
+        extra_projects = [*explicit_projects, *(p for p in folder_projects if all(x.id != p.id for x in explicit_projects))]
+
+        if chosen_ticket is not None:
+            notes: list[str] = []
+            if len(explicit_tickets) > 1:
+                notes.append(
+                    f"Multiple tickets were given ({', '.join('`@' + t + '`' for t in explicit_tickets)}); "
+                    f"orienting to `@{explicit_ticket}`."
+                )
+            if explicit_ticket and folder_tickets and folder_tickets[0] != explicit_ticket:
+                notes.append(
+                    f"Window includes ticket folder `@{folder_tickets[0]}`, orienting to requested `@{explicit_ticket}`."
+                )
+            elif not explicit_ticket and len(folder_tickets) > 1:
+                notes.append(
+                    f"Multiple ticket folders were given ({', '.join('`@' + t + '`' for t in folder_tickets)}); "
+                    f"orienting to `@{folder_tickets[0]}`."
+                )
+            note = " ".join(notes) if notes else None
+            return self._orient_for_ticket(
+                chosen_ticket, entities, refs, meta_entities, data_path, extra_projects, errors, warnings, note
+            )
+
+        if extra_projects:
+            return self._orient_for_projects(
+                extra_projects, entities, refs, meta_entities, data_path, repos_path, errors, warnings
+            )
+
+        if repo_clones:
+            return self._orient_for_repo(
+                repo_clones[0], entities, refs, meta_entities, data_path, errors, warnings
+            )
+
+        return self._orient_for_garden(entities, refs, meta_entities, data_path, errors)
+
+    @staticmethod
+    def _module_names(refs: list[str]) -> list[str]:
+        names: list[str] = []
+        for ref in refs:
+            parts = ref.strip().split("/")
+            if len(parts) == 5 and parts[1] == "instructions" and parts[3] == "modules":
+                mod_id = f"{normalize_path(parts[2])}:{normalize_path(parts[4])}"
+                if mod_id not in names:
+                    names.append(mod_id)
+        return names
+
+    def _orient_for_ticket(
+        self,
+        number: str,
+        entities: list[Entity],
+        refs: dict[int, WorkspaceRef],
+        meta_entities: list[Entity],
+        data_path: Path,
+        extra_projects: list[Entity],
+        errors: list[str],
+        warnings: list[str],
+        note: str | None,
+    ) -> tuple[dict, str]:
+        env = TicketEnv(
+            list(refs.values()),
+            date.today(),
+            get_repos_path(),
+            scanned_codes={e.name: e.ticket_code for e in entities},
+        )
         directory = WorkspaceDirectory(env)
         try:
-            owner, ticket = find_for_orientation(env, number, directory)
-        except TicketLookupError as error:
-            location = f" in {code('@' + error.owner)}" if error.owner else ""
+            owner, item = find_for_orientation(env, number, directory)
+        except TicketLookupError as exc:
+            location = f" in @{exc.owner}" if exc.owner else ""
             reason = {
-                "unknown_code": "No registered project owns this ticket code.",
-                "duplicate_code": "Multiple projects own this ticket code.",
-                "missing": f"Ticket {code(number)} not found{location} (checked work, backlog, and archive).",
-                "duplicate": "Multiple folders have this ticket number.",
-            }[error.reason]
-            return f"**Focus ticket:** {code('@' + number)}\n\n**Errors:**\n\n* {reason}"
+                "unknown_code": f"No registered project owns ticket code `{number[:3]}`.",
+                "duplicate_code": f"Multiple projects own ticket code `{number[:3]}`.",
+                "missing": f"Ticket `{number}` not found{location} (checked work, backlog, and archive).",
+                "duplicate": f"Multiple folders use ticket number `{number}`.",
+            }[exc.reason]
+            all_errs = [*errors, reason]
+            fallback_reading: list[dict[str, str]] = []
+            fallback_paths: list[str] = [f"* `@DuetData`: `{data_path}`"]
+            for meta in meta_entities:
+                m_folder = self._resolve_drive_path(meta)
+                if m_folder is None:
+                    continue
+                fallback_paths.append(f"* `@{meta.name}` (meta-enterprise): `{m_folder}`")
+                idx = m_folder / "INDEX.md"
+                if idx.is_file():
+                    fallback_reading.append({"address": f"@{meta.name}/INDEX.md", "path": str(idx)})
+            err_lines = [*(f"Error: {e}" for e in all_errs)]
+            if fallback_reading:
+                err_lines.extend(["", "**Paths:**", *fallback_paths])
+                err_lines.extend(["", "**Startup reading** (read in order and follow their required reading):"])
+                for idx_num, entry in enumerate(fallback_reading, 1):
+                    err_lines.append(f"{idx_num}. `{entry['address']}` → `{entry['path']}`")
+            text = "\n".join(err_lines)
+            return {
+                "kind": "ticket",
+                "is_error": True,
+                "reading": fallback_reading,
+                "modules": [],
+                "errors": all_errs,
+                "text": text,
+            }, text
+
         context = build_context(
             owner,
-            ticket,
+            item,
             directory,
             refs,
             {e.id: e.parent_id for e in entities},
-            meta_roots=self._meta_root_ids(entities, refs),
+            meta_roots=[e.id for e in meta_entities if e.id in refs],
         )
-        return render_context(context, get_duet_data_path())
+        tree, nodes = _tree(context.roots)
+        node_folders = {n.folder.resolve() for n in nodes}
+
+        reading: list[dict[str, str]] = []
+        path_rows: list[tuple[str, Path]] = [("@DuetData", data_path)]
+        for node in nodes:
+            path_rows.append((f"@{node.name}", node.folder))
+            idx = node.folder / "INDEX.md"
+            if idx.is_file():
+                reading.append({"address": f"@{node.name}/INDEX.md", "path": str(idx)})
+
+        extra_mod_refs: list[str] = list(context_workspace_modules(context))
+        extra_product_repos: list[str] = []
+        extra_ref_repos: list[str] = []
+        for extra in extra_projects:
+            for chain_ent in self.db.get_entity_chain(extra.id):
+                c_folder = self._resolve_drive_path(chain_ent)
+                if c_folder is None:
+                    continue
+                m = read_manifest(c_folder)
+                if m:
+                    for mr in m.modules or ():
+                        if mr not in extra_mod_refs:
+                            extra_mod_refs.append(mr)
+                    for alias in m.git_repos or {}:
+                        if alias not in extra_product_repos:
+                            extra_product_repos.append(alias)
+                    for alias in m.reference_repos or {}:
+                        if alias not in extra_ref_repos:
+                            extra_ref_repos.append(alias)
+                if c_folder.resolve() not in node_folders:
+                    node_folders.add(c_folder.resolve())
+                    path_rows.append((f"@{chain_ent.name}", c_folder))
+                    idx = c_folder / "INDEX.md"
+                    if idx.is_file():
+                        reading.append({"address": f"@{chain_ent.name}/INDEX.md", "path": str(idx)})
+
+        path_rows.append((f"@{item.number}", item.folder))
+        if item.has_index and not item.read_error:
+            reading.append({"address": f"@{item.number}/INDEX.md", "path": str(item.index_path)})
+
+        mod_names = self._module_names(extra_mod_refs)
+        ctx_errors = [line.removeprefix("* ").strip() for line in context.errors]
+        if item.read_error:
+            ctx_errors.append(f"{code('@' + item.number + '/INDEX.md')} could not be read: {plain(item.read_error)}.")
+        elif not item.has_index:
+            ctx_errors.append(f"{code('@' + item.number + '/INDEX.md')} is missing.")
+        all_errors = [*errors, *ctx_errors]
+
+        title = f" {plain(item.name)}" if item.name else ""
+        lines = [
+            f"**User:** {code(get_user_name())}",
+            f"**Ticket:** {code('@' + item.number)}{title} — {item.ticket_type}, {STATE_LABELS[item.shelf]} "
+            f"(owner: {code('@' + owner.name)}, code: {code(owner.code)}).",
+            *additional_lines(context.workspaces, item.number),
+        ]
+        if note:
+            lines.append(f"**Note:** {note}")
+
+        branch = item.branches
+        if branch.branch:
+            lines.append(f"**Branch:** {code(branch.branch)}")
+        for alias in branch.repos:
+            wt_path = data_path / "repos" / f"{alias}.wt-{item.number}"
+            suffix = "" if wt_path.is_dir() else " (missing)"
+            lines.append(f"* {code('@' + alias + '.wt-' + item.number)}: {code(str(wt_path))}{suffix}")
+        for alias, parked_name in branch.parked.items():
+            lines.append(f"* Parked in {code(alias)}: {code(parked_name)}")
+
+        lines.extend(["", "**Context:**", "", tree, "", "**Paths:**"])
+        for addr, p in path_rows:
+            lines.append(f"* {code(addr)}: {code(str(p))}")
+        shown_repos: set[str] = set()
+        for products, label in ((True, "product repo"), (False, "reference repo")):
+            for alias in _repositories(context, products):
+                shown_repos.add(alias)
+                repo = context.repositories[alias]
+                clone = f"{alias}.git"
+                row = f"* {code('@' + clone)} ({label}): {code(str(data_path / 'repos' / clone))}"
+                if products and repo.references:
+                    row += " (reference in " + ", ".join(code("@" + n) for n in repo.references) + ")"
+                lines.append(row)
+        for alias in extra_product_repos:
+            if alias not in shown_repos:
+                shown_repos.add(alias)
+                lines.append(f"* {code('@' + alias + '.git')} (product repo): {code(str(data_path / 'repos' / (alias + '.git')))}")
+        for alias in extra_ref_repos:
+            if alias not in shown_repos:
+                shown_repos.add(alias)
+                lines.append(f"* {code('@' + alias + '.git')} (reference repo): {code(str(data_path / 'repos' / (alias + '.git')))}")
+
+        if mod_names:
+            lines.extend([
+                "",
+                f"**Project modules:** {', '.join(code(m) for m in mod_names)} "
+                "(load on demand with `duet module load <bundle>:<module>`).",
+            ])
+        if all_errors or warnings:
+            lines.extend(["", "**Diagnostics:**"])
+            for err in [*all_errors, *warnings]:
+                lines.append(f"* {err}")
+        if reading:
+            lines.extend(["", "**Startup reading** (read in order and follow their required reading):"])
+            for idx_num, entry in enumerate(reading, 1):
+                lines.append(f"{idx_num}. {code(entry['address'])} → {code(entry['path'])}")
+
+        text = "\n".join(lines)
+        body = {
+            "kind": "ticket",
+            "is_error": False,
+            "ticket": {
+                "number": item.number,
+                "name": item.name,
+                "shelf": item.shelf,
+                "owner": owner.name,
+                "folder": str(item.folder),
+                "branch": branch.branch,
+            },
+            "reading": reading,
+            "modules": mod_names,
+            "errors": all_errors,
+            "warnings": warnings,
+            "text": text,
+        }
+        return body, text
+
+    def _orient_for_projects(
+        self,
+        projects: list[Entity],
+        entities: list[Entity],
+        refs: dict[int, WorkspaceRef],
+        meta_entities: list[Entity],
+        data_path: Path,
+        repos_path: Path | None,
+        errors: list[str],
+        warnings: list[str],
+    ) -> tuple[dict, str]:
+        primary = projects[0]
+        primary_folder = self._resolve_drive_path(primary)
+        manifest = read_manifest(primary_folder) if primary_folder else None
+
+        ordered_entities: list[Entity] = []
+        seen_ids: set[int] = set()
+
+        def include_chain(ent: Entity) -> None:
+            for item in self.db.get_entity_chain(ent.id):
+                if item.id is not None and item.id not in seen_ids:
+                    seen_ids.add(item.id)
+                    ordered_entities.append(item)
+
+        for meta in meta_entities:
+            include_chain(meta)
+        for proj in projects:
+            include_chain(proj)
+
+        reading: list[dict[str, str]] = []
+        path_rows: list[tuple[str, Path]] = [("@DuetData", data_path)]
+        mod_refs: list[str] = []
+        product_repos: dict[str, Path] = {}
+        ref_repos: dict[str, Path] = {}
+
+        for ent in ordered_entities:
+            folder = self._resolve_drive_path(ent)
+            if folder is None:
+                continue
+            path_rows.append((f"@{ent.name}", folder))
+            idx = folder / "INDEX.md"
+            if idx.is_file():
+                reading.append({"address": f"@{ent.name}/INDEX.md", "path": str(idx)})
+            m = read_manifest(folder)
+            if m:
+                for mr in m.modules or ():
+                    if mr not in mod_refs:
+                        mod_refs.append(mr)
+                if repos_path:
+                    for alias in m.git_repos or {}:
+                        product_repos.setdefault(alias, repos_path / f"{alias}.git")
+                    for alias in m.reference_repos or {}:
+                        ref_repos.setdefault(alias, repos_path / f"{alias}.git")
+
+        code_info = ""
+        if manifest and manifest.own_ticket_code:
+            code_info = f" (ticket code: `{manifest.own_ticket_code}`)"
+        elif manifest and manifest.ticket_code == INHERIT:
+            home, inherited_code = self._tickets_workspace(primary)
+            if home is not None:
+                code_info = f" (ticket code: `{inherited_code}`, inherited from `@{home.name}`)"
+            else:
+                errors = [*errors, f"`@{primary.name}` declares `ticket-code: inherit`, but no ancestor defines a ticket code."]
+
+        lines = [
+            f"**User:** `{get_user_name()}`",
+            f"**Project:** `@{primary.name}`{code_info}.",
+            "",
+            "**Paths:**",
+        ]
+        for addr, p in path_rows:
+            lines.append(f"* `{addr}`: `{p}`")
+        for alias, p in product_repos.items():
+            lines.append(f"* `@{alias}.git` (product repo): `{p}`")
+        for alias, p in ref_repos.items():
+            if alias not in product_repos:
+                lines.append(f"* `@{alias}.git` (reference repo): `{p}`")
+
+        if primary.meta and primary.parent_id is None:
+            others = self._other_root_lines(primary)
+            if others:
+                lines.extend(["", OTHER_ROOTS_HEADING, *others])
+
+        mod_names = self._module_names(mod_refs)
+        if mod_names:
+            lines.extend([
+                "",
+                f"**Project modules:** {', '.join(f'`{m}`' for m in mod_names)} "
+                "(load on demand with `duet module load <bundle>:<module>`).",
+            ])
+        if errors or warnings:
+            lines.extend(["", "**Diagnostics:**"])
+            for err in [*errors, *warnings]:
+                lines.append(f"* {err}")
+        if reading:
+            lines.extend(["", "**Startup reading** (read in order and follow their required reading):"])
+            for idx_num, entry in enumerate(reading, 1):
+                lines.append(f"{idx_num}. `{entry['address']}` → `{entry['path']}`")
+
+        text = "\n".join(lines)
+        body = {
+            "kind": "project",
+            "is_error": False,
+            "project": {
+                "name": primary.name,
+                "folder": str(primary_folder) if primary_folder else None,
+            },
+            "reading": reading,
+            "modules": mod_names,
+            "errors": errors,
+            "warnings": warnings,
+            "text": text,
+        }
+        return body, text
+
+    def _orient_for_repo(
+        self,
+        repo_item: tuple[str, Path],
+        entities: list[Entity],
+        refs: dict[int, WorkspaceRef],
+        meta_entities: list[Entity],
+        data_path: Path,
+        errors: list[str],
+        warnings: list[str],
+    ) -> tuple[dict, str]:
+        alias, repo_folder = repo_item
+        declaring: list[str] = []
+        for eid, ref in refs.items():
+            m = read_manifest(ref.folder)
+            if not m:
+                continue
+            if alias in (m.git_repos or {}):
+                declaring.append(f"`@{ref.name}` (`{ref.folder}`)")
+            elif alias in (m.reference_repos or {}):
+                declaring.append(f"`@{ref.name}` (`{ref.folder}`, reference)")
+
+        reading: list[dict[str, str]] = []
+        for meta in meta_entities:
+            m_folder = self._resolve_drive_path(meta)
+            if m_folder and (m_folder / "INDEX.md").is_file():
+                reading.append({"address": f"@{meta.name}/INDEX.md", "path": str(m_folder / "INDEX.md")})
+        readme = repo_folder / "README.md"
+        if readme.is_file():
+            reading.append({"address": f"@{alias}.git/README.md", "path": str(readme)})
+
+        lines = [
+            f"**User:** `{get_user_name()}`",
+            f"**Repository:** `@{alias}.git` (`{repo_folder}`).",
+            "**Declared by:** " + (", ".join(declaring) if declaring else "no registered project"),
+            "To orient to a specific project or ticket, run `duet orient '@Project'` or `duet orient '@TICKET'`.",
+        ]
+        if errors or warnings:
+            lines.extend(["", "**Diagnostics:**", *(f"* {e}" for e in [*errors, *warnings])])
+        if reading:
+            lines.extend(["", "**Startup reading** (read in order and follow their required reading):"])
+            for idx_num, entry in enumerate(reading, 1):
+                lines.append(f"{idx_num}. `{entry['address']}` → `{entry['path']}`")
+        text = "\n".join(lines)
+        return {
+            "kind": "repository",
+            "is_error": False,
+            "repository": {"address": f"@{alias}.git", "path": str(repo_folder)},
+            "reading": reading,
+            "modules": [],
+            "errors": errors,
+            "warnings": warnings,
+            "text": text,
+        }, text
+
+    def _orient_for_garden(
+        self,
+        entities: list[Entity],
+        refs: dict[int, WorkspaceRef],
+        meta_entities: list[Entity],
+        data_path: Path,
+        errors: list[str],
+    ) -> tuple[dict, str]:
+        if not meta_entities:
+            msg = (
+                'Current directory is outside all registered projects and no meta-enterprise '
+                '(a root project with `"meta": true` in `context.json`) is configured. '
+                'Pass a project or ticket (`duet orient \'@Studio\'` or `duet orient \'@ART042\'`), '
+                'or configure a meta-enterprise root.'
+            )
+            all_errs = [*errors, msg]
+            text = f"Error: {msg}"
+            return {
+                "kind": "garden",
+                "is_error": True,
+                "reading": [],
+                "modules": [],
+                "errors": all_errs,
+                "text": text,
+            }, text
+
+        reading: list[dict[str, str]] = []
+        mod_refs: list[str] = []
+        meta_lines: list[str] = []
+        for meta in meta_entities:
+            folder = self._resolve_drive_path(meta)
+            if folder is None:
+                continue
+            meta_lines.append(f"* `@{meta.name}` (meta-enterprise): `{folder}`")
+            idx = folder / "INDEX.md"
+            if idx.is_file():
+                reading.append({"address": f"@{meta.name}/INDEX.md", "path": str(idx)})
+            m = read_manifest(folder)
+            if m:
+                for mr in m.modules or ():
+                    if mr not in mod_refs:
+                        mod_refs.append(mr)
+
+        other_roots: list[str] = []
+        meta_ids = {m.id for m in meta_entities}
+        for root in get_root_workspace_folders():
+            r_folder = Path(root)
+            ent = self.resolve_workspace(str(r_folder))
+            if ent and ent.parent_id is None and ent.id not in meta_ids:
+                other_roots.append(f"* `@{ent.name}`: `{r_folder}`")
+
+        lines = [
+            f"**User:** `{get_user_name()}`",
+            "**Garden orientation** (no ticket or project selected).",
+            "",
+            "**Paths:**",
+            f"* `@DuetData`: `{data_path}`",
+            *meta_lines,
+            *other_roots,
+        ]
+        mod_names = self._module_names(mod_refs)
+        if mod_names:
+            lines.extend([
+                "",
+                f"**Project modules:** {', '.join(f'`{m}`' for m in mod_names)} "
+                "(load on demand with `duet module load <bundle>:<module>`).",
+            ])
+        if errors:
+            lines.extend(["", "**Diagnostics:**", *(f"* {e}" for e in errors)])
+        if reading:
+            lines.extend(["", "**Startup reading** (read in order and follow their required reading):"])
+            for idx_num, entry in enumerate(reading, 1):
+                lines.append(f"{idx_num}. `{entry['address']}` → `{entry['path']}`")
+        text = "\n".join(lines)
+        return {
+            "kind": "garden",
+            "is_error": False,
+            "reading": reading,
+            "modules": mod_names,
+            "errors": errors,
+            "warnings": [],
+            "text": text,
+        }, text
 
     @_one_registry
     def focus_folders(self, number: str) -> dict:
@@ -1108,20 +1792,18 @@ class OrientationService:
     def _tab_inputs(self, number: str, ref: str) -> dict:
         """What the tab of `number` adds to an agent: its section and what its projects give.
 
-        A bad link or an unknown ticket leaves the projects out (the section
-        reports it); unreadable shelves stop the deploy into the tab.
+        Reads the ticket context once. A bad link or an unknown ticket leaves
+        the projects out; unreadable shelves stop the deploy into the tab.
         """
         try:
-            section = self.tab_section(number)
-            try:
-                context = self._build_ticket_context(number)
-            except (TicketError, TicketLookupError):
-                context = None
+            context = self._build_ticket_context(number)
         except TicketStorageError as exc:
             raise AgentInstallError(ref, f"could not read the ticket shelves for {number}") from exc
+        except (TicketError, TicketLookupError):
+            context = None
         skills, mcp_servers = context_workspace_declarations(context) if context else ([], {})
         return {
-            "section": section,
+            "section": self.tab_section(number),
             "workspace_skills": skills,
             "workspace_mcp_servers": mcp_servers,
             "workspace_modules": context_workspace_modules(context) if context else [],
@@ -1208,9 +1890,8 @@ class OrientationService:
                 f"{PROJECT_FOLDER_AGENT} is installed into project folders over the client's own coding "
                 "instructions and needs keep_coding_instructions: true",
             )
-        with tempfile.TemporaryDirectory(prefix="duet-project-agent-") as tmp:
-            build = build_agent_bundle(spec, repos_path, project_folders, Path(tmp))
-            _prompt_from_agent_build(build, None)
+        build = build_agent_bundle(spec, repos_path, project_folders)
+        _prompt_from_agent_build(build, project_section("Project"))
 
     def _deploy_bundle(self, bundle_ref: str) -> dict:
         """Rebuild everything that uses `bundle_ref`, after checking all of it in staging.
@@ -1247,7 +1928,7 @@ class OrientationService:
                         raise
                     continue
                 if depends_on_bundle or uses_bundle(build.dependencies):
-                    _prompt_from_agent_build(build, None)
+                    _prompt_from_agent_build(build, self.base_section())
                     base_target = self._base_agent_folder(spec.name)
                     _read_prompt_state(base_target, _SymlinkGuard(base_target, [], strict=True))
                     affected_agents.append(spec)
@@ -1262,25 +1943,38 @@ class OrientationService:
                 ]
                 check_modules(mod_refs, repos_path, project_folders)
 
-            # Projects whose own `skills` use the bundle. Their tabs are refreshed below either
-            # way; their folders only if Duet has deployed into them before.
+            # Projects whose own `skills` use the bundle, or that already run `GeneralPurpose`
+            # when `GeneralPurpose` itself depends on the bundle. Undeployed folders stay untouched.
+            gp_affected = any(s.name == PROJECT_FOLDER_AGENT for s in affected_agents)
             affected_projects: list[Path] = []
             skill_affected_projects: set[str] = set()
             for ref in self._workspace_refs():
-                manifest = read_manifest(ref.folder)
-                if not (manifest and manifest.skills):
+                deployed_already = _has_duet_deploy(ref.folder)
+                if deployed_already and gp_affected:
+                    manifest = self._deploy_manifest(ref.folder)
+                    if not manifest:
+                        raise AgentDeployError(str(ref.folder), "the project has no readable manifest")
+                else:
+                    manifest = read_manifest(ref.folder)
+                skill_uses = False
+                if manifest and manifest.skills:
+                    direct = any(s == bundle_ref or s.startswith(prefix) for s in manifest.skills)
+                    with tempfile.TemporaryDirectory(prefix="duet-proj-skills-") as tmp:
+                        _, skill_deps = stage_standalone_skills(
+                            manifest.skills, Path(tmp), repos_path, project_folders, strict=False, warnings=[]
+                        )
+                    skill_uses = direct or uses_bundle(skill_deps)
+                if skill_uses:
+                    skill_affected_projects.add(ref.name)
+                if not (skill_uses or gp_affected):
                     continue
-                direct = any(s == bundle_ref or s.startswith(prefix) for s in manifest.skills)
-                with tempfile.TemporaryDirectory(prefix="duet-proj-skills-") as tmp:
-                    _, skill_deps = stage_standalone_skills(
-                        manifest.skills, Path(tmp), repos_path, project_folders, strict=False, warnings=[]
-                    )
-                if not (direct or uses_bundle(skill_deps)):
+                if not deployed_already:
                     continue
-                skill_affected_projects.add(ref.name)
-                if not _has_duet_deploy(ref.folder):
-                    continue
-                _read_prompt_state(ref.folder, _SymlinkGuard(ref.folder, []))
+                if not gp_affected:
+                    manifest = self._deploy_manifest(ref.folder)
+                    if not manifest:
+                        raise AgentDeployError(str(ref.folder), "the project has no readable manifest")
+                _read_prompt_state(ref.folder, _SymlinkGuard(ref.folder, [], strict=True))
                 if not affected_projects:
                     self._preflight_project_agent(repos_path, project_folders)
                 affected_projects.append(ref.folder)
@@ -1406,7 +2100,7 @@ class OrientationService:
         """
         project_folders = self._build_workspace_folders()
         spec = find_agent(agent_name, project_folders)
-        inputs = self._tab_inputs(ticket, spec.prompt_ref) if ticket is not None else {}
+        inputs = self._tab_inputs(ticket, spec.prompt_ref) if ticket is not None else {"section": self.base_section()}
         return _deploy_agent_environment(
             spec,
             target,

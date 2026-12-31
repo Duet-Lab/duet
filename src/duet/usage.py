@@ -5,14 +5,18 @@ from __future__ import annotations
 import argparse
 import difflib
 import json
+import re
 import sys
 from pathlib import Path
 from textwrap import fill
+
+from duet.resources import read_guide
 
 GROUPS = {
     "project": "List projects or refresh the registry",
     "ticket": "Inspect and manage tickets",
     "path": "Resolve @addresses",
+    "module": "Load skill-modules and run their scripts",
     "agent": "List agents available for a job",
     "instructions": "Deploy project or agent instructions",
     "shell": "Workspace operations for client integrations",
@@ -28,7 +32,11 @@ TICKET = "{text, is_error, tickets}"
 BOARD = "{project, workspace, owner, code, tickets, actions, inherit_from, scan_error}"
 # The command map, group help, guide and examples all use this list.
 COMMANDS = {
-    "orient": ("Get the current window or folder orientation", "{text}", "."),
+    "orient": (
+        "Orient to a ticket, project, or workspace directory",
+        "{kind, is_error, reading, modules, errors, text, ...}",
+        "'@ART042'",
+    ),
     "project list": ("List registered projects without scanning", "{projects}", ""),
     "project scan": ("Rebuild the registry and publish its caches", "{status, errors, ...}", ""),
     "ticket list": ("Browse a project or filter its tickets", TICKET, "--project Studio"),
@@ -44,6 +52,17 @@ COMMANDS = {
                             "ART042 --repo Palette --branch ART042_ColorStudy"),
     "path resolve": ("Resolve @addresses in order, including missing files", "{paths}",
                      "'@ART042/Plan.md' '@Studio'"),
+    "module list": ("List installed skill-modules across bundles", "{modules}", ""),
+    "module load": (
+        "Print a skill-module's file map and runnable scripts",
+        "{name, address, folder, entry, references, files, commands}",
+        "architect:helpers",
+    ),
+    "module run": (
+        "Run a skill-module script with @address expansion",
+        "streams script output directly (no --json)",
+        "genesis:instruction-craft make_portrait.py -- in.png out.png",
+    ),
     "agent list": ("List agents with visibility and rank", "{agents}", "--project Studio"),
     "instructions deploy": ("Replace installed instructions for a target", "{status, ...}", "'@Studio'"),
     "shell data-path": ("Locate DuetData without the registry", "{path}", ""),
@@ -74,8 +93,9 @@ COMMANDS = {
     "shell turn report": ("Validate and echo a report", "{text}", '{"report":"### Results"}'),
 }
 DETAILS = {
-    "orient": "Read only. Use the exact project folder, not a parent or a checkout. "
-              "The first ticket folder wins unless --ticket is set. The ticket does not make PATH a project.",
+    "orient": "Read only. Accepts any mix of workspace directories, @Project, and TICKET or @TICKET "
+              "(defaults to the current directory). Walks up from subfolders to the enclosing ticket or "
+              "project, or falls back to the meta-enterprise root outside projects.",
     "project list": "Roots follow settings; other projects are alphabetical. Use id and parent_id within this response.",
     "project scan": "Walk all configured roots. An incomplete walk leaves the previous registry intact. "
                     "If sandboxed, request access to all blocked folders together. Check errors even on success.",
@@ -96,6 +116,12 @@ DETAILS = {
     "path resolve": "Quote each @address. Use @Palette.git for the main clone, @Palette.wt-ART042 for the "
                     "ticket worktree. A ticket number survives renames and moves. Inspect each item for error "
                     "or for path, root, exists, nearest, ticket and optional branch_lines.",
+    "module list": "Read only. Lists every installed <bundle>:<module> across active bundles with its source @address.",
+    "module load": "Read only. Resolves <bundle>:<module> from installed bundles and prints its entry file, "
+                   "references, assets, and runnable commands. Read the entry file whole before acting.",
+    "module run": "Resolves <bundle>:<module> from installed bundles, expands @address and --opt=@address "
+                  "arguments (use @@ for a literal leading @) to local absolute paths, and runs .py (uv), "
+                  ".ts (Deno with first-line permissions), or Godot project folders.",
     "instructions deploy": "Only with permission. Use an agent name, @Studio or a project path such as ./Studio, "
                            "or @Studio/instructions/palette for a bundle. Without --ticket this can update "
                            "multiple environments. Inspect status, warnings and errors; symlinks may be skipped.",
@@ -118,7 +144,9 @@ DETAILS = {
 SETUP = {"backend": ("status", "start", "stop", "restart", "deploy"), "host": ("update",), "vsix": ("update",)}
 GUIDES = {"projects": ("orient", "project"), "tickets": ("ticket",),
           "paths": ("path",), "agents": ("agent", "instructions")}
+PROSE_GUIDES = ("intro", "concepts", "modules")
 EXIT = "Exit: 0 success, 1 operation failed, 2 usage error."
+_TICKET_HINT_RE = re.compile(r"^[A-Z]{3}(?:\d{3}|[A-Z]\d{2})$", re.IGNORECASE)
 
 
 class UsageError(ValueError):
@@ -135,10 +163,11 @@ def overview(group: str = "") -> str:
              """Duet — Work with projects, tickets, and agents.
 
 Start with what you have
+  New to Duet?       duet guide intro
+  Orient to work     duet orient '@ART042'   (or duet orient .)
   A ticket number    duet ticket show ART042
   An @address        duet path resolve '@ART042/Plan.md'
-  A project window   duet orient .
-  New to Duet?       duet guide""", "", "Commands"]
+  A skill-module     duet module load architect:helpers""", "", "Commands"]
     for name, (summary, _, _) in COMMANDS.items():
         if name.rpartition(" ")[0] == group:
             if group == "ticket" and name == "ticket create":
@@ -148,9 +177,9 @@ Start with what you have
         if name.rpartition(" ")[0] == group:
             lines.append(f"  {name.split()[-1]:15}{summary}")
     if not group:
-        lines.extend(["  guide          Find examples and JSON output formats",
+        lines.extend(["  guide          Read the Duet introduction and handbook chapters",
                       "", "Setup during migration: backend, host, vsix",
-                      "More: duet guide commands     Details: duet ticket move --help"])
+                      "More: duet guide     All commands: duet guide commands"])
     else:
         lines.append(f"\nDetails: duet {group} <command> --help")
     return "\n".join(lines)
@@ -170,13 +199,26 @@ def example(name: str) -> str:
     return f"duet {name} {sample}".rstrip()
 
 
+def guide_chapters_block() -> str:
+    return (
+        "Chapters (duet guide <chapter>)\n"
+        "  intro     Core Duet rules and startup orientation\n"
+        "  concepts  Projects, meta-enterprises, tickets, addresses, and modules\n"
+        "  projects  Orient a workspace and manage the project registry\n"
+        "  tickets   Inspect, create, edit, and move tickets\n"
+        "  paths     Resolve @addresses on this machine\n"
+        "  modules   Load skill-modules and run module scripts\n"
+        "  agents    Discover agents and deploy instructions\n"
+        "  json      Use Duet in scripts\n"
+        "  commands  List all commands including integrations and setup"
+    )
+
+
 def guide(args: list[str]) -> str:
     if not args or args in (["--help"], ["-h"]):
-        return ("duet guide <chapter>\n\n  projects  Find projects and orient a window\n"
-                "  tickets   Inspect, create, and move tickets\n  paths     Resolve @addresses\n"
-                "  agents    Discover agents and deploy instructions\n  json      Use Duet in scripts\n"
-                "  commands  List all commands including integrations and setup\n\n"
-                "Try: duet guide tickets   or   duet ticket show --help")
+        return f"{read_guide('intro')}\n\n{guide_chapters_block()}"
+    if len(args) == 1 and args[0] in PROSE_GUIDES:
+        return read_guide(args[0])
     if args == ["json"]:
         return ("Append --json to a command for one UTF-8 object on stdout. Progress goes to stderr.\n"
                 "Example: duet ticket show ART042 --json\n"
@@ -185,10 +227,16 @@ def guide(args: list[str]) -> str:
                 f"{EXIT} Never infer that it is safe to retry a write from the exit code alone.")
     if args == ["commands"]:
         lines = [f"duet {name:26} {row[0]}" for name, row in COMMANDS.items()]
-        lines += ["duet guide", "duet help <command>"] + [f"duet {group} {action}"
+        lines += ["duet guide [chapter]", "duet help <command>"] + [f"duet {group} {action}"
                      for group, actions in SETUP.items() for action in actions]
         return "\n".join(lines)
     if len(args) != 1 or args[0] not in GUIDES:
+        target = args[0] if args else ""
+        if target.startswith("@") or target in (".", "..") or "/" in target or "\\" in target or _TICKET_HINT_RE.fullmatch(target):
+            raise UsageError(
+                f"Unknown guide chapter {target!r}. `duet guide` shows static chapters; "
+                f"to orient to a live ticket, project, or folder, run: duet orient '{target}'"
+            )
         raise UsageError("Unknown guide chapter. See: duet guide")
     return "\n\n".join(f"{example(name)}\n{fill(DETAILS.get(name, summary), 78)}"
                         for name, (summary, _, _) in COMMANDS.items() if name.split()[0] in GUIDES[args[0]])
@@ -225,14 +273,22 @@ def parser_for(name: str) -> Parser:
     if name in INPUT_COMMANDS:
         add("--input", required=True, metavar="FILE|-", help="read one UTF-8 JSON object from FILE or stdin (-)")
     elif name == "orient":
-        add("path", nargs="?", default=".", help="first folder of the window (default: current directory)")
+        add("targets", nargs="*", metavar="TARGET",
+            help="workspace folders, @Project, or TICKET / @TICKET (default: current directory)")
         add("--folder", dest="additional_folders", metavar="PATH", action="append",
             help="another window folder; repeat in order")
-        add("--ticket", metavar="NUMBER", help="override the window ticket")
-        add("--key", help="only when supplied by your instructions")
-        add("--interpretation", help="only when supplied by your instructions")
+        add("--ticket", metavar="NUMBER", help="explicit ticket number")
     elif name in ("path resolve", "shell path locate"):
         add("addresses", nargs="+", metavar="ADDRESS")
+    elif name == "module list":
+        add("--bundle", help="filter by installed bundle name")
+    elif name == "module load":
+        add("module", metavar="BUNDLE:MODULE", help="full module name, e.g. architect:helpers")
+    elif name == "module run":
+        add("module", metavar="BUNDLE:MODULE", help="full module name, e.g. genesis:instruction-craft")
+        add("script", metavar="SCRIPT", help="script file or Godot folder in the module's scripts/ directory")
+        add("args", nargs="*", metavar="ARG", help="arguments passed to the script (put -- before script flags)")
+        return parser
     elif name == "agent list":
         choice = parser.add_mutually_exclusive_group()
         choice.add_argument("--ticket", metavar="NUMBER", help="agents for this ticket")
@@ -275,6 +331,26 @@ def parser_for(name: str) -> Parser:
     return parser
 
 
+def show_help(argv: list[str]) -> None:
+    """Print help for a group or command without ever executing a command."""
+    name = ""
+    args = list(argv)
+    while not name or name in GROUPS:
+        if not args:
+            print(overview(name))
+            return
+        word = args.pop(0)
+        candidate = f"{name} {word}".strip()
+        if not word or word != word.strip() or " " in word or candidate not in GROUPS and candidate not in COMMANDS:
+            choices = [key.split()[-1] for key in (*GROUPS, *COMMANDS) if key.rpartition(" ")[0] == name]
+            near = difflib.get_close_matches(word, choices, n=1)
+            prefix = f"duet {name}".rstrip()
+            hint = f"Did you mean '{prefix} {near[0]}'?" if near else f"See: {prefix} --help"
+            raise UsageError(f"Unknown command {word!r}. {hint}")
+        name = candidate
+    parser_for(name).parse_args(["--help"])
+
+
 def parse(argv: list[str]) -> tuple[str, dict] | None:
     """Resolve only literal command names. No option or verb abbreviations."""
     name = ""
@@ -294,6 +370,31 @@ def parse(argv: list[str]) -> tuple[str, dict] | None:
         name = candidate
 
     parser = parser_for(name)
+    if name == "module run":
+        if not args or args[0] in ("-h", "--help") or (len(args) == 1 and args[0] != "--" and args[0].startswith("-")):
+            parser.parse_args(["--help"])
+            return None
+        if len(args) >= 2 and args[1] in ("-h", "--help") and not args[0].startswith("-"):
+            parser.parse_args(["--help"])
+            return None
+        if args[0].startswith("-"):
+            parser.error(f"unrecognized option {args[0]!r} before MODULE")
+        if len(args) < 2 or (args[1].startswith("-") and args[1] != "--"):
+            if len(args) < 2:
+                parser.error("the following arguments are required: SCRIPT")
+            parser.error(f"unrecognized option {args[1]!r} before SCRIPT; put -- after SCRIPT to pass flags to the script")
+        if args[1] == "--":
+            parser.error("the following arguments are required: SCRIPT")
+        module_name, script_name = args[0], args[1]
+        rest = args[2:]
+        if rest[:1] == ["--"]:
+            rest = rest[1:]
+        if not _valid_module_token(module_name):
+            parser.error("expected a module name <bundle>:<module> (for example genesis:instruction-craft), not a path")
+        if not script_name.strip() or "/" in script_name or "\\" in script_name or script_name in (".", ".."):
+            parser.error("expected a script file or Godot folder name in scripts/, not a path")
+        return name, {"module": module_name, "script": script_name, "args": rest}
+
     seen = set()
     for arg in args:
         if arg == "--":
@@ -319,22 +420,52 @@ def parse(argv: list[str]) -> tuple[str, dict] | None:
     return name, fields
 
 
+def _valid_module_token(value: str) -> bool:
+    """Syntax check for module specifiers (`<bundle>:<module>` or bare `<module>` for a bundle hint)."""
+    import unicodedata
+
+    if not value or any(ch.isspace() for ch in value) or "/" in value or "\\" in value:
+        return False
+    parts = value.split(":")
+    if len(parts) not in (1, 2):
+        return False
+    token_re = re.compile(r"^\w[\w.-]*$", re.UNICODE)
+    return all(
+        bool(p)
+        and p == unicodedata.normalize("NFC", p)
+        and p not in (".", "..")
+        and bool(token_re.fullmatch(p))
+        for p in parts
+    )
+
+
 def _prepare(parser, name, fields):
     for key, value in fields.items():
         if isinstance(value, list) and any(not item.strip() for item in value):
             parser.error(f"empty value for {key.replace('_', '-')}")
         if key != "additional_projects" and isinstance(value, str) and not value.strip():
             parser.error(f"empty {key.replace('_', '-')}")
+    if name == "module load" and not _valid_module_token(fields["module"]):
+        parser.error("expected a module name <bundle>:<module> (for example genesis:instruction-craft), not a path")
     if name == "instructions deploy":
         target = fields["target"]
         if not target.startswith("@") and (target in (".", "..") or "/" in target or "\\" in target):
             fields["target"] = str(Path(target).absolute())
     if name == "orient":
-        for folder in [fields["path"], *fields.get("additional_folders", [])]:
-            if folder.startswith("@"):
-                parser.error("expected a folder, not an @address; use duet ticket show NUMBER or duet path resolve ADDRESS")
-        fields["path"] = str(Path(fields["path"]).absolute())
+        resolved_targets = []
+        for item in fields.get("targets", []):
+            stripped = item.strip()
+            if stripped.startswith("@") or _TICKET_HINT_RE.fullmatch(stripped):
+                resolved_targets.append(stripped)
+            elif stripped in (".", "..") or "/" in stripped or "\\" in stripped or Path(stripped).exists():
+                resolved_targets.append(str(Path(stripped).absolute()))
+            else:
+                resolved_targets.append(stripped)
+        fields["targets"] = resolved_targets
         if "additional_folders" in fields:
+            for folder in fields["additional_folders"]:
+                if folder.startswith("@"):
+                    parser.error("expected a folder path after --folder, not an @address; pass @addresses as positional TARGET arguments")
             fields["additional_folders"] = [str(Path(p).absolute()) for p in fields["additional_folders"]]
     if name in ("ticket list", "ticket create") and not (
             fields.get("project") or fields.get("code") or fields.get("parent", "").lower() not in ("", "unsorted")):

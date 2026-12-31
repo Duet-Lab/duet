@@ -1141,6 +1141,7 @@ class TestTabContext:
         builder, service, lab = _lab(tmp_path, db, monkeypatch, ticket_code="LAB",
                                     git_repos={"P": "https://example.org/p", "Q": "https://example.org/q"},
                                     reference_repos={"Private": "https://example.org/o"})
+        ManifestBuilder.workspace(lab.parent, "Root", meta=True)
         ManifestBuilder.workspace(lab / "A", "A", ticket_code="inherit",
                                   git_repos={"R": "https://example.org/r", "S": "https://example.org/s"},
                                   reference_repos={"Book": "https://example.org/book"})
@@ -1152,25 +1153,26 @@ class TestTabContext:
 
     def test_shared_context(self, context):
         service, lab, group, child = context
-        answer = service.tab_context("LAB001")
-        assert answer.startswith("**User:** `Human`\n\n**Context:**\n\n```text\n")
+        assert "duet orient '@LAB001'" in service.tab_section("LAB001")
+        body, answer = service.orient(["@LAB001"])
+        assert not body["is_error"]
+        assert answer.startswith("**User:** `Human`\n**Ticket:** `@LAB001` Task — task, in backlog")
         tree = answer.split("```text\n")[1].split("```")[0]
-        assert [tuple(part.strip() for part in line.split("←")) for line in tree.splitlines()] == [
-            ("Root", "Enterprise"), ("└── Lab", "Business"), ("├── A", "Business Desk"),
-            ("├── B", "Business Desk"), ("└── LAB001", "Focus Ticket")]
-        assert "**Ticket code:** `LAB`, owned by `@Lab`." in answer
-        assert "**Focus ticket:** `@LAB001` Task — task, in backlog." in answer
+        rows = [tuple(part.strip() for part in line.split("←")) for line in tree.splitlines() if line.strip()]
+        assert rows == [
+            ("Root", "Meta Project"), ("└── Lab", "Business"), ("├── A", "Business Desk"),
+            ("├── B", "Business Desk"), ("└── LAB001", "Ticket")]
+        assert "owner: `@Lab`, code: `LAB`" in answer
         assert "**Additional projects:** `@A`, `@B` (inherited from `@LABX01`)." in answer
-        assert "**Errors:**" not in answer and "main" not in answer
+        assert "**Diagnostics:**" not in answer and "main" not in answer
         assert str(group) not in answer
-        steps = answer.split("**Next immediate steps:**")[1]
-        assert [line.split("`")[1] for line in steps.splitlines() if "`" in line] == [
+        assert [r["path"] for r in body["reading"]] == [
             str(w / "INDEX.md") for w in [lab.parent, lab, lab / "A", lab / "B", child.parent]]
         assert answer.index("@R.git") < answer.index("@S.git") < answer.index("@P.git") < answer.index("@Q.git")
         assert "@Book.git" in answer and "@Private.git" not in answer
         group.write_text('---\nadditional-projects: ["@B", "@A"]\n---\n', encoding="utf-8")
-        swapped = service.tab_context("LAB001")
-        assert set(steps.splitlines()) == set(swapped.split("**Next immediate steps:**")[1].splitlines())
+        swapped_body, _ = service.orient(["@LAB001"])
+        assert {r["path"] for r in body["reading"]} == {r["path"] for r in swapped_body["reading"]}
         window = service.get_orientation(str(lab), ticket="LAB001")
         reads = [line.split("`")[1] for line in window.splitlines() if line.startswith("* Read ")]
         assert reads == [str(w / "INDEX.md") for w in [lab.parent, lab, lab / "B", lab / "A", child.parent]]
@@ -1181,29 +1183,29 @@ class TestTabContext:
     def test_source_errors_and_live_repair(self, context):
         service, lab, group, child = context
         group.write_text('---\nadditional-projects: ["@A", "@Missing"]\n---\n', encoding="utf-8")
-        answer = service.tab_context("LAB001")
+        _, answer = service.orient(["@LAB001"])
         assert "`@LABX01/INDEX.md` (`additional-projects`): No registered project named `@Missing`." in answer
         assert "@R.git" in answer and "@P.git" not in answer
         group.write_text('---\nadditional-projects: ["@A"]\n---\n', encoding="utf-8")
-        assert "**Errors:**" not in service.tab_context("LAB001")
+        assert "**Diagnostics:**" not in service.orient(["@LAB001"])[1]
         (lab / "A" / "INDEX.md").unlink()
-        answer = service.tab_context("LAB001")
-        assert "**Errors:**" in answer and str(lab / "A" / "INDEX.md") not in answer
+        _, answer = service.orient(["@LAB001"])
+        assert "**Diagnostics:**" in answer and str(lab / "A" / "INDEX.md") not in answer
         assert "@P.git" not in answer and "@R.git" not in answer
         child.write_text("---\nadditional-projects: []\n---\n", encoding="utf-8")
-        answer = service.tab_context("LAB001")
+        _, answer = service.orient(["@LAB001"])
         assert "@P.git" in answer and "@Private.git" in answer
         child.unlink()
-        answer = service.tab_context("LAB001")
+        _, answer = service.orient(["@LAB001"])
         assert str(child.parent) in answer and str(child) not in answer
-        assert "@P.git" not in answer and "**Errors:**" in answer
-        answer = service.tab_context("LAB999")
-        assert "**Errors:**" in answer and "**Context:**" not in answer
+        assert "@P.git" not in answer and "**Diagnostics:**" in answer
+        missing_body, answer = service.orient(["@LAB999"])
+        assert missing_body["is_error"] and "LAB999" in answer and "**Context:**" not in answer
 
     def test_no_raw_instructions(self, context):
         service, _, group, _ = context
         group.write_text('---\nadditional-projects: ["@Missing```\\n# Heading", "@B"]\n---\nsecret body', encoding="utf-8")
-        answer = service.tab_context("LAB001")
+        _, answer = service.orient(["@LAB001"])
         assert "\n# Heading" not in answer and "secret body" not in answer
         assert "````@Missing```\\u000a# Heading````" in answer
 
@@ -1225,18 +1227,18 @@ class TestTabContext:
         Scanner(db, repos_path=builder.get_repos_path()).scan()
         ticket = _ticket(root, "archive", "ABCA01_Old", 'additional-projects: ["@Root", "@Leaf"]\n')
         service = OrientationService(db)
-        answer = service.tab_context("ABCA01")
-        assert "**Errors:**" not in answer, answer
+        _, answer = service.orient(["@ABCA01"])
+        assert "**Diagnostics:**" not in answer, answer
         tree = answer.split("```text\n")[1].split("```")[0]
         assert "Agent" not in tree and "Unrelated" not in answer
         assert "└── ABCA01" in tree and "\n\nOther" in tree and "└── Middle" in tree
         assert "@Up.git" in answer and "closed (archived)" in answer
         (middle / "context.json").unlink()
-        answer = service.tab_context("ABCA01")
-        assert "**Errors:**" in answer and "@Up.git" not in answer
+        _, answer = service.orient(["@ABCA01"])
+        assert "**Diagnostics:**" in answer and "@Up.git" not in answer
         assert "\n\nLeaf" in answer and str(leaf / "INDEX.md") in answer
         (ticket / "INDEX.md").write_text('---\nadditional-projects: ["@Agent"]\n---\n', encoding="utf-8")
-        answer = service.tab_context("ABCA01")
+        _, answer = service.orient(["@ABCA01"])
         assert "No registered project named `@Agent`." in answer
 
     def test_roles_and_conflicting_addresses(self, context):
@@ -1244,7 +1246,7 @@ class TestTabContext:
         ManifestBuilder.workspace(lab / "B", "B", ticket_code="inherit",
                                   git_repos={"Book": "https://example.org/book.git/",
                                              "S": "https://example.org/elsewhere"})
-        answer = service.tab_context("LABX01")
+        _, answer = service.orient(["@LABX01"])
         assert answer.count("@Book.git") == 1 and "reference in `@A`" in answer
         assert "@S.git" not in answer and "Conflicting" in answer and "https://" not in answer
 

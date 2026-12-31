@@ -37,7 +37,7 @@ def call(*args, status=0, stdin=None, machine=True):
 def profile(tmp_path, monkeypatch):
     project = tmp_path / "Studio"
     project.mkdir()
-    (project / "context.json").write_text('{"version":4}', encoding="utf-8")
+    (project / "context.json").write_text('{"version":4,"meta":true}', encoding="utf-8")
     (project / "INDEX.md").write_text(
         "---\nfolder-type: project\nname: Studio\nticket-code: ART\n---\n", encoding="utf-8")
     desk = project / "Paint"
@@ -79,8 +79,17 @@ def test_help_is_offline_and_examples_parse():
     assert "duet ticket show" in call("ticket", "shwo", status=2)["error"]
     assert "repeating" in call("help", "ticket", "create", machine=False).lower()
     assert "duet shell tab new" in call("guide", "commands", machine=False)
+    assert "Duet organizes work into registered projects and numbered tickets." in call("guide", "intro", machine=False)
+    assert "## Meta-enterprise and project tree" in call("guide", "concepts", machine=False)
+    assert "duet module load" in call("guide", "modules", machine=False)
+    assert "duet orient" in call("guide", machine=False)
+    assert "duet orient '@ART001'" in call("guide", "@ART001", status=2, machine=False)
+    # `duet help module run ...` must print help and NEVER execute the script.
+    run_help = call("help", "module", "run", "example:demo", "boom.py", machine=False)
+    assert "usage: duet module run" in run_help
     assert set(usage.COMMANDS) == set(SHELL) | set(TICKETS) | {
-        "agent list", "instructions deploy", "orient", "path resolve", "project list", "project scan",
+        "agent list", "instructions deploy", "module list", "module load", "module run",
+        "orient", "path resolve", "project list", "project scan",
         "shell data-path", "shell turn plan", "shell turn report",
     }
     for name in usage.COMMANDS:
@@ -99,7 +108,9 @@ def test_help_is_offline_and_examples_parse():
     ["ticket", "move", "ART001", "--to", "archive", "--park", "A=branch"],
     ["ticket", "move", "ART001", "--to", "backlog", "--park", "A=branch", "--drop-parked", "A"],
     ["agent", "list", "--ticket", "ART001", "--project", "Studio"],
-    ["orient", "@ART001"],
+    ["orient", "--unknown-flag"],
+    ["module", "load", "bad/path"],
+    ["module", "run", "b:m"],
     ["shell", "page", "save", "--input", "-"],
 ])
 def test_bad_syntax_before_setup(args):
@@ -118,7 +129,7 @@ def test_registry_is_explicit(profile):
     call("project", "scan")
     before = db.stat().st_mtime_ns
     assert [p["name"] for p in call("project", "list")["projects"]] == ["Studio", "Paint"]
-    assert "Studio" in call("orient", "Studio")["text"]
+    assert "Studio" in call("orient", "@Studio")["text"]
     assert db.stat().st_mtime_ns == before
     assert not (profile / "backend").exists()
 
@@ -130,9 +141,11 @@ def test_ticket_lifecycle_and_orientation(scanned, monkeypatch):
     card = call("ticket", "show", "ART001")
     assert not card["is_error"] and "Resolved 1" not in card["text"]
     folder = Path(card["tickets"][0]["folder"])
-    assert "ART001" in call("orient", "Studio", "--folder", str(folder))["text"]
-    assert "ART001" in call("orient", "Studio", "--ticket", "ART001")["text"]
-    assert "outside Duet" in call("orient", ".", "--ticket", "ART001")["text"]
+    assert "ART001" in call("orient", "@Studio", "--folder", str(folder))["text"]
+    assert "ART001" in call("orient", "@Studio", "--ticket", "ART001")["text"]
+    assert "ART001" in call("orient", ".", "--ticket", "ART001")["text"]
+    assert "ART001" in call("orient", "@ART001")["text"]
+    assert "ART001" in call("orient", "ART001")["text"]
     overview = call("ticket", "list", "--code", "ART", machine=False)
     assert "duet ticket show ART001" in overview and "tickets(" not in overview
     assert "tickets(" in call("ticket", "list", "--code", "ART")["text"]
@@ -349,7 +362,7 @@ def test_blocked_roots_are_reported_together_before_any_action(scanned):
             assert str(folder) in error["error"]
         assert "together" in error["error"] and "stop and tell the user" in error["error"]
         assert str(base / "Studio") not in error["error"]
-    text = call("orient", "Studio", status=1, machine=False)
+    text = call("orient", "@Studio", status=1, machine=False)
     assert all(str(folder) in text for folder in blocked)
     assert before == {path: path.read_bytes() for path in (scanned / "data").iterdir()}
     assert not (base / "Studio/work").exists() and not (scanned / "workspaces").exists()
@@ -437,3 +450,139 @@ def test_denied_lock_metadata_does_not_hide_other_blocked_roots(scanned, monkeyp
     with pytest.raises(access.AccessError) as caught:
         access.require_cli_access(scanned, "ticket show")
     assert str(root) in str(caught.value) and str(lock.parent) in str(caught.value)
+
+
+def test_orient_distillation_and_meta_integrity(scanned):
+    studio = scanned.parent / "Studio"
+    paint = studio / "Paint"
+    # Live `"meta": true` in `context.json` is enforced across garden, ticket, and operational CLI calls.
+    garden = call("orient", str(Path.home()))
+    assert garden["kind"] == "garden" and not garden["is_error"]
+    assert any(r["address"] == "@Studio/INDEX.md" for r in garden["reading"])
+
+    (studio / "context.json").write_text('{"version":4,"meta":false}', encoding="utf-8")
+    err = call("orient", str(Path.home()), status=1)
+    assert err["is_error"] and "meta-enterprise" in err["text"]
+    assert "meta-enterprise" in call("orient", "@Studio", status=1)["text"]
+    # Corrupting context.json must NOT fall back to the stale DB meta=True flag, while `project list` and `project scan` stay unblocked.
+    (studio / "context.json").write_text("{corrupt", encoding="utf-8")
+    assert call("orient", "@Studio", status=1)["is_error"]
+    assert call("project", "list")["projects"]
+    (studio / "context.json").write_text('{"version":4,"meta":true}', encoding="utf-8")
+    assert call("project", "scan")["status"] == "completed"
+
+    # Unrecognized bare targets fail loudly instead of silently returning garden orientation.
+    forgot_at = call("orient", "Paint", status=1)
+    assert forgot_at["is_error"] and "@Paint" in forgot_at["text"]
+    missing_dir = call("orient", str(scanned.parent / "no-such-folder"), status=1)
+    assert missing_dir["is_error"] and "does not exist" in missing_dir["text"]
+
+    # Project subfolder walk-up + project modules reporting.
+    mod_dir = studio / "instructions/art/modules/sketch"
+    mod_dir.mkdir(parents=True)
+    (mod_dir / "main.md").write_text("---\nread_when: sketching\n---\nSketch body.\n", encoding="utf-8")
+    (paint / "context.json").write_text(
+        '{"version":4,"modules":["@Studio/instructions/art/modules/sketch"]}', encoding="utf-8"
+    )
+    deep = paint / "drafts/2026"
+    deep.mkdir(parents=True)
+    proj_orient = call("orient", str(deep))
+    assert proj_orient["kind"] == "project" and proj_orient["project"]["name"] == "Paint"
+    assert "art:sketch" in proj_orient["modules"] and "`art:sketch`" in proj_orient["text"]
+
+    # Multi-root directory list + ticket distillation + BB tab agent environment folder.
+    t_studio = call("ticket", "create", "RootTask", "--project", "Studio")["tickets"][0]
+    ticket = call("ticket", "create", "Canvas", "--project", "Paint")["tickets"][0]
+    ticket_folder = Path(ticket["folder"])
+    multi = call("orient", str(studio), str(ticket_folder))
+    assert multi["kind"] == "ticket" and multi["ticket"]["number"] == "ART002"
+    assert "art:sketch" in multi["modules"]
+
+    # Mixed ticket + extra `@Project` target includes the extra project's modules.
+    mixed = call("orient", f"@{t_studio['number']}", "@Paint")
+    assert mixed["kind"] == "ticket" and "art:sketch" in mixed["modules"]
+
+    # Multiple tickets emit a clear Note; missing ticket still returns meta-enterprise reading.
+    two_tickets = call("orient", "@ART001", "@ART002")
+    assert "Multiple tickets were given" in two_tickets["text"]
+    missing_ticket = call("orient", "@ART999", status=1)
+    assert missing_ticket["is_error"] and any(r["address"] == "@Studio/INDEX.md" for r in missing_ticket["reading"])
+
+    # `@Repo.git` address is accepted directly by `duet orient`.
+    repo_clone = scanned / "repos/Palette.git"
+    repo_clone.mkdir(parents=True)
+    (repo_clone / "README.md").write_text("# Palette\n", encoding="utf-8")
+    repo_orient = call("orient", "@Palette.git")
+    assert repo_orient["kind"] == "repository" and repo_orient["repository"]["address"] == "@Palette.git"
+
+    bb_env = scanned / "workspaces/bb/ART/ART002/Editor"
+    bb_env.mkdir(parents=True)
+    from_bb = call("orient", str(bb_env))
+    assert from_bb["kind"] == "ticket" and from_bb["ticket"]["number"] == "ART002"
+
+    # `--json` before subcommand, and human-readable `agent list` + `instructions deploy`.
+    pre_json = subprocess.run([*CLI, "--json", "project", "list"], capture_output=True, timeout=30, check=True)
+    assert [p["name"] for p in json.loads(pre_json.stdout.decode())["projects"]] == ["Studio", "Paint"]
+
+    agent = studio / "instructions/art/agents/Editor.md"
+    agent.parent.mkdir(parents=True, exist_ok=True)
+    agent.write_text(
+        '---\nname: Editor\nicon: 🎨\ndescription: Art editor\nmodules:\n  - "@Studio/instructions/art/modules/sketch"\n---\nPrompt.\n\n{{{duet.catalog}}}\n',
+        encoding="utf-8",
+    )
+    human_agents = call("agent", "list", machine=False)
+    assert "Editor" in human_agents and "@Studio" in human_agents and "Art editor" in human_agents
+    human_deploy = call("instructions", "deploy", "Editor", machine=False)
+    assert "Deployed agent instructions" in human_deploy and "Editor" in human_deploy
+
+
+def test_module_list_load_and_run(scanned):
+    studio = scanned.parent / "Studio"
+    bundle = studio / "instructions/art"
+    py_mod = bundle / "modules/sketch"
+    (py_mod / "scripts").mkdir(parents=True)
+    (py_mod / "references").mkdir(parents=True)
+    (py_mod / "main.md").write_text("---\nread_when: sketching\n---\nRead `references/tips.md`.\n", encoding="utf-8")
+    (py_mod / "references/tips.md").write_text("Sharp pencil.\n", encoding="utf-8")
+    (py_mod / "scripts/echo_args.py").write_text(
+        '"""Echo resolved arguments."""\nimport json, sys\n'
+        'if __name__ == "__main__":\n    print(json.dumps(sys.argv[1:]))\n',
+        encoding="utf-8",
+    )
+    skill_mod = bundle / "modules/palette"
+    skill_mod.mkdir(parents=True)
+    (skill_mod / "SKILL.md").write_text("---\nname: palette\ndescription: Pick colors\n---\nUse {{raw}} colors.\n", encoding="utf-8")
+    agent = bundle / "agents/Editor.md"
+    agent.parent.mkdir(parents=True)
+    agent.write_text(
+        '---\nname: Editor\nmodules:\n  - "@Studio/instructions/art/modules/sketch"\n  - "@Studio/instructions/art/modules/palette"\n---\nPrompt.\n',
+        encoding="utf-8",
+    )
+
+    listed = call("module", "list")["modules"]
+    assert {m["name"] for m in listed} == {"art:palette", "art:sketch"}
+
+    loaded_main = call("module", "load", "art:sketch")
+    assert loaded_main["entry"]["path"].endswith("main.md")
+    assert any(r["path"].endswith("references/tips.md") for r in loaded_main["references"])
+    assert any(c["script"] == "echo_args.py" for c in loaded_main["commands"])
+    assert "duet module run art:sketch echo_args.py" in call("module", "load", "art:sketch", machine=False)
+    assert "Entry:" in call("module", "load", "art:palette", machine=False)
+    # Bare module name reaches `locate_module` and suggests `<bundle>:<module>`.
+    short_err = call("module", "load", "sketch", status=1)
+    assert 'Use "art:sketch" instead.' in short_err["error"]
+
+    ticket = call("ticket", "create", "Frame", "--code", "ART")["tickets"][0]
+    expected_note = str(Path(ticket["folder"]) / "Note.md")
+    proc = subprocess.run(
+        [*CLI, "module", "run", "art:sketch", "echo_args.py", "--",
+         "@ART001/Note.md", "--out=@ART001/out.txt", "@@literal", "--help", "--json"],
+        cwd=Path.home(), capture_output=True, timeout=30, check=True,
+    )
+    assert json.loads(proc.stdout.decode().strip()) == [
+        expected_note,
+        f"--out={Path(ticket['folder']) / 'out.txt'}",
+        "@literal",
+        "--help",
+        "--json",
+    ]
