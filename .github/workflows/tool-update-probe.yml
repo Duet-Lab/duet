@@ -1,0 +1,33 @@
+# Asks the real uv whether an installed command can update itself while it runs (DUE131).
+# Reports the answers in the job log; it has no pass or fail of its own.
+
+name: Probe Tool Update
+
+on:
+  workflow_dispatch:
+
+  push:
+    paths:
+      - 'tests/probes/tool_update.py'
+      - '.github/workflows/tool-update-probe.yml'
+
+jobs:
+  probe:
+    name: probe (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Run the probe
+        run: uv run --no-project --python 3.13 tests/probes/tool_update.py
