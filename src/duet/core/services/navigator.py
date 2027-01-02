@@ -584,7 +584,7 @@ def _curator(env: TicketEnv, project: str) -> tuple[TicketOwner, Ticket]:
             f"the Curator of {ref.name}, {closed[0].title}, is in the archive. Nothing was "
             f'changed. Reopen it with `{hints.reopen(closed[0].number)}` '
             f"and try again.")
-    created = _create(env, ref, owner, to_pascal_case(ref.name) + "Curation",
+    created = _create(env, ref, owner, to_pascal_case(ref.name),
                       ticket_type="routine", routine_type=CURATION,
                       additional_projects=[f"@{ref.name}"] if desk else None)
     return created.owner, created.ticket

@@ -859,7 +859,7 @@ class TestRoutes:
         assert created["ticket"] == {"number": "ABC004", "name": "Fresh Idea", "icon": "🐚"} and created["tab"] is None
         homes = [await open_ticket(workspace=name, home=True) for name in ("Desk", "Lab", "Desk", "Lab")]
         assert [home["ticket"]["number"] for home in homes] == ["ABCA01", "ABCA02", "ABCA01", "ABCA02"]
-        assert homes[0]["ticket"]["name"] == "Desk Curation"
+        assert homes[0]["ticket"]["name"] == "Desk"
 
         await local.post("/tabs/place", json={"tab": "ABC001", "to": "basket"})
         back = await open_ticket(existing="ABC001")

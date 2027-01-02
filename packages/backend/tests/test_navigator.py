@@ -864,9 +864,9 @@ class TestOpenHome:
         lab = navigator.open_home(studio.env, "Lab")
         shell = navigator.open_home(studio.env, "Shell")
         assert (lab["number"], lab["name"], lab["additional_projects"]) == (
-            "DUEA01", "LabCuration", None)
+            "DUEA01", "Lab", None)
         assert (shell["number"], shell["name"], shell["additional_projects"]) == (
-            "DUEA02", "ShellCuration", ["@Shell"])
+            "DUEA02", "Shell", ["@Shell"])
         header = (Path(shell["folder"]) / "INDEX.md").read_text(encoding="utf-8").split("---")[1]
         assert yaml.safe_load(header)["routine-type"] == "project-curation"
         after = studio.files()
@@ -994,7 +994,7 @@ class TestOpenHome:
         ManifestBuilder.workspace(studio.lab / "Long", "Дом и большой сад", ticket_code="inherit")
         studio.entities.run_scan(force=True)
         opened = navigator.open_home(studio.env, "Дом и большой сад")
-        assert opened["name"] == "ДомИБольшойСадCuration"
+        assert opened["name"] == "ДомИБольшойСад"
         assert navigator.open_home(studio.env, "Дом и большой сад") == opened
 
     def test_two_windows_get_one_curator(self, studio: Studio, monkeypatch) -> None:
@@ -1008,4 +1008,4 @@ class TestOpenHome:
         with ThreadPoolExecutor(4) as pool:
             opened = list(pool.map(open_home, range(4)))
         assert {o["number"] for o in opened} == {"DUEA01"}
-        assert [p.name for p in (studio.lab / "work").iterdir()] == ["DUEA01_ShellCuration"]
+        assert [p.name for p in (studio.lab / "work").iterdir()] == ["DUEA01_Shell"]
