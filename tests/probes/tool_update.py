@@ -73,6 +73,13 @@ def main():
             aside = launcher.with_name("probecli.old{suffix}")
             launcher.rename(aside)
             shutil.copy2(aside, launcher)
+        if "libraries" in action:
+            # The same move for every compiled module, loaded or not.
+            site = Path(yaml.__file__).parents[1]
+            for library in [path for end in ("pyd", "dll", "so") for path in site.rglob("*." + end)]:
+                moved = library.with_name(library.name + ".old")
+                library.rename(moved)
+                shutil.copy2(moved, library)
         sys.exit(subprocess.run(["uv", "tool", "upgrade", "probecli"]).returncode)
 '''
 
@@ -166,6 +173,10 @@ def main() -> None:
         ("7. like 3, and a compiled dependency changes", "aside", {"dependency": newer}),
         ("8. like 7, and the updater has that dependency loaded", "aside-yaml", {"dependency": newer}),
         ("9. like 7, and a busy copy has it loaded", "aside", {"dependency": newer, "holders": 1}),
+        ("10. it moves its launcher and compiled modules aside; it and two busy copies have them loaded",
+         "aside-yaml-libraries", {"dependency": newer, "holders": 2}),
+        ("11. like 10, and the new version can't be installed",
+         "aside-yaml-libraries", {"dependency": missing, "holders": 2}),
     ]:
         print(json.dumps(scenario(title, update, **options), indent=2, ensure_ascii=False), flush=True)
 
